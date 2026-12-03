@@ -103,6 +103,16 @@ Lessons from the 2026-11-17 to 2026-11-21 sessions. The user corrected each of t
 - **A request to update or reorganize a doc means a full pass** for consistency and tightness: one fact in one place, stale facts fixed, and a note on where future changes go. Settled items read "Decided ‹date›: ‹setting›", never "archived".
 - **Settings are the user's to choose.** Measure, report, and stop. Open as of 2026-11-21: the prefix-filter default, and whether the memtable joins the campaign.
 
+### Collaborating on this fork
+
+Two people push to `main`: the user, and the MI_P contributor (GitHub `HarukiMoriarty`). Decided 2026-12-03 (see `decisions.md`):
+
+- **Owned directories take direct pushes.** The MI_P contributor commits straight to `main` inside `experiments/merged-index-p/` and `experiments/q14-ivm-baseline/`, docs and `CLAUDE.md` files there included.
+- **Shared code takes a pull request.** Open one for any change outside those directories (`crates/dbsp/`, `merged-index-col/`, `q3-ivm-baseline/`, the SQL compiler, `decisions.md`, this file) and for any change that turns on a user decision, such as a default or a measurement claim.
+- **Merge on approval.** Whoever approves, or the author, merges at once. Stack pull requests at most two deep, and keep them current with `main`.
+- **Review after the fact otherwise.** Comment on the commit; fix with a new commit, not a revert war.
+- Before every commit, fetch and merge `origin/main`, since the other person's work lands there too.
+
 ### Trusting the docs
 
 - Prefer code and tests. Docs cite code by symbol name, since line anchors drift.
