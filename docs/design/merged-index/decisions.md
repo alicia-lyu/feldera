@@ -541,6 +541,22 @@ The user pointed out that a simpler pool makes the charge's subtleties moot: let
 
 The pool is first-come, first-served, so it cannot starve a merge. The runs report `peak_open_merges` under every model, so the concurrency of a run without the pool is measured. The design is in [memory-model.md](memory-model.md#what-is-genuinely-new); the Q3 flags are `--compaction-memory pool|charge` and `--compaction-jobs`, measurement version 22.
 
+### 2026-11-19: MI_P starts with Q14, in its own index crate
+
+The user decided on 2026-11-19 that MI_P's first served query is Q14 (`L ⋈ P` on `partkey`: one join, no trace reads), and that MI_P's index library is a new sibling crate, `sql-to-dbsp-compiler/experiments/merged-index-p/`, modeled on `merged-index-col/`. Its payloads carry Q14's columns only; each later query adds its columns and regenerates. Where MI_P's readers, view circuits, and harness live stays open.
+
+### 2026-11-20: MI_P's readers live in its index crate; transaction state is generic
+
+The user decided on 2026-11-20 that MI_P's Q14 readers live in `merged-index-p/`, as Q3's live in `merged-index-col/`, and that the query-independent part of a query's reader state moves to DBSP's generic layer before MI_P uses it: `dbsp::trace::merged_index::transaction` holds `TransactionViews` (publish, collect once, sealed readers, partner reads with the contract check, finish), `SessionReads` with `measure_collection`, and the hook's weight arithmetic (`Weighted`, `consolidate`, `multiply_weights`). Each query keeps its readers, its routing hook, and its joins. Where MI_P's view circuits and harness live stays open.
+
+### 2026-11-20: Q14's view circuit lives in `q14-ivm-baseline/`
+
+The user decided on 2026-11-20 that MI_P's Q14 view circuit is a crate of its own, `sql-to-dbsp-compiler/experiments/q14-ivm-baseline/q14-trie-view-circuit/`, written by hand like `q3-trie-view-circuit`, and that the Q14 harness of step 5 will live in `q14-ivm-baseline/` too. Whether that harness shares code with the Q3 harness (for example through a shared crate) is decided with step 5.
+
+### 2026-11-20: Q14's step 5 is a correctness harness with a driver of its own
+
+The user decided on 2026-11-20 that MI_P's step 5 builds only the correctness harness: the base circuit and the native view circuit generated from SQL, the index upkeep, both modes in one runtime, and the byte-for-byte transcript comparison (`q14-ivm-baseline/verify.sh`). Measurement (timing, images, `measure.py`, TPC-H data) is a later step. The harness is a small driver of its own that follows the Q3 harness's structure and shares no code with it; whether the measurement shares the Q3 harness's code, for example through a shared crate, is decided when measurement starts.
+
 ## Superseded and withdrawn
 
 Rows that concern the Q3 harness are in the [owner log](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#superseded-and-withdrawn).
