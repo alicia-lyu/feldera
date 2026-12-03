@@ -107,3 +107,6 @@ js-packages/support-bundle-triage/
 .envrc
 .direnv
 .env
+
+# Local trash managed by ~/.claude/bin/trash; its log is TRASH-FILES.md
+TRASH/
