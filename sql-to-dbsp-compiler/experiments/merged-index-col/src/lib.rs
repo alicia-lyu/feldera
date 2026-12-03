@@ -5,6 +5,8 @@
 
 /// The definition, generated from `col.mi` by `generate.sh`. Do not edit it.
 pub mod generated;
+pub mod owners;
+pub mod placeholder;
 pub mod q3;
 
 pub use generated::*;

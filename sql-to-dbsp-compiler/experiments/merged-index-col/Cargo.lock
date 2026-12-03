@@ -2753,6 +2753,8 @@ dependencies = [
  "feldera-storage",
  "feldera-types",
  "proptest",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

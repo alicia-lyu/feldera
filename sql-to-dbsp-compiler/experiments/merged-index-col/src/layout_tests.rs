@@ -45,6 +45,7 @@ fn customer_payload() -> CustomerByCustkeyPayload {
     // TPC-H market segments are at most 10 bytes long.
     CustomerByCustkeyPayload {
         c_mktsegment: "AUTOMOBILE".into(),
+        ..crate::placeholder::customer()
     }
 }
 
@@ -52,6 +53,7 @@ fn orders_payload() -> OrdersByCustkeyOrderkeyPayload {
     OrdersByCustkeyOrderkeyPayload {
         o_orderdate: Date::from_days(9_000),
         o_shippriority: 0,
+        ..crate::placeholder::orders()
     }
 }
 
@@ -60,6 +62,7 @@ fn lineitem_payload() -> LineitemByCustkeyOrderkeyLinenumberPayload {
         l_shipdate: Date::from_days(9_010),
         l_extendedprice: SqlDecimal::<15, 2>::new(1_234_567, 2).unwrap(),
         l_discount: SqlDecimal::<4, 2>::new(5, 2).unwrap(),
+        ..crate::placeholder::lineitem()
     }
 }
 
@@ -218,11 +221,14 @@ fn packed_value_bytes_against_native_lineitem() {
     }
     eprintln!("native: {}", data(&native));
 
-    // Measured on aarch64, 2026-10-19 and 2026-10-20.
+    // Measured on aarch64, 2026-10-19 and 2026-10-20, and again on 2026-12-03 after COL's
+    // payloads widened to the union of the eleven queries' columns (the pins were
+    // [82_944, 66_560, 82_944] and [46_592, 37_376, 51_712]). The native Lineitem value
+    // stays Q3's four columns, so the comparison is no longer like for like.
     assert_eq!(packed_plain.each_ref().map(data), PIN_PACKED);
     assert_eq!(packed_elided.each_ref().map(data), PIN_PACKED_ELIDED);
     assert_eq!(data(&native), 132_608);
 }
 
-const PIN_PACKED: [u64; 3] = [82_944, 66_560, 82_944];
-const PIN_PACKED_ELIDED: [u64; 3] = [46_592, 37_376, 51_712];
+const PIN_PACKED: [u64; 3] = [116_224, 99_328, 148_992];
+const PIN_PACKED_ELIDED: [u64; 3] = [87_040, 62_464, 120_832];

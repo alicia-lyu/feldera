@@ -28,6 +28,7 @@ fn customer(custkey: i64, segment: &str, weight: i64) -> SourceRow {
         Key::CustomerByCustkey(CustomerByCustkeyKey { custkey }),
         Payload::CustomerByCustkey(CustomerByCustkeyPayload {
             c_mktsegment: segment.into(),
+            ..crate::placeholder::customer()
         }),
         weight,
     )
@@ -39,6 +40,7 @@ fn order(custkey: i64, orderkey: i64, day: i32, weight: i64) -> SourceRow {
         Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
             o_orderdate: Date::from_days(day),
             o_shippriority: 7,
+            ..crate::placeholder::orders()
         }),
         weight,
     )
@@ -55,6 +57,7 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
             l_shipdate: Date::from_days(30),
             l_extendedprice: SqlDecimal::new(price, 2).unwrap(),
             l_discount: SqlDecimal::new(4, 2).unwrap(),
+            ..crate::placeholder::lineitem()
         }),
         weight,
     )
