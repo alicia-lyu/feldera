@@ -1,0 +1,7 @@
+# Steady state, part 2: six RF1/RF2 pairs instead of three, both memory arms (DECISIONS.md,
+# 2026-12-03). The inputs are $R5_INPUTS/p6-k10 (prepare_inputs.py --pairs 6 --warm-up, update
+# sets 1-7 from dbgen -U 7); pairs 1-3 equal those of k10.
+#   R5_INPUTS_ARM=p6 linux/run-arms.sh "$R5_OUT/images-v23" linux/arms/six-pairs-2026-12-03.txt
+# <tag> <cache MiB> [extra measure.py flags]
+v23-p6-t512-c512 512
+v23-p6-t512-c448-m64-budgets 448 --memory-model budgets --memtable-mib 64 --compaction-jobs 2

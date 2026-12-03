@@ -1,0 +1,6 @@
+# budgets' steady state, part 1: the memtable sweep within one 512 MiB budget (DECISIONS.md,
+# 2026-12-03). The 448 + 64 arm is in memory-model-2026-12-03.txt.
+#   linux/run-arms.sh "$R5_OUT/images-v23" linux/arms/budgets-sweep-2026-12-03.txt
+# <tag> <cache MiB> [extra measure.py flags]
+v23-t512-c496-m16-budgets 496 --memory-model budgets --memtable-mib 16 --compaction-jobs 2
+v23-t512-c480-m32-budgets 480 --memory-model budgets --memtable-mib 32 --compaction-jobs 2
