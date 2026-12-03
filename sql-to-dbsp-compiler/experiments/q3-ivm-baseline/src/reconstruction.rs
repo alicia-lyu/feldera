@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{mpsc, Arc};
 
+#[cfg(test)]
+use anyhow::bail;
 use anyhow::{Context, Result};
 use crossbeam::sync::{Parker, Unparker};
 use dbsp::dynamic::DynData;
@@ -12,7 +14,8 @@ use dbsp::storage::attribution::{with_write_owner, Component};
 use dbsp::storage::buffer_cache::BufferCache;
 use dbsp::trace::merged_index::{batch::index_factories, MergedIndexDefinition};
 use dbsp::trace::{
-    BatchLocation, BatchReader, OrdIndexedWSetFactories, Spine, Trace, TraceRole, WithSnapshot,
+    BatchLocation, BatchReader, BatchReaderFactories, OrdIndexedWSetFactories, Spine, Trace,
+    TraceRole, WithSnapshot,
 };
 use dbsp::{DynZWeight, Runtime, ZWeight};
 use feldera_sqllib::{Date, SqlDecimal};
@@ -551,7 +554,7 @@ mod tests {
             &mut |_| Ok(None),
         )
         .unwrap();
-        let [(_, Payload::CustomerByCustkey(customer)), (_, Payload::OrdersByCustkeyOrderkey(order)), (_, Payload::LineitemByCustkeyOrderkeyLinenumber(line))] =
+        let [(_, Payload::CustomerByCustkey(customer), _), (_, Payload::OrdersByCustkeyOrderkey(order), _), (_, Payload::LineitemByCustkeyOrderkeyLinenumber(line), _)] =
             &rows[..]
         else {
             panic!("expected one row of each table, got {rows:?}");
@@ -575,8 +578,11 @@ mod tests {
             placeholder::orders()
         );
         assert_eq!(line.l_shipdate.to_string(), "1996-03-13");
-        assert_eq!(line.l_extendedprice.to_string(), "1.00");
-        assert_eq!(line.l_discount.to_string(), "0.04");
+        assert_eq!(
+            line.l_extendedprice,
+            SqlDecimal::<15, 2>::new(100, 2).unwrap()
+        );
+        assert_eq!(line.l_discount, SqlDecimal::<4, 2>::new(4, 2).unwrap());
         assert_eq!(
             LineitemByCustkeyOrderkeyLinenumberPayload {
                 l_shipdate: placeholder::lineitem().l_shipdate,
