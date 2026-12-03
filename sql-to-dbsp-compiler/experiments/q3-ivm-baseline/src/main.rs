@@ -37,7 +37,8 @@ use dbsp::storage::file::writer::{
     ELIDED_VALUE_HEADER_BLOCKS, FRONT_CODED_BLOCKS, FRONT_CODING_LAYOUT_FALLBACKS,
     FRONT_CODING_SIZE_FALLBACKS, VALUE_ELISION_LAYOUT_FALLBACKS, VALUE_ELISION_SIZE_FALLBACKS,
 };
-#[cfg(feature = "merged-index")]
+// The transcript tests in `verification.rs` name a `Pass` in both builds (the native one ignores it).
+#[cfg(any(test, feature = "merged-index"))]
 use dbsp::trace::merged_index::Pass;
 #[cfg(feature = "merged-index")]
 use dbsp::trace::with_read_owner;
