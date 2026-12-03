@@ -135,7 +135,7 @@ Sources checked on 2026-11-23:
 ## The Q3 arm
 
 - `--memory-model rss|budgets`, `--compaction-memory pool|charge` and `--compaction-jobs N` in the driver and `measure.py`, recorded in `configuration` (`compaction_memory` and `compaction_jobs` are null under `rss`).
-- The pilots: `rss` against `budgets` (pool, then charge), with the memtable on, in both modes; then scattered.
+- The pilots: `stock` (`rss`, memtable off) against `budgets` with the pool, in both modes, then `budgets`' steady state (a memtable sweep and six refresh pairs), then scattered and uuid. `rss` with the memtable is not run again, and the charge stays deferred (decided 2026-12-03, [Q3 decisions](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)).
 - The change touches `spine_async.rs` and `storage/file/`, both image sources, so new images and a new measurement version.
 
 ## Tests
