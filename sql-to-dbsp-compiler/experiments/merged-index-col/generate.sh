@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generates the COL merged-index module from col.mi and the Q3 schema.
+# Generates the COL merged-index module from col.mi and schema.sql.
 # usage: generate.sh [output.rs]   (default: src/generated.rs)
 set -euo pipefail
 
@@ -19,7 +19,7 @@ output="${1:-${col_dir}/src/generated.rs}"
 # when the spec is valid, so an empty scratch file is the failure signal. The
 # output is replaced only after a successful run.
 scratch="$(mktemp "${TMPDIR:-/tmp}/col-generated.XXXXXX")"
-"${compiler}" "${col_dir}/../q3-ivm-baseline/query.sql" --noRust \
+"${compiler}" "${col_dir}/schema.sql" --noRust \
   --merged-index "${col_dir}/col.mi" --merged-index-output "${scratch}"
 if [[ ! -s "${scratch}" ]]; then
   echo "$0: the compiler did not write the merged-index module" >&2

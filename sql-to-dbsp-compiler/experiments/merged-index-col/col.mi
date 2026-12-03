@@ -1,5 +1,8 @@
--- The Customer-Orders-Lineitem (COL) merged index over q3-ivm-baseline/query.sql.
+-- The Customer-Orders-Lineitem (COL) merged index over schema.sql.
 -- generate.sh compiles this spec into src/generated.rs.
+--
+-- The payloads carry the union of the columns of the eleven queries COL serves
+-- (schema.sql), each in schema order.
 
 domains {
   custkey    = Customer.c_custkey, Orders.o_custkey;
@@ -11,9 +14,10 @@ merged_index CustomerOrdersLineitem {
   custkey {
     Customer: *;
     orderkey {
-      Orders: o_orderdate, o_shippriority;
+      Orders: o_orderstatus, o_totalprice, o_orderdate, o_orderpriority, o_shippriority, o_comment;
       linenumber {
-        Lineitem [custkey via Orders]: l_shipdate, l_extendedprice, l_discount;
+        Lineitem [custkey via Orders]: l_partkey, l_suppkey, l_quantity, l_extendedprice,
+            l_discount, l_returnflag, l_shipdate, l_commitdate, l_receiptdate, l_shipmode;
       }
     }
   }
