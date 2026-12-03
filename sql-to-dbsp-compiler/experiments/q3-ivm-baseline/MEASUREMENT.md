@@ -33,15 +33,15 @@ Nothing here infers an unmeasured quantity.
 
 | Dimension | Arms measured (version) | View: `ivm_ms` p50 | Base: `base_ms` p50 | Status |
 | --- | --- | --- | --- | --- |
-| Prefix truncation | A (on), B (off) (v14) | merged-index A 4.51 / 3.07, B 5.55 / 3.61; native the same in both (3.6–3.8 RF1) | merged-index A 1.44 / 1.94, B 1.62 / 2.26 | **Decided 2026-11-18:** on (A only) |
-| Session pass | seek, step (v14) | step: the merged-index run was stopped after 49 min (seek: about 7 min) | — | **Decided 2026-11-18:** seek |
+| Prefix truncation | A (on), B (off) (v14) | merged-index A 4.51 / 3.07, B 5.55 / 3.61; native the same in both (3.6–3.8 RF1) | merged-index A 1.44 / 1.94, B 1.62 / 2.26 | **Decided 2026-11-18:** on (A only); **2026-12-03:** the runner always passes it |
+| Session pass | seek, step (v14) | step: the merged-index run was stopped after 49 min (seek: about 7 min) | — | **Decided 2026-11-18:** seek; **2026-12-03:** the driver always seeks |
 | Setup compaction | on, off (v4–6, macOS) | — | — | **Decided 2026-11-09:** off; the flag stays to isolate fragmentation |
 | Filter residency | memory, storage (v14–15) | — (the motive was memory: 305 MiB native and 461 MiB merged-index of resident filters after restore) | — | **Decided 2026-11-18:** storage-resident |
 | Memory budget | cache 128 (v14), 256 (v15), 512 (v16); target 512 | 512/512: native 3.88 / 4.46, merged-index 4.31 / 3.38, both `critical` from refresh 3 | native 3.4 / 8.0, merged-index 3.8 / 15.5 | **Decided 2026-11-18:** one budget, the cache about equal to the target; 512/512 now |
 | Base eviction | on (v16) | not measured in isolation (it came with the 512 MiB cache) | eviction 5.5–6 ms, in neither phase | **Decided 2026-11-18:** on, always |
-| Prefix filter | off, on (v17) | merged-index off 4.56 / 3.36, on 3.98 / 3.06; index seeks 9.8 → 2.5 and 26.6 → 7.0 | off 3.77 / 15.57, on 3.56 / 14.68 | **Active:** the default awaits the user |
+| Prefix filter | off, on (v17) | merged-index off 4.56 / 3.36, on 3.98 / 3.06; index seeks 9.8 → 2.5 and 26.6 → 7.0 | off 3.77 / 15.57, on 3.56 / 14.68 | **Decided 2026-12-03:** on |
 | Order keys | dbgen (v16–17), uuid (v17), sequence (stopped) | uuid: native 3.88 → 5.76 / 4.46 → 9.28; merged-index 4.56 → 4.15 / 3.36 → 3.49 | uuid: native 13.86 / 11.44, merged-index 11.92 / 20.20 | **Decided:** dbgen is the default, and `sequence` and timestamp IDs are out. **Active:** uuid |
-| Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `budgets`: built 2026-11-23 (v20; compaction memory `pool` or `charge`, v22), not yet measured | 448 off → 448 + 64: merged-index 3.91 → 3.83 / 3.16 → 3.18, p99 8.19 → 5.28 / 6.58 → 4.78; native 3.00 → 1.71 / 1.60 → 1.87, but native stayed `low` with the memtable | merged-index 3.38 → 3.89 / 15.20 → 11.07; native 3.22 → 3.14 / 6.11 → 5.62 | **Active:** `rss` [measured](#memtable-at-512-mib-2026-11-20); `budgets` [decided 2026-11-23](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) as the arm to compare; `budgets` is built (v20; the compaction-memory sub-arm, `pool` by default, v22) |
+| Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `budgets`: built 2026-11-23 (v20; compaction memory `pool` or `charge`, v22), not yet measured | 448 off → 448 + 64: merged-index 3.91 → 3.83 / 3.16 → 3.18, p99 8.19 → 5.28 / 6.58 → 4.78; native 3.00 → 1.71 / 1.60 → 1.87, but native stayed `low` with the memtable | merged-index 3.38 → 3.89 / 15.20 → 11.07; native 3.22 → 3.14 / 6.11 → 5.62 | **Active, the one open A/B:** `rss` [measured](#memtable-at-512-mib-2026-11-20); `budgets` [decided 2026-11-23](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) as the arm to compare, with compaction memory `pool` ([decided 2026-12-03](DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open)); the memtable is part of this comparison |
 | Workload | clustered, scattered (v14) | clustered: native 3.77 / 4.63, merged-index 4.51 / 3.07; scattered: native 4.30 / 4.44, merged-index 8.06 / 3.14 | 1.0–1.4 / 1.1–1.9 | **Active:** scattered not run since v14 |
 | Transaction size | K = 10 | as above | — | **Active:** K = 100 and 1,000 next |
 | Device | SSD | as above | — | **Active:** the hard-disk probe has not run |
@@ -59,8 +59,7 @@ What the rows add up to, so far:
 
 | Dimension | Arms | Selected by | Own images? | Now | Next | Decision |
 | --- | --- | --- | --- | --- | --- | --- |
-| Memory model | `rss` (memtable off, or `--memtable-mib N`); `budgets`, with compaction memory as a job-limited pool or charged | `--memtable-mib`; `--memory-model rss\|budgets` (v20); `--compaction-memory pool\|charge` and `--compaction-jobs N` (v22) | no for `rss`; `budgets` changes image sources | `rss`, memtable off; 448 + 64 [measured](#memtable-at-512-mib-2026-11-20) | pilot `budgets` against `rss` with the memtable on, on new images | [split](DECISIONS.md#2026-11-20-the-memtable-arm-splits-one-512-mib-budget-448-mib-cache-64-mib-memtable), [design](../../../docs/design/merged-index/decisions.md#2026-11-19-the-memtable-counts-in-rss-soft-capped-by-its-budget), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
-| Prefix filter | off, on | `--index-prefix-filter` on `--build-images` and on the campaign | yes | on in the memtable arms | the user sets the default | [decision](../../../docs/design/merged-index/decisions.md#2026-11-19-group-reads-skip-runs-by-a-prefix-filter) |
+| Memory model | `rss` (memtable off, or `--memtable-mib N`); `budgets`, with compaction memory as a job-limited pool | `--memtable-mib`; `--memory-model rss\|budgets` (v20); `--compaction-jobs N` (v22) | no for `rss`; `budgets` changes image sources | `rss`, memtable off; 448 + 64 [measured](#memtable-at-512-mib-2026-11-20) | pilot `budgets` against `rss` with the memtable on, on new images | [split](DECISIONS.md#2026-11-20-the-memtable-arm-splits-one-512-mib-budget-448-mib-cache-64-mib-memtable), [design](../../../docs/design/merged-index/decisions.md#2026-11-19-the-memtable-counts-in-rss-soft-capped-by-its-budget), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
 | Order keys | `dbgen` (default), `uuid` | `prepare_inputs.py --order-keys`; images from `<out>/base` | yes | dbgen | uuid as an arm of later runs | [decision](DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid) |
 | Workload | clustered, scattered | the refresh list (`clustered/`, `scattered/`) | no | clustered | scattered at the current version | [decision](DECISIONS.md#2026-11-17-clustered-rf1-draws-tpc-cs-nurand-in-sessions-only-eligible-customers-order) |
 | Transaction size | K = 10, 100, 1,000; the TPC-H batch later | `prepare_inputs.py --transaction-rows`, one `--out` per K | no | K = 10 | K = 100, then 1,000 | [decision](DECISIONS.md#2026-11-17-transaction-size-is-a-dimension-small-transactions-first) |
@@ -73,9 +72,11 @@ Each row is a fixed setting of every run. The reasoning is as the decision entry
 
 | Dimension | Decided setting | Dropped | Date | Reasoning | Last result |
 | --- | --- | --- | --- | --- | --- |
-| Prefix truncation | on (arm A), with value-header elision on | arm B (prefix truncation off) | [2026-11-18](DECISIONS.md#2026-11-18-arm-b-and-the-step-pass-are-retired) | The entry records the user's decision and no further reason. | v14: B was slower in merged-index mode (RF1 5.55 against 4.51 clustered, 8.82 against 8.06 scattered); native was the same |
-| Session pass | `seek` | `step` | [2026-11-18](DECISIONS.md#2026-11-18-the-step-arms-are-dropped) | Under `step` a small transaction walks about half the index from the session's start. | A-step's merged-index run read 15 GB in 49 min and was stopped |
+| Prefix truncation | on (arm A), with value-header elision on; the runner always passes both encodings | arm B (prefix truncation off) and the runner's two switches | [2026-11-18](DECISIONS.md#2026-11-18-arm-b-and-the-step-pass-are-retired), [2026-12-03](DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open) | The 2026-11-18 entry records the user's decision and no further reason; native rows never qualify for either encoding. | v14: B was slower in merged-index mode (RF1 5.55 against 4.51 clustered, 8.82 against 8.06 scattered); native was the same |
+| Session pass | `seek`, and the driver has no option | `step` (DBSP keeps `Pass::Step` as a test oracle) | [2026-11-18](DECISIONS.md#2026-11-18-the-step-arms-are-dropped), [2026-12-03](DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open) | Under `step` a small transaction walks about half the index from the session's start. | A-step's merged-index run read 15 GB in 49 min and was stopped |
 | Setup compaction | off | on (kept as `--setup-full-compaction`) | [2026-11-09](DECISIONS.md#2026-11-09-no-setup-compaction-is-the-default-workload) | No compaction before the refreshes is the more realistic workload; the flag isolates fragmentation. | v4–6 macOS smoke ran with it on |
+| Prefix filter | on; the runner always passes `--index-prefix-filter` | off | [2026-12-03](DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open) | A measured pure win: p50 down 10–13% and index seeks down about 4×, mostly CPU. | v17: merged-index off 4.56 / 3.36, on 3.98 / 3.06 |
+| Compaction memory | the job-limited pool (`--compaction-jobs`, default 2) under `budgets` | the charge, deferred: it stays in the driver and DBSP as `--compaction-memory charge`, and the runner does not offer it | [2026-12-03](DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open) | `budgets` has not been measured, so a sub-arm waits for its parent. | not measured |
 | Filter residency | storage-resident Bloom filters, read through the buffer cache | memory-resident | [2026-11-18](DECISIONS.md#2026-11-18-bloom-filters-are-storage-resident-read-through-the-buffer-cache) | Resident filters took 305 MiB native and 461 MiB merged-index; two were never probed. A budget beats a per-spine opt-out (RocksDB's partitioned filters). | v14 window start: 361–371 MiB native and 527–528 MiB merged-index anonymous memory |
 | Memory budget | one budget: the cache about equals the target; 512/512 now, halved only if pressure stays low | cache 128 MiB, then 256 MiB, separate from the target | [2026-11-18](DECISIONS.md#2026-11-18-one-memory-budget-the-cache-about-equals-the-memory-target) | With filters on storage, two layers of memory management have no point. | 512/512 reached `critical`, so it is not halved |
 | Base eviction | the base tables' blocks are evicted after each base transaction | — | [2026-11-18](DECISIONS.md#2026-11-18-base-table-blocks-leave-the-cache-after-each-base-transaction) | Report the view; the base cost is amortized, and its side effects on the view are mitigated in both modes. | v15: base and index blocks evicted each other from the one cache |
@@ -343,7 +344,7 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v18-pf-t512-c{512,448,448
 **The first Linux host expired on 2026-11-21.** Every `/mnt/ssd/...` artifact path in this file is gone with it; the tables here are the record. A new host starts from [LINUX-HANDOFF.md](LINUX-HANDOFF.md#quick-start-for-an-agent), with new inputs and images.
 
 **Settings of every run.** These are the decided settings above, on the SSD:
-- arm A-seek, with prefix truncation and value-header elision on;
+- arm A-seek, with prefix truncation, value-header elision and the index prefix filter on, and the seek pass;
 - cgroup `memory.max` 1 GiB with swap 0;
 - memory target 512 MiB and cache 512 MiB (one budget);
 - base eviction on;
@@ -352,11 +353,10 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v18-pf-t512-c{512,448,448
 - each run a fresh process from a copy of its image, with the inputs evicted.
 
 **Remaining, by active dimension:**
-1. **The memory model.** The `rss` arms are [measured](#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (the default) or charged (v22, `--compaction-memory pool|charge`, `--compaction-jobs`; the charge's cap of a quarter of the cache, decided 2026-11-23); it is to be piloted against `rss` with the memtable on, on new images.
-2. **The prefix filter's default.** The user's decision. Every later arm records `configuration.index_prefix_filter`.
-3. **Scattered, uuid, and K = 100 and 1,000.** Pilots at the current version. Every arm needs its own inputs, and uuid its own images.
-4. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
-5. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
+1. **The memory model, the one open A/B.** The `rss` arms are [measured](#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03); it is to be piloted against `rss` with the memtable on, on new images. The campaign is this A/B crossed with {dbgen, uuid} keys and {clustered, scattered} workloads at K = 10, plus K = 1,000 on the winner (the plan of 2026-12-03; which of these enter the campaign is the user's choice).
+2. **Scattered, uuid, and K = 100 and 1,000.** Pilots at the current version. Every arm needs its own inputs, and uuid its own images.
+3. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
+4. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
 
 **Inputs** ([handoff](LINUX-HANDOFF.md#generate-tpc-h-inputs)):
 - **Base tables.** SF 10 dbgen gives 1.5 M Customers, 15 M Orders and 60 M Lines.
@@ -407,10 +407,9 @@ There is one cache: the runtime's worker cache (`--cache-bytes`). The view worke
 The driver's JSON report (`src/main.rs`). `measure.py` rejects a report that fails `report_problems`, listed under [The runner](#the-runner).
 
 **Version and configuration:**
-- `measurement_version` (18), `completion_boundary`, and `compaction_policy`.
+- `measurement_version` (23), `completion_boundary`, and `compaction_policy`.
 - `configuration`:
   - `front_code_byte_keys` and `elide_value_headers`;
-  - `session_pass` (`null` in native mode);
   - `min_storage_bytes`, with its source and `run_placement`;
   - `setup_full_compaction`;
   - `filter_residency`;
@@ -571,14 +570,11 @@ The driver takes complete dbgen base files and the refresh list.
 
 **Options** (`python3 measure.py --help` lists them all):
 - `--images DIR`: start each run from a copy of its mode's image (`--build-images` and `--complete-images` make them).
-- `--front-code-byte-keys`, `--elide-value-headers`: the merged index's key and value encodings, with prefix truncation for keys and header elision for values. Native writes the same files either way.
-- `--index-prefix-filter`: the prefix-filter arm. Images record it, so each arm needs its own.
+- **Always passed to the driver, no switch** (version 23, decided 2026-12-03; `FIXED_DRIVER_FLAGS` in `measure.py`): `--front-code-byte-keys` and `--elide-value-headers` (prefix truncation for keys and header elision for values; native rows never qualify for either) and `--index-prefix-filter`. Images record them, so every load and every refresh agrees. The driver keeps them as opt-in flags for its tests.
 - `--memtable-mib N`: the memtable arm. It must stay below half of the memory target, and is refused when building images.
 - `--memory-model rss|budgets` (version 20, default `rss`): how DBSP places runs. `budgets` needs `--memtable-mib`, is refused when building images (they are built under `rss`), and is checked against `configuration.memory_model` of the driver's report.
-- `--compaction-memory pool|charge` (version 22; default `pool`): how compaction's memory is bounded under `--memory-model budgets`. `pool` limits the merges open at once to `--compaction-jobs`; `charge` makes each merge and memtable seal reserve its estimated buffer bytes in the cache's budget while it runs. A reservation over a quarter of the cache (decided 2026-11-23) waits. Seals take no pool permit.
-- `--compaction-jobs N` (version 22; default 2, as RocksDB's `max_background_jobs`): the pool's limit; needs `pool` and at least 1.
-- Both flags need `--memory-model budgets`, are refused when building images, and are checked against `configuration.compaction_memory` and `configuration.compaction_jobs` (the effective settings, null under `rss`). Each refresh reports `compaction_jobs` (`waits`, `wait_ms`, and `peak_open_merges` since the refresh began, counted under every model) and `compaction_reservations` (`waits`, `wait_ms` and `peak_pinned_bytes`; all zero unless `charge`).
-- `--session-pass seek`: the only pass offered.
+- `--compaction-jobs N` (version 22; default 2, as RocksDB's `max_background_jobs`): the limit on the merges open at once. Under `--memory-model budgets`, compaction memory is this pool alone (version 23; the driver's `--compaction-memory charge` is deferred, and seals take no pool permit). It needs `budgets` and at least 1, is refused when building images, and is checked against `configuration.compaction_memory` and `configuration.compaction_jobs` (the effective settings, null under `rss`). Each refresh reports `compaction_jobs` (`waits`, `wait_ms`, and `peak_open_merges` since the refresh began, counted under every model) and `compaction_reservations` (`waits`, `wait_ms` and `peak_pinned_bytes`; all zero while the charge is off).
+- **No session-pass option.** The driver always seeks (version 23); the report no longer names the pass.
 - `--setup-full-compaction`: compact fully after loading.
 - `--warm-up LIST`: run one pair before the window, untimed.
 - `--diagnostics`: write `flush-log.jsonl`, `compaction-log.jsonl`, `run-contents.json` and `summary.json` per run. The logs are held in memory, so allow a 2 GiB cgroup. `spill_kinds.py` classes their files by write kind.
@@ -594,9 +590,9 @@ The driver takes complete dbgen base files and the refresh list.
 - the run reads follow the mode: native has `partner_trace` reads and no `requested_slice` reads, merged-index the reverse, and the worker never reads `merged_index`;
 - `driver_run_reads`, the session counts, `index_upkeep_run_reads`, `profiled_cpu_ms` and `block_expansions` are well formed and sum over the refreshes;
 - the transaction latencies are well formed;
-- `session_pass`, `index_prefix_filter` and `memtable_mib` are what the runner asked for;
+- `index_prefix_filter` is on, and `memtable_mib`, `memory_model`, `compaction_memory` and `compaction_jobs` are what the runner asked for;
 - the layout fallbacks are 0 for each encoding that is on;
-- `measurement_version` is `MEASUREMENT_VERSION` (18).
+- `measurement_version` is `MEASUREMENT_VERSION` (23).
 
 The runner builds and keeps separate native and merged-index executables. It starts a fresh process and storage directory per mode and repetition.
 
@@ -634,5 +630,6 @@ Each version changed what the report means. `measure.py` and `summarize.py` acce
 - **18** (2026-11-20). The memtable arm (`--memtable-mib`, `configuration.memtable_mib`, `run_counts` memtable fields). `spine_async.rs` and `trace/ord/**` changed, so new images. `measure.py` accepts 18 from `2275c7446`.
 - **20** (2026-11-23). The memory model (`--memory-model`, `configuration.memory_model`). `spine_async.rs` and `storage/file/` changed, so new images. The merger threads' CPU and device time per refresh were already in `run_counts` (`merge_real_ms`, `merge_cpu_ms`, `device_reads` by the `background` thread), so nothing was added for them.
 - **21** (2026-11-23). The compaction-memory charge (per-refresh `compaction_reservations`). `spine_async.rs` and the buffer cache changed, so new images.
-- **22** (2026-11-23). Compaction memory as a job-limited pool or the charge (`--compaction-memory`, `--compaction-jobs`, `configuration.compaction_memory` and `.compaction_jobs`, per-refresh `compaction_jobs`), replacing `--charge-compaction-memory`. `spine_async.rs` changed, so new images.
 - **19** (2026-11-23). `memory_pressure.before` and `.after` gain `rss_bytes`, `cache_occupancy_bytes` and `memtable_bytes` (`Runtime::memtable_live_bytes`). No image source changed, so version 18 images are reused.
+- **22** (2026-11-23). Compaction memory as a job-limited pool or the charge (`--compaction-memory`, `--compaction-jobs`, `configuration.compaction_memory` and `.compaction_jobs`, per-refresh `compaction_jobs`), replacing `--charge-compaction-memory`. `spine_async.rs` changed, so new images.
+- **23** (2026-12-03). The settled arms leave the runner: it always passes prefix truncation, value-header elision and the index prefix filter, and under `budgets` offers only the compaction pool (no `--compaction-memory`). The driver drops `--session-pass` and `configuration.session_pass` and always seeks. No image source changed, so version 22 images are reused.

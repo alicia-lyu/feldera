@@ -101,7 +101,7 @@ Lessons from the 2026-11-17 to 2026-11-21 sessions. The user corrected each of t
 - **Prefer the simplest separation of phases** over in-process workarounds. Separate load and refresh programs sharing an image replaced a staged-reclaim plan. Question inherited constraints instead of designing around them.
 - **Designs are reuse-first.** Present a design's existing components first: key and value types, the spine, how data becomes a file run. Then present the bridging pieces, and only then what is genuinely new. Ground a new data structure in a paper or an existing crate (RocksDB, LMDB, imbl, ART, Masstree), and offer options after checking `std` and existing crates.
 - **A request to update or reorganize a doc means a full pass** for consistency and tightness: one fact in one place, stale facts fixed, and a note on where future changes go. Settled items read "Decided ‹date›: ‹setting›", never "archived".
-- **Settings are the user's to choose.** Measure, report, and stop. Open as of 2026-11-21: the prefix-filter default, and whether the memtable joins the campaign.
+- **Settings are the user's to choose.** Measure, report, and stop. Decided 2026-12-03: the prefix filter is on, and the memtable is part of the `rss`-against-`budgets` comparison, the one open A/B ([Q3 decisions](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open)).
 
 ### Collaborating on this fork
 

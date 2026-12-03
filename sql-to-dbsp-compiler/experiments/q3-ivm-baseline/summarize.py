@@ -403,12 +403,10 @@ def render_markdown(summary: dict[str, Any]) -> str:
              "Times are milliseconds; sizes are bytes.", ""]
     for label, workload in summary["workloads"].items():
         runs = {mode: workload["modes"][mode]["runs"] for mode in MODES}
-        # A manifest from before `--session-pass` names no pass; its runs used `seek`.
-        session_pass = (workload.get("configuration") or {}).get("session_pass", "seek")
         lines += [f"## {label}", "",
                   f"Source: `{workload['source']}`. Runs per mode: "
                   + ", ".join(f"{mode} {count}" for mode, count in runs.items())
-                  + f". Session pass: `{session_pass}`. Storage device: "
+                  + ". Storage device: "
                   + describe_device(workload.get("storage_device")) + ".", ""]
         lines.append("| Metric | " + " | ".join(f"{mode} {stat}" for mode in MODES
                                                  for stat in STATISTICS) + " |")

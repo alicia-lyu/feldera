@@ -226,12 +226,9 @@ class MeasureTest(unittest.TestCase):
                 "--cache-bytes", str(1024 * 1024), "--memory-target-bytes", "2048",
                 "--runs", "1"]
 
-    def test_images_are_named_by_mode_and_prefix_truncation_arm(self) -> None:
-        self.assertEqual([measure.image_name(mode, front) for mode in measure.MODES
-                          for _, front in measure.IMAGE_ARMS],
+    def test_images_are_named_by_mode(self) -> None:
+        self.assertEqual([measure.image_name(mode) for mode in measure.MODES],
                          ["native-A", "merged-index-A"])
-        # Arm B (no prefix truncation) was retired; its directories keep their name.
-        self.assertEqual(measure.image_name("native", False), "native-B")
 
     def test_build_images_and_campaigns_take_disjoint_arguments(self) -> None:
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
@@ -552,7 +549,7 @@ class MeasureTest(unittest.TestCase):
             binary.write_bytes(b"binary")
         entries = {}
         for mode in measure.MODES:
-            image = images / measure.image_name(mode, False)
+            image = images / measure.image_name(mode)
             (image / "storage").mkdir(parents=True)
             (image / "storage" / "batch.feldera").write_text("batch")
             entries[image.name] = {"directory": str(image), "checkpoint": "u"}
@@ -610,7 +607,7 @@ class MeasureTest(unittest.TestCase):
         with patch("sys.stderr"), self.assertRaises(SystemExit):
             measure.parse_args(self.args + ["--keep-run-storage"])
 
-    def test_build_images_loads_each_mode_and_arm_outside_any_cgroup(self) -> None:
+    def test_build_images_loads_each_mode_outside_any_cgroup(self) -> None:
         images = self.root / "images"
         commands = []
 
@@ -632,7 +629,7 @@ class MeasureTest(unittest.TestCase):
         args = measure.parse_args([
             "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
             "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
-            "--build-images", str(images), "--setup-full-compaction", "--elide-value-headers"])
+            "--build-images", str(images), "--setup-full-compaction"])
         with patch.object(measure, "build_executables", return_value=binaries), \
              patch.object(measure.subprocess, "run", side_effect=process):
             self.assertEqual(measure.build_images(args), 0)
@@ -646,9 +643,9 @@ class MeasureTest(unittest.TestCase):
             self.assertNotIn("--memory-target-bytes", command)
             self.assertNotIn("--r5", command)
             self.assertIn("--setup-full-compaction", command)
-            self.assertIn("--elide-value-headers", command)
-            name = Path(command[command.index("--write-image") + 1]).name
-            self.assertEqual("--front-code-byte-keys" in command, name.endswith("-A"))
+            # Every image is loaded with the settled storage settings.
+            for flag in measure.FIXED_DRIVER_FLAGS:
+                self.assertIn(flag, command)
         # An existing directory is refused.
         self.assertEqual(measure.build_images(args), 2)
 
@@ -765,7 +762,7 @@ class MeasureTest(unittest.TestCase):
             resources["backend_write_by_owner"]["merged_index"] = {"operations": 0, "bytes": 0}
         resources.update(changes)
         return {"mode": mode,
-                "configuration": {"index_prefix_filter": False, "memtable_mib": None,
+                "configuration": {"index_prefix_filter": True, "memtable_mib": None,
                                   "memory_model": "rss", "compaction_memory": None,
                                   "compaction_jobs": None},
                 "sequence": {"resources": resources},
@@ -960,34 +957,25 @@ class MeasureTest(unittest.TestCase):
             measure.parse_args([*self.args, "--setup-full-compaction"]).setup_full_compaction)
         self.assertFalse(measure.parse_args(self.args).setup_full_compaction)
 
-    def test_front_code_byte_keys_flag_reaches_the_driver(self) -> None:
+    def test_settled_flags_always_reach_the_driver_and_are_not_offered(self) -> None:
         spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
                 "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
-                         "compaction_timeout_secs": 5, "no_verify": True,
-                         "front_code_byte_keys": True}}
+                         "compaction_timeout_secs": 5, "no_verify": True}}
         inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
-        self.assertIn("--front-code-byte-keys", measure.driver_command(spec, inputs))
-        spec["args"]["front_code_byte_keys"] = False
-        self.assertNotIn("--front-code-byte-keys", measure.driver_command(spec, inputs))
-        self.assertTrue(
-            measure.parse_args([*self.args, "--front-code-byte-keys"]).front_code_byte_keys)
-        self.assertFalse(measure.parse_args(self.args).front_code_byte_keys)
-
-    def test_elide_value_headers_flag_reaches_the_driver(self) -> None:
-        spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
-                "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
-                         "compaction_timeout_secs": 5, "no_verify": True,
-                         "elide_value_headers": True}}
-        inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
-        self.assertIn("--elide-value-headers", measure.driver_command(spec, inputs))
-        spec["args"]["elide_value_headers"] = False
-        self.assertNotIn("--elide-value-headers", measure.driver_command(spec, inputs))
-        self.assertTrue(
-            measure.parse_args([*self.args, "--elide-value-headers"]).elide_value_headers)
-        self.assertFalse(measure.parse_args(self.args).elide_value_headers)
-        # Key front coding and value-header elision are independent switches.
-        self.assertFalse(
-            measure.parse_args([*self.args, "--elide-value-headers"]).front_code_byte_keys)
+        command = measure.driver_command(spec, inputs)
+        for flag in ("--front-code-byte-keys", "--elide-value-headers", "--index-prefix-filter"):
+            self.assertIn(flag, command)
+            self.assertIn(flag, measure.FIXED_DRIVER_FLAGS)
+            # The runner has no switch for it: the setting is decided.
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                measure.parse_args([*self.args, flag])
+        # Neither the driver's session pass nor its compaction charge is the runner's to choose.
+        self.assertNotIn("--session-pass", command)
+        self.assertNotIn("--compaction-memory", command)
+        for refused in (["--session-pass", "seek"], ["--compaction-memory", "pool"],
+                        ["--compaction-memory", "charge"]):
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                measure.parse_args([*self.args, *refused])
 
     @staticmethod
     def counter_report(key: str, fields: tuple[str, ...], mode: str = "reconstructed") -> dict:
@@ -1055,39 +1043,16 @@ class MeasureTest(unittest.TestCase):
                           measure.delta_phase_problems(report)[0])
         self.assertEqual(measure.delta_phase_problems({"mode": "other", "refreshes": [{}]}), [])
 
-    def test_reported_session_pass_must_be_the_requested_one(self) -> None:
-        def report(mode: str, reported: object) -> dict:
-            return {"mode": mode, "configuration": {"session_pass": reported}}
-        self.assertEqual(measure.session_pass_problems(report("reconstructed", "step"), "step"), [])
-        self.assertIn("expected 'step'",
-                      measure.session_pass_problems(report("reconstructed", "seek"), "step")[0])
-        # Native has no scan session, whatever the runner asked for.
-        self.assertEqual(measure.session_pass_problems(report("native", None), "step"), [])
-        self.assertIn("expected None",
-                      measure.session_pass_problems(report("native", "seek"), "seek")[0])
-
-    def test_reported_index_prefix_filter_must_be_the_requested_arm(self) -> None:
+    def test_reported_index_prefix_filter_must_be_on(self) -> None:
         def report(mode: str, reported: object) -> dict:
             return {"mode": mode, "configuration": {"index_prefix_filter": reported}}
         for mode in ("native", "reconstructed"):
-            self.assertEqual(measure.index_prefix_filter_problems(report(mode, True), True), [])
-            self.assertEqual(measure.index_prefix_filter_problems(report(mode, False), False), [])
+            self.assertEqual(measure.index_prefix_filter_problems(report(mode, True)), [])
             self.assertIn("expected True",
-                          measure.index_prefix_filter_problems(report(mode, False), True)[0])
+                          measure.index_prefix_filter_problems(report(mode, False))[0])
             self.assertIn("is None",
-                          measure.index_prefix_filter_problems(report(mode, None), False)[0])
-        self.assertEqual(measure.index_prefix_filter_problems({}, True), [])
-
-    def test_index_prefix_filter_flag_reaches_the_driver(self) -> None:
-        spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
-                "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
-                         "compaction_timeout_secs": 5, "no_verify": True,
-                         "index_prefix_filter": True}}
-        inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
-        self.assertIn("--index-prefix-filter", measure.driver_command(spec, inputs))
-        spec["args"]["index_prefix_filter"] = False
-        self.assertNotIn("--index-prefix-filter", measure.driver_command(spec, inputs))
-        self.assertFalse(measure.parse_args(self.args).index_prefix_filter)
+                          measure.index_prefix_filter_problems(report(mode, None))[0])
+        self.assertEqual(measure.index_prefix_filter_problems({}), [])
 
     def test_reported_memtable_mib_must_be_the_requested_budget(self) -> None:
         def report(mode: str, configuration: dict) -> dict:
@@ -1194,117 +1159,71 @@ class MeasureTest(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
 
-    def test_compaction_settings_are_none_under_rss_and_the_pool_by_default(self) -> None:
-        self.assertEqual(measure.compaction_settings("rss", None, None), (None, None))
-        self.assertEqual(measure.compaction_settings("budgets", None, None),
+    def test_compaction_settings_are_none_under_rss_and_the_pool_under_budgets(self) -> None:
+        self.assertEqual(measure.compaction_settings("rss", None), (None, None))
+        self.assertEqual(measure.compaction_settings("budgets", None),
                          ("pool", measure.DEFAULT_COMPACTION_JOBS))
-        self.assertEqual(measure.compaction_settings("budgets", "pool", 1), ("pool", 1))
-        self.assertEqual(measure.compaction_settings("budgets", "charge", None), ("charge", None))
+        self.assertEqual(measure.compaction_settings("budgets", 1), ("pool", 1))
 
     def test_reported_compaction_memory_must_be_the_requested_one(self) -> None:
         def report(mode: str, configuration: dict) -> dict:
             return {"mode": mode, "configuration": configuration}
         for mode in ("native", "reconstructed"):
             for asked, reported in (
-                    (("rss", None, None), {"compaction_memory": None, "compaction_jobs": None}),
-                    (("budgets", None, None), {"compaction_memory": "pool", "compaction_jobs": 2}),
-                    (("budgets", "pool", 1), {"compaction_memory": "pool", "compaction_jobs": 1}),
-                    (("budgets", "charge", None),
-                     {"compaction_memory": "charge", "compaction_jobs": None})):
+                    (("rss", None), {"compaction_memory": None, "compaction_jobs": None}),
+                    (("budgets", None), {"compaction_memory": "pool", "compaction_jobs": 2}),
+                    (("budgets", 1), {"compaction_memory": "pool", "compaction_jobs": 1})):
                 self.assertEqual(
                     measure.compaction_memory_problems(report(mode, reported), *asked), [])
             problems = measure.compaction_memory_problems(
                 report(mode, {"compaction_memory": "charge", "compaction_jobs": None}),
-                "budgets", None, None)
+                "budgets", None)
             self.assertIn("compaction_memory is 'charge', expected 'pool'", problems[0])
             self.assertIn("compaction_jobs is None, expected 2", problems[1])
             self.assertIn("compaction_jobs is 2, expected 1", measure.compaction_memory_problems(
                 report(mode, {"compaction_memory": "pool", "compaction_jobs": 2}),
-                "budgets", "pool", 1)[0])
+                "budgets", 1)[0])
             # A driver older than measurement version 22 does not report them at all.
             self.assertEqual(len(measure.compaction_memory_problems(
-                report(mode, {}), "rss", None, None)), 2)
+                report(mode, {}), "rss", None)), 2)
             self.assertIn("missing", measure.compaction_memory_problems(
-                report(mode, {}), "rss", None, None)[0])
-        self.assertEqual(measure.compaction_memory_problems({}, "budgets", "charge", None), [])
+                report(mode, {}), "rss", None)[0])
+        self.assertEqual(measure.compaction_memory_problems({}, "budgets", None), [])
 
-    def test_compaction_flags_reach_the_driver(self) -> None:
+    def test_compaction_jobs_reach_the_driver(self) -> None:
         spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
                 "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
                          "compaction_timeout_secs": 5, "no_verify": True,
                          "memtable_mib": 64, "memory_model": "budgets",
-                         "compaction_memory": "pool", "compaction_jobs": 1}}
+                         "compaction_jobs": 1}}
         inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
         command = measure.driver_command(spec, inputs)
-        self.assertEqual(command[command.index("--compaction-memory") + 1], "pool")
         self.assertEqual(command[command.index("--compaction-jobs") + 1], "1")
-        spec["args"].update({"compaction_memory": "charge", "compaction_jobs": None})
-        command = measure.driver_command(spec, inputs)
-        self.assertEqual(command[command.index("--compaction-memory") + 1], "charge")
-        self.assertNotIn("--compaction-jobs", command)
-        for key in ("compaction_memory", "compaction_jobs"):
-            del spec["args"][key]
-        command = measure.driver_command(spec, inputs)
+        # The driver's default under budgets is the pool, so no compaction memory is passed.
         self.assertNotIn("--compaction-memory", command)
-        self.assertNotIn("--compaction-jobs", command)
-        parsed = measure.parse_args(self.args)
-        self.assertIsNone(parsed.compaction_memory)
-        self.assertIsNone(parsed.compaction_jobs)
+        del spec["args"]["compaction_jobs"]
+        self.assertNotIn("--compaction-jobs", measure.driver_command(spec, inputs))
+        self.assertIsNone(measure.parse_args(self.args).compaction_jobs)
 
-    def test_compaction_settings_need_the_budgets_model(self) -> None:
+    def test_compaction_jobs_need_the_budgets_model_and_a_positive_limit(self) -> None:
         args = list(self.args)
         args[args.index("--memory-target-bytes") + 1] = str(512 * 1024 * 1024)
         budgets = ["--memory-model", "budgets", "--memtable-mib", "64"]
-        parsed = measure.parse_args(args + budgets + ["--compaction-memory", "charge"])
-        self.assertEqual(parsed.compaction_memory, "charge")
         parsed = measure.parse_args(args + budgets + ["--compaction-jobs", "1"])
         self.assertEqual(parsed.compaction_jobs, 1)
-        for refused in (["--compaction-memory", "charge"],
-                        ["--compaction-memory", "pool"],
-                        ["--compaction-jobs", "2"],
-                        ["--memtable-mib", "64", "--compaction-memory", "charge"]):
-            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                measure.parse_args(args + refused)
-
-    def test_compaction_jobs_need_the_pool_and_a_positive_limit(self) -> None:
-        args = list(self.args)
-        args[args.index("--memory-target-bytes") + 1] = str(512 * 1024 * 1024)
-        budgets = ["--memory-model", "budgets", "--memtable-mib", "64"]
-        for refused in (["--compaction-jobs", "0"],
-                        ["--compaction-jobs", "-1"],
-                        ["--compaction-memory", "charge", "--compaction-jobs", "2"]):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            measure.parse_args(args + ["--compaction-jobs", "2"])
+        for refused in (["--compaction-jobs", "0"], ["--compaction-jobs", "-1"]):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 measure.parse_args(args + budgets + refused)
-        parsed = measure.parse_args(
-            args + budgets + ["--compaction-memory", "pool", "--compaction-jobs", "2"])
-        self.assertEqual((parsed.compaction_memory, parsed.compaction_jobs), ("pool", 2))
 
-    def test_compaction_settings_are_refused_when_loading(self) -> None:
-        for flag in (["--compaction-memory", "pool"], ["--compaction-jobs", "2"]):
-            args = ["--build-images", str(self.root / "images"),
-                    "--customer", str(self.root / "customer"),
-                    "--orders", str(self.root / "orders"),
-                    "--lineitem", str(self.root / "lineitem")] + flag
-            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                measure.parse_args(args)
-
-    def test_session_pass_flag_reaches_the_driver(self) -> None:
-        spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
-                "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
-                         "compaction_timeout_secs": 5, "no_verify": True,
-                         "session_pass": "step"}}
-        inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
-        command = measure.driver_command(spec, inputs)
-        self.assertEqual(command[command.index("--session-pass") + 1], "step")
-        del spec["args"]["session_pass"]
-        command = measure.driver_command(spec, inputs)
-        self.assertEqual(command[command.index("--session-pass") + 1], "seek")
-        self.assertEqual(measure.parse_args(self.args).session_pass, "seek")
-        # The step pass was retired: the runner no longer offers it.
-        with self.assertRaises(SystemExit), patch("sys.stderr"):
-            measure.parse_args([*self.args, "--session-pass", "step"])
-        with self.assertRaises(SystemExit), patch("sys.stderr"):
-            measure.parse_args([*self.args, "--session-pass", "Seek"])
+    def test_compaction_jobs_are_refused_when_loading(self) -> None:
+        args = ["--build-images", str(self.root / "images"),
+                "--customer", str(self.root / "customer"),
+                "--orders", str(self.root / "orders"),
+                "--lineitem", str(self.root / "lineitem"), "--compaction-jobs", "2"]
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            measure.parse_args(args)
 
     def test_both_builds_share_one_generation_without_options(self) -> None:
         calls = []
@@ -1546,7 +1465,7 @@ class MeasureTest(unittest.TestCase):
             driver = {**zero, "merged_index": self.expansion_count(number, number)}
             return {"view_worker": view, "driver": driver,
                     "index_upkeep": self.expansion_count(number, 0)}
-        return {"mode": mode, "measurement_version": 22,
+        return {"mode": mode, "measurement_version": 23,
                 "configuration": {"front_code_byte_keys": truncation,
                                   "elide_value_headers": elision},
                 "sequence": {"block_expansions": block_expansions(3)},
@@ -1653,14 +1572,14 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.measurement_version_problems(report), [])
         report["measurement_version"] = 13
         self.assertEqual(measure.measurement_version_problems(report),
-                         ["measurement_version is 13, expected 22"])
+                         ["measurement_version is 13, expected 23"])
         del report["measurement_version"]
         self.assertIn("is None", measure.measurement_version_problems(report)[0])
         self.assertEqual(measure.measurement_version_problems({"mode": "other"}), [])
         # The combined check reports the gate and the expansions too.
         report = self.expansion_report()
         report.update(self.gate_report(front=1))
-        problems = measure.report_problems(report, "seek")
+        problems = measure.report_problems(report)
         self.assertTrue(any("front_coding.layout_fallbacks is 1" in p for p in problems))
 
 
