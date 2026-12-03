@@ -142,7 +142,7 @@ def driver_report(mode: str, scale: float, writes: tuple[int, int, int] = (1, 2,
         refresh["block_expansions"] = block_expansions(mode, refresh["refresh"])
     return {
         "status": "complete", "mode": "native" if mode == "native" else "reconstructed",
-        "measurement_version": 22, "os": "linux",
+        "measurement_version": 23, "os": "linux",
         "configuration": {"front_code_byte_keys": True, "elide_value_headers": True},
         "front_coding": {"blocks": 5, "layout_fallbacks": 0, "size_fallbacks": 1},
         "value_header_elision": {"blocks": 6, "layout_fallbacks": 0, "size_fallbacks": 0},
@@ -251,7 +251,7 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(set(summary["workloads"]), {"clustered", "scattered"})
         markdown = (out / "summary.md").read_text()
         self.assertIn("## clustered", markdown)
-        self.assertIn("Runs per mode: native 3, merged-index 3. Session pass: `seek`.", markdown)
+        self.assertIn("Runs per mode: native 3, merged-index 3. Storage device:", markdown)
         # The storage device and its label stand beside the campaign.
         self.assertIn("Storage device: ssd (/dev/nvme0n1, Samsung SSD 990, ext4, non-rotational, "
                       "512-byte sectors).", markdown)
@@ -443,17 +443,17 @@ class SummarizeTest(unittest.TestCase):
         # index in combined_maintenance_ms and not in base_ms.
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][0]["driver"]["measurement_version"] = 2
-        self.failing(content, "native run 1: measurement_version is 2, not 22")
+        self.failing(content, "native run 1: measurement_version is 2, not 23")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][0]["driver"]["measurement_version"] = 3
-        self.failing(content, "native run 1: measurement_version is 3, not 22")
+        self.failing(content, "native run 1: measurement_version is 3, not 23")
         # Version 4 has no merged-index run reads.
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][1]["driver"]["measurement_version"] = 4
-        self.failing(content, "merged-index run 1: measurement_version is 4, not 22")
+        self.failing(content, "merged-index run 1: measurement_version is 4, not 23")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         del content["runs"][1]["driver"]["measurement_version"]
-        self.failing(content, "merged-index run 1: measurement_version is None, not 22")
+        self.failing(content, "merged-index run 1: measurement_version is None, not 23")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         del content["runs"][0]["driver"]["refreshes"][0]["base_ms"]
         self.failing(content, "native run 1 refresh 1: missing field base_ms")

@@ -40,10 +40,12 @@ RUN_READ_FIELDS = ("seeks", "filtered_probes", "filtered_prefix_probes", "key_de
 # The scan session's moves per transaction (`SessionCounts`, measurement version 8).
 SESSION_COUNT_FIELDS = ("groups", "cursor_opens", "logical_seeks", "logical_steps", "positions",
                         "payload_decodes_old", "payload_decodes_dlt", "cancelled")
-# How the reconstructed build's scan session passes untouched groups (`--session-pass`). The
-# step pass was retired on 2026-11-18 (user decisions): a small transaction walks half the index
-# under it. The driver keeps `--session-pass step`; the runner no longer offers it.
-SESSION_PASSES = ("seek",)
+# The driver flags that every load and every refresh passes, because their settings are decided
+# (MEASUREMENT.md, "Dimensions"): prefix truncation of byte-string keys and elision of value
+# headers (2026-11-18; native runs have no such keys or values), and prefix filters over the
+# merged index's customer group (2026-12-03). Images record these settings, so a load and a
+# refresh must agree; passing them in one place keeps them in step.
+FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--index-prefix-filter")
 # The version of the driver report that this runner and `summarize.py` understand. Version 12
 # adds `block_expansions` (the blocks rebuilt from their disk encoding on cache misses). Version
 # 15 writes Bloom filters storage-resident (`configuration.filter_residency`) and adds each
@@ -56,12 +58,13 @@ SESSION_PASSES = ("seek",)
 # adds the compaction pool, the default under `budgets` (`--compaction-memory pool|charge`,
 # `--compaction-jobs`, `configuration.compaction_memory` and `.compaction_jobs`, each refresh's
 # `compaction_jobs`), which replaces the flag `--charge-compaction-memory` and changes
-# `spine_async.rs`: new images.
-MEASUREMENT_VERSION = 22
-# How compaction's memory is bounded under `budgets` (`--compaction-memory`): a pool of merge
-# permits, the default, or a reservation of the buffer bytes in the cache. The pool's default limit
-# is DBSP's (`DEFAULT_COMPACTION_JOBS`).
-COMPACTION_MEMORIES = ("pool", "charge")
+# `spine_async.rs`: new images. 23 settles three arms (decided 2026-12-03): the runner always
+# passes `FIXED_DRIVER_FLAGS`, offers only the compaction pool under `budgets`, and the driver
+# always seeks (`configuration.session_pass` is gone); no storage file changes.
+MEASUREMENT_VERSION = 23
+# The pool's limit on the merges open at once under `budgets`, DBSP's default
+# (`--compaction-jobs`). Compaction memory is the pool alone: the runner does not offer the
+# driver's `--compaction-memory charge`, which is deferred until `budgets` has been measured.
 DEFAULT_COMPACTION_JOBS = 2
 # The memory models (`--memory-model`): `rss` is DBSP's pressure levels on process RSS, `budgets`
 # the cache and memtable budgets (`docs/design/merged-index/memory-model.md`).
@@ -86,16 +89,15 @@ STORAGE_DEVICE_FIELDS = ("path", "device", "filesystem", "logical_sector_bytes",
 
 
 # An image is the loaded state of one mode with one storage format. The refresh program refuses an
-# image whose settings differ from its own, so each mode has an image per prefix-truncation arm:
-# arm A with --front-code-byte-keys, arm B without. Arm B was retired on 2026-11-18 (user
-# decision), so only arm A's images are built; `image_name` still names B for older directories.
-IMAGE_ARMS = (("A", True),)
+# image whose settings differ from its own; every load passes `FIXED_DRIVER_FLAGS`, so each mode has
+# one image. The suffix `A` is the name of the arm that survived (prefix truncation on; arm B was
+# retired on 2026-11-18), kept so that directory names in the records stay valid.
 IMAGES_MANIFEST = "images.json"
 
 
-def image_name(mode: str, front_code_byte_keys: bool) -> str:
-    """The directory name of the image of `mode` (`native` or `merged-index`) for an arm."""
-    return f"{mode}-{'A' if front_code_byte_keys else 'B'}"
+def image_name(mode: str) -> str:
+    """The directory name of the image of `mode` (`native` or `merged-index`)."""
+    return f"{mode}-A"
 
 
 def tree_size(root: Path) -> int:
@@ -278,20 +280,6 @@ def delta_phase_problems(report: dict[str, Any]) -> list[str]:
     return problems
 
 
-def session_pass_problems(report: dict[str, Any], session_pass: str) -> list[str]:
-    """List a mismatch between the pass the runner asked for and the one the driver
-    reports: a reconstructed run reports it, and a native run, which has no scan
-    session, reports `null`."""
-    mode = report.get("mode")
-    if mode not in ("native", "reconstructed"):
-        return []
-    expected = session_pass if mode == "reconstructed" else None
-    reported = report.get("configuration", {}).get("session_pass")
-    if reported != expected:
-        return [f"configuration.session_pass is {reported!r}, expected {expected!r}"]
-    return []
-
-
 def measurement_version_problems(report: dict[str, Any]) -> list[str]:
     """List a driver report of another measurement version than this runner understands."""
     if report.get("mode") not in ("native", "reconstructed"):
@@ -444,15 +432,15 @@ def transaction_latency_problems(report: dict[str, Any]) -> list[str]:
     return problems
 
 
-def index_prefix_filter_problems(report: dict[str, Any], asked: bool) -> list[str]:
-    """List a mismatch between the prefix-filter arm the runner asked for and the one the driver
-    reports. Native runs report it too, though they have no index to apply it to. A report that
-    names neither mode is not checked here."""
+def index_prefix_filter_problems(report: dict[str, Any]) -> list[str]:
+    """List a report whose driver ran without the prefix filter that the runner always asks for.
+    Native runs report it too, though they have no index to apply it to. A report that names
+    neither mode is not checked."""
     if report.get("mode") not in ("native", "reconstructed"):
         return []
     reported = report.get("configuration", {}).get("index_prefix_filter")
-    if reported is not asked:
-        return [f"configuration.index_prefix_filter is {reported!r}, expected {asked!r}"]
+    if reported is not True:
+        return [f"configuration.index_prefix_filter is {reported!r}, expected True"]
     return []
 
 
@@ -484,28 +472,26 @@ def memory_model_problems(report: dict[str, Any], asked: str) -> list[str]:
     return []
 
 
-def compaction_settings(memory_model: str, compaction_memory: str | None,
-                       compaction_jobs: int | None) -> tuple[str | None, int | None]:
+def compaction_settings(memory_model: str,
+                        compaction_jobs: int | None) -> tuple[str | None, int | None]:
     """The compaction memory and the pool's limit that a run has: none under `rss`, which
-    bounds nothing; under `budgets` the chosen memory, `pool` by default, and for the pool its
-    limit, DBSP's default unless `--compaction-jobs` sets it."""
+    bounds nothing; under `budgets` the pool, with DBSP's default limit unless
+    `--compaction-jobs` sets it."""
     if memory_model != "budgets":
         return None, None
-    memory = compaction_memory or "pool"
-    return memory, (compaction_jobs or DEFAULT_COMPACTION_JOBS) if memory == "pool" else None
+    return "pool", compaction_jobs or DEFAULT_COMPACTION_JOBS
 
 
 def compaction_memory_problems(report: dict[str, Any], memory_model: str,
-                               compaction_memory: str | None,
                                compaction_jobs: int | None) -> list[str]:
     """List a mismatch between the compaction memory and pool limit the runner asked for
-    (`--compaction-memory`, `--compaction-jobs`) and those the driver reports. A report that
-    names neither mode is not checked."""
+    (`--memory-model`, `--compaction-jobs`) and those the driver reports. A report that names
+    neither mode is not checked."""
     if report.get("mode") not in ("native", "reconstructed"):
         return []
     configuration = report.get("configuration", {})
     problems = []
-    asked = compaction_settings(memory_model, compaction_memory, compaction_jobs)
+    asked = compaction_settings(memory_model, compaction_jobs)
     for key, expected in zip(("compaction_memory", "compaction_jobs"), asked):
         if key not in configuration:
             problems.append(f"configuration.{key} is missing, expected {expected!r}")
@@ -515,7 +501,7 @@ def compaction_memory_problems(report: dict[str, Any], memory_model: str,
     return problems
 
 
-def report_problems(report: dict[str, Any], session_pass: str) -> list[str]:
+def report_problems(report: dict[str, Any]) -> list[str]:
     """Every consistency check of one driver report."""
     return (measurement_version_problems(report) + layout_fallback_problems(report)
             + transaction_latency_problems(report)
@@ -524,8 +510,7 @@ def report_problems(report: dict[str, Any], session_pass: str) -> list[str]:
             + view_read_problems(report) + driver_read_problems(report)
             + counter_problems(report, "index_session_counts", SESSION_COUNT_FIELDS)
             + counter_problems(report, "index_upkeep_run_reads", RUN_READ_FIELDS)
-            + profiled_cpu_problems(report) + delta_phase_problems(report)
-            + session_pass_problems(report, session_pass))
+            + profiled_cpu_problems(report) + delta_phase_problems(report))
 
 
 def view_read_problems(report: dict[str, Any]) -> list[str]:
@@ -931,21 +916,13 @@ def driver_command(spec: dict[str, Any], inputs: dict[str, str]) -> list[str]:
         command.extend(["--diagnostics", str(Path(spec["run_dir"]) / "diagnostics")])
     if args.get("setup_full_compaction"):
         command.append("--setup-full-compaction")
-    if args.get("front_code_byte_keys"):
-        command.append("--front-code-byte-keys")
-    if args.get("elide_value_headers"):
-        command.append("--elide-value-headers")
-    if args.get("index_prefix_filter"):
-        command.append("--index-prefix-filter")
+    command.extend(FIXED_DRIVER_FLAGS)
     if args.get("memtable_mib") is not None:
         command.extend(["--memtable-mib", str(args["memtable_mib"])])
     if args.get("memory_model", "rss") != "rss":
         command.extend(["--memory-model", args["memory_model"]])
-    if args.get("compaction_memory") is not None:
-        command.extend(["--compaction-memory", args["compaction_memory"]])
     if args.get("compaction_jobs") is not None:
         command.extend(["--compaction-jobs", str(args["compaction_jobs"])])
-    command.extend(["--session-pass", args.get("session_pass", "seek")])
     return command
 
 
@@ -1092,19 +1069,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--setup-full-compaction", action="store_true",
                         help="fully compact the circuit and the merged index after loading, "
                              "before the refreshes; its cost is reported in the load section")
-    parser.add_argument("--front-code-byte-keys", action="store_true",
-                        help="prefix-truncate byte-string keys in storage files (the merged "
-                             "index's key level); native runs have no such keys")
-    parser.add_argument("--elide-value-headers", action="store_true",
-                        help="drop the redundant 16-byte header of every byte-string value in "
-                             "storage files, and rebuild it on read (the merged index's value "
-                             "level); native runs have no such values")
-    parser.add_argument("--index-prefix-filter", action="store_true",
-                        help="give the merged index's files a prefix filter over the customer "
-                             "group instead of the whole-key filter, so that group seeks skip "
-                             "the runs it rules out (an A/B arm, measurement version 17); "
-                             "images record it, so each arm needs its own images; native runs "
-                             "ignore it")
     parser.add_argument("--memtable-mib", type=int, metavar="MIB",
                         help="a campaign's memtable budget for the integral spines, in MiB "
                              "(measurement version 18; off by default); memtables count in RSS, "
@@ -1116,22 +1080,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                              "the cache and memtable budgets, which needs --memtable-mib and "
                              "writes every merge output and seal to a file without filling the "
                              "cache; a campaign setting, since images are built under rss")
-    parser.add_argument("--compaction-memory", choices=COMPACTION_MEMORIES, default=None,
-                        help="how compaction's memory is bounded under --memory-model budgets "
-                             "(measurement version 22; default pool): pool limits the merges "
-                             "open at once to --compaction-jobs, charge makes each merge and "
-                             "memtable seal reserve its estimated buffer bytes in the cache's "
-                             "budget while it runs, and a reservation that would pin more than a "
-                             "quarter of the cache waits; needs --memory-model budgets, a "
-                             "campaign setting like it")
     parser.add_argument("--compaction-jobs", type=int, default=None,
                         help="the pool's limit on the merges open at once (measurement version "
                              f"22; default {DEFAULT_COMPACTION_JOBS}, as RocksDB's "
                              "max_background_jobs); seals take no permit; needs --memory-model "
-                             "budgets and --compaction-memory pool")
-    parser.add_argument("--session-pass", choices=SESSION_PASSES, default="seek",
-                        help="how the reconstructed build's scan session passes the untouched "
-                             "groups (default seek); native runs have no scan session")
+                             "budgets, whose compaction memory is the pool")
     parser.add_argument("--cgroup-root", type=Path)
     parser.add_argument("--total-memory-bytes", type=int)
     args = parser.parse_args(argv)
@@ -1195,20 +1148,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if args.memtable_mib is None:
             parser.error("--memory-model budgets needs --memtable-mib: the memtable is its "
                          "write budget")
-    if args.compaction_memory is not None or args.compaction_jobs is not None:
-        if loading:
-            parser.error("--compaction-memory and --compaction-jobs apply to a campaign: "
-                         "images are built without them")
-        if args.memory_model != "budgets":
-            parser.error("--compaction-memory and --compaction-jobs need --memory-model "
-                         "budgets: they bound compaction under the budgets that model has")
     if args.compaction_jobs is not None:
+        if loading:
+            parser.error("--compaction-jobs applies to a campaign: images are built without it")
+        if args.memory_model != "budgets":
+            parser.error("--compaction-jobs needs --memory-model budgets: it bounds compaction "
+                         "under the budgets that model has")
         if args.compaction_jobs < 1:
             parser.error("--compaction-jobs must be at least 1: a pool of no permits starts "
                          "no merge")
-        if args.compaction_memory == "charge":
-            parser.error("--compaction-jobs limits --compaction-memory pool; the charge has "
-                         "no job limit")
     if args.cache_bytes is not None and args.cache_bytes % MIB:
         parser.error("cache bytes must be a whole MiB")
     if not math.isfinite(args.compaction_timeout_secs) or args.compaction_timeout_secs <= 0:
@@ -1252,9 +1200,9 @@ def load_cache_bytes(available: int | None, concurrent: int) -> int:
 
 
 def load_image(root: Path, binaries: dict[str, Path], inputs: dict[str, Path], mode: str,
-               front_code: bool, cache_bytes: int, args: argparse.Namespace) -> dict[str, Any]:
+               cache_bytes: int, args: argparse.Namespace) -> dict[str, Any]:
     """Runs the load program for one image in `root` and returns its `images.json` entry."""
-    name = image_name(mode, front_code)
+    name = image_name(mode)
     directory = root / name
     command = [str(binaries[mode]), "--write-image", str(directory),
                "--customer", str(inputs["customer"]),
@@ -1265,12 +1213,7 @@ def load_image(root: Path, binaries: dict[str, Path], inputs: dict[str, Path], m
                "--compaction-timeout-secs", str(args.compaction_timeout_secs)]
     if args.setup_full_compaction:
         command.append("--setup-full-compaction")
-    if front_code:
-        command.append("--front-code-byte-keys")
-    if args.elide_value_headers:
-        command.append("--elide-value-headers")
-    if args.index_prefix_filter:
-        command.append("--index-prefix-filter")
+    command.extend(FIXED_DRIVER_FLAGS)
     started = time.monotonic()
     completed = subprocess.run(command, cwd=EXPERIMENT, capture_output=True, text=True)
     (root / f"{name}.stdout.log").write_text(completed.stdout)
@@ -1281,7 +1224,7 @@ def load_image(root: Path, binaries: dict[str, Path], inputs: dict[str, Path], m
     image = json.loads((directory / "image.json").read_text())
     return {
         "directory": str(directory), "mode": mode,
-        "front_code_byte_keys": front_code, "settings": image["settings"],
+        "settings": image["settings"],
         "checkpoint": image["checkpoint"]["uuid"], "load": image["load"],
         "size_bytes": tree_size(directory / "storage"),
         "elapsed_seconds": time.monotonic() - started,
@@ -1324,36 +1267,35 @@ def complete_images(args: argparse.Namespace) -> int:
     for name, source in inputs.items():
         if sha256(source) != manifest["inputs"][name]["sha256"]:
             raise ValueError(f"{source} is not the input the other images loaded")
-    arms = [(mode, front_code) for mode in MODES for _, front_code in IMAGE_ARMS]
-    pending = [arm for arm in arms if image_name(*arm) not in manifest["images"]]
-    for arm in pending:
-        directory = root / image_name(*arm)
+    pending = [mode for mode in MODES if image_name(mode) not in manifest["images"]]
+    for mode in pending:
+        directory = root / image_name(mode)
         if directory.exists():
             if any(directory.iterdir()):
                 raise ValueError(f"{directory} exists and is not empty")
             directory.rmdir()
     available = memory_available_bytes()
     caches = ([args.cache_bytes] * len(pending) if args.cache_bytes
-              else weighted_load_cache_bytes(available, [mode for mode, _ in pending]))
+              else weighted_load_cache_bytes(available, pending))
     manifest["configuration"]["completion"] = {
-        "images": [image_name(*arm) for arm in pending], "mem_available_bytes": available,
-        "cache_bytes": dict(zip((image_name(*arm) for arm in pending), caches)),
+        "images": [image_name(mode) for mode in pending], "mem_available_bytes": available,
+        "cache_bytes": dict(zip((image_name(mode) for mode in pending), caches)),
         "cache_source": "--cache-bytes" if args.cache_bytes else (
             f"{LOAD_MEMORY_SHARE} of MemAvailable, weighted by mode {LOAD_MODE_WEIGHTS}"),
         "concurrent_loads": len(pending)}
     manifest["errors"] = []
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(len(pending), 1)) as pool:
-            futures = {image_name(*arm): pool.submit(load_image, root, binaries, inputs, *arm,
+            futures = {image_name(mode): pool.submit(load_image, root, binaries, inputs, mode,
                                                      cache, args)
-                       for arm, cache in zip(pending, caches)}
+                       for mode, cache in zip(pending, caches)}
         for name, future in futures.items():
             try:
                 manifest["images"][name] = future.result()
             except Exception as error:
                 manifest["errors"].append(f"{type(error).__name__}: {error}")
         manifest["status"] = ("complete" if not manifest["errors"]
-                              and all(image_name(*arm) in manifest["images"] for arm in arms)
+                              and all(image_name(mode) in manifest["images"] for mode in MODES)
                               else "failed")
     finally:
         try:
@@ -1382,8 +1324,6 @@ def build_images(args: argparse.Namespace) -> int:
         "configuration": {"cache_bytes": None, "batch": args.batch,
                           "compaction_timeout_secs": args.compaction_timeout_secs,
                           "setup_full_compaction": args.setup_full_compaction,
-                          "elide_value_headers": args.elide_value_headers,
-                          "index_prefix_filter": args.index_prefix_filter,
                           "memory_target_bytes": None, "cgroup": None},
         "inputs": {}, "executables": {}, "images": {}, "errors": [],
     }
@@ -1391,8 +1331,7 @@ def build_images(args: argparse.Namespace) -> int:
     # they run at once and share the host's memory; `--sequential-loads` gives each the whole
     # budget instead. Every load finishes before any failure is reported, and each image that
     # loads is recorded.
-    arms = [(mode, front_code) for mode in MODES for _, front_code in IMAGE_ARMS]
-    concurrent_loads = 1 if args.sequential_loads else len(arms)
+    concurrent_loads = 1 if args.sequential_loads else len(MODES)
     available = memory_available_bytes()
     cache_bytes = args.cache_bytes or load_cache_bytes(available, concurrent_loads)
     manifest["configuration"].update({
@@ -1415,11 +1354,11 @@ def build_images(args: argparse.Namespace) -> int:
                                    for mode, binary in binaries.items()}
         # Taken after `build_executables`, whose `generate.sh` wrote the native circuits.
         manifest["image_sources_sha256"] = image_sources_sha256()
-        def load(mode: str, front_code: bool) -> dict[str, Any]:
-            return load_image(root, binaries, inputs, mode, front_code, cache_bytes, args)
+        def load(mode: str) -> dict[str, Any]:
+            return load_image(root, binaries, inputs, mode, cache_bytes, args)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrent_loads) as pool:
-            futures = {image_name(*arm): pool.submit(load, *arm) for arm in arms}
+            futures = {image_name(mode): pool.submit(load, mode) for mode in MODES}
         failures = []
         for name, future in futures.items():
             try:
@@ -1631,14 +1570,9 @@ def run(argv: list[str]) -> int:
                           "verify": not args.no_verify,
                           "diagnostics": args.diagnostics,
                           "setup_full_compaction": args.setup_full_compaction,
-                          "front_code_byte_keys": args.front_code_byte_keys,
-                          "elide_value_headers": args.elide_value_headers,
-                          "index_prefix_filter": args.index_prefix_filter,
                           "memtable_mib": args.memtable_mib,
                           "memory_model": args.memory_model,
-                          "compaction_memory": args.compaction_memory,
                           "compaction_jobs": args.compaction_jobs,
-                          "session_pass": args.session_pass,
                           "total_memory_bytes": args.total_memory_bytes,
                           "cgroup_root": str(args.cgroup_root) if args.cgroup_root else None,
                           "images": str(args.images.resolve()) if args.images else None,
@@ -1706,19 +1640,14 @@ def run(argv: list[str]) -> int:
                                  "no_verify": args.no_verify,
                                  "diagnostics": args.diagnostics,
                                  "setup_full_compaction": args.setup_full_compaction,
-                                 "front_code_byte_keys": args.front_code_byte_keys,
-                                 "elide_value_headers": args.elide_value_headers,
-                                 "index_prefix_filter": args.index_prefix_filter,
                                  "memtable_mib": args.memtable_mib,
                                  "memory_model": args.memory_model,
-                                 "compaction_memory": args.compaction_memory,
                                  "compaction_jobs": args.compaction_jobs,
-                                 "session_pass": args.session_pass,
                                  "warm_up": str(args.warm_up.resolve()) if args.warm_up else None}}
                 if images:
                     # Each run refreshes its own full copy of its mode's and arm's image, made
                     # outside the run's cgroup; the run evicts the copy before the driver starts.
-                    name = image_name(mode, args.front_code_byte_keys)
+                    name = image_name(mode)
                     if name not in images["images"]:
                         raise ValueError(f"{args.images} has no image {name}")
                     copy = run_dir / "image"
@@ -1755,13 +1684,12 @@ def run(argv: list[str]) -> int:
                 record["driver"] = raw
                 if raw.get("status") not in (None, "complete"):
                     raise RuntimeError(f"{mode} run {repetition} reported {raw['status']}")
-                problems = (report_problems(raw, args.session_pass)
-                            + index_prefix_filter_problems(raw, args.index_prefix_filter)
+                problems = (report_problems(raw)
+                            + index_prefix_filter_problems(raw)
                             + memtable_mib_problems(raw, args.memtable_mib)
                             + memory_model_problems(raw, args.memory_model)
                             + compaction_memory_problems(
-                                raw, args.memory_model, args.compaction_memory,
-                                args.compaction_jobs))
+                                raw, args.memory_model, args.compaction_jobs))
                 if problems:
                     raise RuntimeError(f"{mode} run {repetition} report is inconsistent: "
                                        + "; ".join(problems))

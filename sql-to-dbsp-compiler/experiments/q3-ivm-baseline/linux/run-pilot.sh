@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run one R5 pilot (measure.py --images ... --runs 1) inside /sys/fs/cgroup/r5/driver.
-# Arm A-seek only: prefix truncation on and the seek pass (both decided 2026-11-18).
+# The measure.py defaults: prefix truncation, value-header elision and the index prefix filter
+# on, and the seek pass (decided 2026-11-18 and 2026-12-03); `A-seek` is the historical name
+# of that arm, kept in the output names.
 # Usage: linux/run-pilot.sh <workload: clustered|scattered> <rows: 10|100|1000> [ssd|hdd]
 # Environment (after ~/r5-env.sh):
-#   R5_IMAGES       required: the image set, e.g. $R5_OUT/images-v18-pf
-#   R5_TAG          suffix of the output name, e.g. v18-pf-t512-c448-m64
-#   R5_EXTRA        extra measure.py flags, e.g. "--index-prefix-filter --memtable-mib 64";
-#                   --index-prefix-filter must match the image set (-pf)
+#   R5_IMAGES       required: the image set, e.g. $R5_OUT/images-v23
+#   R5_TAG          suffix of the output name, e.g. v23-t512-c448-m64
+#   R5_EXTRA        extra measure.py flags, e.g. "--memtable-mib 64"
 #   R5_INPUTS_ARM   an --order-keys arm's inputs ($R5_INPUTS/<arm>-k<rows>), e.g. uuid
 #   R5_CACHE_BYTES  default 536870912 (one budget: cache = target, decided 2026-11-18)
 #   R5_TARGET_BYTES default 536870912 (DBSP memory-pressure target)
@@ -57,8 +58,5 @@ exec python3 measure.py \
   --memory-target-bytes "$target_bytes" \
   --runs "$runs" \
   --no-verify \
-  --front-code-byte-keys \
-  --elide-value-headers \
-  --session-pass seek \
   --device-label "$device" \
   ${R5_EXTRA:-}
