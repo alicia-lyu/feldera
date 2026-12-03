@@ -109,6 +109,7 @@ Two people push to `main`: the user, and the MI_P contributor (GitHub `HarukiMor
 
 - **Owned directories take direct pushes.** The MI_P contributor commits straight to `main` inside `experiments/merged-index-p/` and `experiments/q14-ivm-baseline/`, docs and `CLAUDE.md` files there included.
 - **Shared code takes a pull request.** Open one for any change outside those directories (`crates/dbsp/`, `merged-index-col/`, `q3-ivm-baseline/`, the SQL compiler, `decisions.md`, this file) and for any change that turns on a user decision, such as a default or a measurement claim.
+- **A decision already given needs no review.** The pull request is for a decision the user has not yet made. Work that carries out a decision the user gave, in planning or in chat, goes straight to `main` once its checks pass (clarified 2026-12-03).
 - **Merge on approval.** Whoever approves, or the author, merges at once. Stack pull requests at most two deep, and keep them current with `main`.
 - **Review after the fact otherwise.** Comment on the commit; fix with a new commit, not a revert war.
 - Before every commit, fetch and merge `origin/main`, since the other person's work lands there too.
