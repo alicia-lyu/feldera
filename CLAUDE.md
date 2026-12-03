@@ -101,7 +101,7 @@ Lessons from the 2026-11-17 to 2026-11-21 sessions. The user corrected each of t
 - **Prefer the simplest separation of phases** over in-process workarounds. Separate load and refresh programs sharing an image replaced a staged-reclaim plan. Question inherited constraints instead of designing around them.
 - **Designs are reuse-first.** Present a design's existing components first: key and value types, the spine, how data becomes a file run. Then present the bridging pieces, and only then what is genuinely new. Ground a new data structure in a paper or an existing crate (RocksDB, LMDB, imbl, ART, Masstree), and offer options after checking `std` and existing crates.
 - **A request to update or reorganize a doc means a full pass** for consistency and tightness: one fact in one place, stale facts fixed, and a note on where future changes go. Settled items read "Decided ‹date›: ‹setting›", never "archived".
-- **Settings are the user's to choose.** Measure, report, and stop. Open as of 2026-11-21: the prefix-filter default, and whether the memtable joins the campaign.
+- **Settings are the user's to choose.** Measure, report, and stop. Decided 2026-12-03: the prefix filter is on, and the memtable is part of the `rss`-against-`budgets` comparison, the one open A/B ([Q3 decisions](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open)).
 
 ### Collaborating on this fork
 
@@ -109,6 +109,7 @@ Two people push to `main`: the user, and the MI_P contributor (GitHub `HarukiMor
 
 - **Owned directories take direct pushes.** The MI_P contributor commits straight to `main` inside `experiments/merged-index-p/` and `experiments/q14-ivm-baseline/`, docs and `CLAUDE.md` files there included.
 - **Shared code takes a pull request.** Open one for any change outside those directories (`crates/dbsp/`, `merged-index-col/`, `q3-ivm-baseline/`, the SQL compiler, `decisions.md`, this file) and for any change that turns on a user decision, such as a default or a measurement claim.
+- **A decision already given needs no review.** The pull request is for a decision the user has not yet made. Work that carries out a decision the user gave, in planning or in chat, goes straight to `main` once its checks pass (clarified 2026-12-03).
 - **Merge on approval.** Whoever approves, or the author, merges at once. Stack pull requests at most two deep, and keep them current with `main`.
 - **Review after the fact otherwise.** Comment on the commit; fix with a new commit, not a revert war.
 - Before every commit, fetch and merge `origin/main`, since the other person's work lands there too.

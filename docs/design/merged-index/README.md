@@ -45,7 +45,7 @@ git-ignored `target/` directories and are local only.
 | R2 | COL library and state-read bindings | Implemented. The library and the native state-read contracts are documented. | `merged-index-col` tests; [merged_index/CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md); [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md); [dbsp-background.md](dbsp-background.md) |
 | R3 | Reconstruction | Implemented behind the `merged-index` Cargo feature, with a hand-written view circuit, for general deltas. | [reconstruction.md](reconstruction.md); `q3-trie-view-circuit`; `q3-ivm-baseline/src/reconstruction.rs` |
 | R4 | Verification | Complete. `verify.sh` compares native and reconstructed transcripts byte for byte, for RF1/RF2 and for general deltas. | [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md); [reconstruction.md](reconstruction.md) |
-| R5 | Maintenance measurement | Harness implemented (`measure.py`, `src/measurement.rs`). The qualifying Linux run is pending, so no comparison exists. | [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md); [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md) |
+| R5 | Maintenance measurement | Harness implemented through `measure.py` version 23. One-repetition pilots at versions 14 to 18 were measured on a Linux host that expired on 2026-11-21; only the tables in MEASUREMENT.md remain. No campaign has run, and versions 20 to 22 (the `budgets` memory model) were never measured. The next run waits for a Linux host. | [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md); [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md) |
 
 ### Acceptance criteria
 
@@ -116,7 +116,7 @@ circuit and its state reads). Human landing pages:
 - [deferred.md](deferred.md): designs not implemented, such as shared scan sessions and generic readers.
 - [compaction.md](compaction.md): compaction options for small transactions, against the K = 10 measurements (documentation only; deferred on 2026-11-18).
 - [memtable.md](memtable.md): a B+-tree memtable on integral spines under one soft budget, copied into the file builder at seal (phase 1 built 2026-11-20; phase 2, the measurement, logged).
-- [memory-model.md](memory-model.md): `rss` (pressure on RSS places every run) against `budgets` (cache and memtable budgets, fixed rules for every other run), with compaction memory charged as a sub-arm (designed 2026-11-23, not built).
+- [memory-model.md](memory-model.md): `rss` (pressure on RSS places every run) against `budgets` (cache and memtable budgets, fixed rules for every other run), with compaction memory as a job-limited pool or charged as a sub-arm (built 2026-11-23, measurement versions 20 to 22; not yet measured; the runner offers the pool only since 2026-12-03).
 - [references.md](references.md): sibling-repository sources and their roles.
 - [history.md](history.md): dated, non-authoritative records of superseded measurements, gaps, and plans.
 - [slides-oct-8/](slides-oct-8/README.md): the 2026-10-08 advisor deck.

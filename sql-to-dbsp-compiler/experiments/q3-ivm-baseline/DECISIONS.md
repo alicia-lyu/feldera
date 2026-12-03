@@ -94,7 +94,7 @@ The reader's type aliases are renamed `*Batch` to `*Vector` (`CustomerByCustkeyV
 
 ### 2026-11-11: The session-pass knob shares measurement version 10
 
-The driver's `--session-pass seek|step` (default `seek`) selects the scan session's `Pass` in reconstructed mode, and the report records it as `configuration.session_pass` (`null` in native mode). It shares measurement version 10, since no version 10 run had been recorded, as the publication change shared version 7 on 2026-11-10.
+The driver's `--session-pass seek|step` (default `seek`) selects the scan session's `Pass` in reconstructed mode, and the report records it as `configuration.session_pass` (`null` in native mode). It shares measurement version 10, since no version 10 run had been recorded, as the publication change shared version 7 on 2026-11-10. Removed on [2026-12-03](#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open).
 
 ### 2026-11-11: The Linux campaign crosses prefix truncation with the session pass
 
@@ -180,7 +180,7 @@ The rebuild started sequentially (user direction: as much memory as possible). D
 
 ### 2026-11-18: Arm B and the step pass are retired
 
-Only arm `A-seek` runs: prefix truncation and value-header elision on, with the `seek` pass. Arm B (no prefix truncation) and every step setting are retired (user decisions). `measure.py` builds only the A images (`IMAGE_ARMS`) and offers only `--session-pass seek` (`SESSION_PASSES`). The driver keeps `--session-pass step` and DBSP keeps `Pass::Step`, so that the version 15 executables, and with them the images, stay valid; nothing in the campaign selects them. This amends the two arms of the morning's entry and the arms of 2026-11-11.
+Only arm `A-seek` runs: prefix truncation and value-header elision on, with the `seek` pass. Arm B (no prefix truncation) and every step setting are retired (user decisions). `measure.py` builds only the A images (`IMAGE_ARMS`) and offers only `--session-pass seek` (`SESSION_PASSES`). The driver keeps `--session-pass step` and DBSP keeps `Pass::Step`, so that the version 15 executables, and with them the images, stay valid; nothing in the campaign selects them (the driver option was removed on [2026-12-03](#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open)). This amends the two arms of the morning's entry and the arms of 2026-11-11.
 
 ### 2026-11-18: Images are reused while their sources are unchanged
 
@@ -219,6 +219,18 @@ With Bloom filters storage-resident there is no point in two layers of memory ma
 - **Why the cache gives way.** The memtable counts in RSS. A cache equal to the target keeps the run at critical pressure by construction: RSS was about 720 MiB in the 512/512 pilot. So the memtable's 64 MiB comes out of the cache, and the target is unchanged.
 - **Writes by kind.** These come from separate `--diagnostics` reruns in a 2 GiB cgroup, since the diagnostics logs are held in memory. Their latencies are not reported.
 
+### 2026-12-03: The settled arms leave the runner; rss against budgets stays open
+
+The user settled the Q3 arms that earlier pilots had measured, so that the campaign shrinks to one open A/B. The code change is measurement version 23; the plan is `2026-12-03-status-after-q3-arm-trimming-and-the-next-col-query.md`.
+
+- **Prefix truncation and value-header elision: always on.** `measure.py` passes `--front-code-byte-keys` and `--elide-value-headers` to every load and refresh (`FIXED_DRIVER_FLAGS`) and has no switch for either; `IMAGE_ARMS` is gone, and the image names keep their suffix `A`. Arm B was retired on 2026-11-18. DBSP's and `feldera-types`' defaults stay as they are, because native rows never qualify for either encoding; the driver keeps both flags, since its tests build files with one encoding at a time.
+- **The index prefix filter: on.** It is a measured pure win (v17: merged-index p50 down 10 to 13% and index seeks about 4 times fewer, mostly CPU; native unchanged). `measure.py` passes `--index-prefix-filter` always and offers no off switch, as it did for the retired session-pass arm. This settles "the user sets the default" of 2026-11-19.
+- **Memory model: the one open A/B.** `--memory-model rss|budgets` stays, and the memtable is part of that comparison (`budgets` needs it). The campaign is that A/B across the order keys and workloads the user selects, at K = 10, and K = 1,000 on the winner.
+- **Compaction memory under `budgets`: the pool only.** `measure.py` offers `--compaction-jobs` and no `--compaction-memory`; the driver's default under `budgets` is the pool. The charge stays in the driver and DBSP, deferred until `budgets` has been measured; it is not deleted.
+- **The driver always seeks.** `--session-pass` and `configuration.session_pass` are removed. The only reason the option stayed on 2026-11-18, keeping the version 15 executables and so the images valid, is gone, because widening COL (decided today) rebuilds every image. DBSP keeps `Pass::Step` as a test oracle (`transcripts_do_not_depend_on_the_session_pass`, the DBSP session and reader tests, the COL tests, and MI_P's Q14 tests), and `Pipeline::session_pass` stays for that test. The driver test that compared the two passes' session counts through the CLI is dropped with the option.
+- **Kept: `--warm-up` and `--setup-full-compaction`.** The user answered "both" (cold and warm) on 2026-11-17, so `--warm-up` stays although no run uses it; `--setup-full-compaction` stays off by default and isolates fragmentation (2026-11-09).
+- **Images.** No image source changed, so version 22 images stay valid; the widened COL will need new ones anyway.
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).
@@ -234,6 +246,8 @@ Rows that apply to any index or harness are in the [generic log](../../../docs/d
 | 2026-11-11 | The pilot (16 runs) and the campaign (48 runs) of the four arms run on one machine's storage with no device choice. | 2026-11-16: the campaign runs on the SSD; the hard disk gets the eight pilots (16 runs) as a probe. |
 | Before 2026-11-11 | Each run copies every input into its own directory inside its cgroup (`private_inputs`). | 2026-11-11: one set of inputs, read in place; each run evicts it from the page cache and starts cold. |
 | 2026-10-22 | Keep `--setup-full-compaction` in both arms of the Linux front-coding A/B. | 2026-11-09: the campaign runs without setup compaction. |
+| 2026-11-18 | The driver keeps `--session-pass step`, so that the version 15 executables and images stay valid. | 2026-12-03: the driver has no session-pass option and always seeks; `Pass::Step` stays in DBSP as a test oracle. |
+| 2026-11-19 | The prefix filter is an A/B arm, off by default (generic log). | 2026-12-03: on, always passed by the runner. |
 
 ## Open questions
 

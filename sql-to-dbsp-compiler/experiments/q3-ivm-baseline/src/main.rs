@@ -37,6 +37,8 @@ use dbsp::storage::file::writer::{
     ELIDED_VALUE_HEADER_BLOCKS, FRONT_CODED_BLOCKS, FRONT_CODING_LAYOUT_FALLBACKS,
     FRONT_CODING_SIZE_FALLBACKS, VALUE_ELISION_LAYOUT_FALLBACKS, VALUE_ELISION_SIZE_FALLBACKS,
 };
+// The transcript tests in `verification.rs` name a `Pass` in both builds (the native one ignores it).
+#[cfg(any(test, feature = "merged-index"))]
 use dbsp::trace::merged_index::Pass;
 #[cfg(feature = "merged-index")]
 use dbsp::trace::with_read_owner;
@@ -362,7 +364,8 @@ struct Pipeline {
     orphans: OrphanLines,
     #[cfg(feature = "merged-index")]
     q3_state: Q3State,
-    /// How the view phase's scan session passes untouched groups (`--session-pass`).
+    /// How the view phase's scan session passes untouched groups. The driver always seeks;
+    /// `Pass::Step` is the tests' oracle (`transcripts_do_not_depend_on_the_session_pass`).
     #[cfg(feature = "merged-index")]
     session_pass: Pass,
     /// The view circuit's input handles, which take each transaction's driving deltas.
@@ -1212,15 +1215,6 @@ fn rss_bytes() -> u64 {
     }
 }
 
-/// The scan session's pass named on the command line.
-fn parse_pass(name: &str) -> Result<Pass> {
-    match name {
-        "seek" => Ok(Pass::Seek),
-        "step" => Ok(Pass::Step),
-        other => bail!("--session-pass must be seek or step, not {other}"),
-    }
-}
-
 fn parse_compaction_memory(value: &str) -> Result<CompactionMemory> {
     match value {
         "pool" => Ok(CompactionMemory::Pool),
@@ -1250,14 +1244,6 @@ fn memory_model_name(memory_model: MemoryModel) -> &'static str {
     match memory_model {
         MemoryModel::Rss => "rss",
         MemoryModel::Budgets => "budgets",
-    }
-}
-
-/// The name of a pass in the report, as `--session-pass` spells it.
-fn pass_name(pass: Pass) -> &'static str {
-    match pass {
-        Pass::Seek => "seek",
-        Pass::Step => "step",
     }
 }
 
@@ -1311,10 +1297,6 @@ struct Config {
     /// The pool's limit on the merges open at once (`--compaction-jobs`, measurement version
     /// 22); `None` is DBSP's default of 2. Needs `budgets` and `pool`, and at least 1.
     compaction_jobs: Option<usize>,
-    /// How the reconstructed build's scan session passes untouched groups
-    /// (`--session-pass seek|step`); `None` means `Seek`. The native build has
-    /// no session and ignores it.
-    session_pass: Option<Pass>,
     /// Load the base files, then write the loaded state as an image to this new directory and
     /// stop (`--write-image`): the load program. See [`ImageManifest`].
     write_image: Option<PathBuf>,
@@ -1347,10 +1329,6 @@ impl Config {
 
     fn parse() -> Result<Self> {
         Self::from_args(std::env::args().skip(1))
-    }
-
-    fn session_pass(&self) -> Pass {
-        self.session_pass.unwrap_or(Pass::Seek)
     }
 
     fn from_args(arguments: impl IntoIterator<Item = String>) -> Result<Self> {
@@ -1434,11 +1412,6 @@ impl Config {
                             .context("--compaction-jobs needs number")?
                             .parse()?,
                     )
-                }
-                "--session-pass" => {
-                    config.session_pass = Some(parse_pass(
-                        &args.next().context("--session-pass needs seek or step")?,
-                    )?)
                 }
                 "--r5" => config.r5 = true,
                 "--write-image" => {
@@ -2512,10 +2485,6 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     if config.verify {
         pipeline.enable_contract_check();
     }
-    #[cfg(feature = "merged-index")]
-    {
-        pipeline.session_pass = config.session_pass();
-    }
     let runtime = pipeline.runtime().clone();
     // The driver thread binds the runtime's buffer cache, as the workers do.
     runtime.with_buffer_cache(0, || {
@@ -2921,7 +2890,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 22,
+        "measurement_version": 23,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -2958,7 +2927,6 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
             "memory_model": memory_model_name(config.memory_model),
             "compaction_memory": config.effective_compaction_memory().map(compaction_memory_name),
             "compaction_jobs": config.effective_compaction_jobs(),
-            "session_pass": cfg!(feature = "merged-index").then(|| pass_name(config.session_pass())),
             "durability": "no checkpoint is taken during the refreshes; an image (--write-image) is the checkpoint the refresh program starts from; refresh completion is not a durability guarantee",
             "diagnostics": config.diagnostics,
         },
@@ -3148,9 +3116,8 @@ mod tests {
         assert!(parse(&["--rf1-lines", "lineitem.tbl.u1"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--dump-runtime-circuit"]).is_err());
-        assert!(parse(&["--session-pass"]).is_err());
-        assert!(parse(&["--session-pass", "Seek"]).is_err());
-        assert_eq!(parse(&[]).unwrap().session_pass(), Pass::Seek);
+        // The driver always seeks: the session pass is not an option.
+        assert!(parse(&["--session-pass", "seek"]).is_err());
         // The memory model defaults to rss; budgets needs the memtable budget and no image.
         assert_eq!(parse(&[]).unwrap().memory_model, MemoryModel::Rss);
         assert!(parse(&["--memory-model"]).is_err());
@@ -3271,10 +3238,6 @@ mod tests {
             "w.json"
         ])
         .is_ok());
-        for name in ["seek", "step"] {
-            let pass = parse(&["--session-pass", name]).unwrap().session_pass();
-            assert_eq!(pass_name(pass), name);
-        }
         let config = parse(&[
             "--workers",
             "2",
@@ -4333,7 +4296,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 22);
+        assert_eq!(output["measurement_version"], 23);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -4500,13 +4463,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 22);
-        let session_pass = &output["configuration"]["session_pass"];
-        if cfg!(feature = "merged-index") {
-            assert_eq!(session_pass, "seek");
-        } else {
-            assert!(session_pass.is_null());
-        }
+        assert_eq!(output["measurement_version"], 23);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -4760,32 +4717,6 @@ mod measurement_tests {
             .is_some());
         // Verification I/O and CPU counters are omitted from performance data.
         assert!(output["sequence"]["resources"]["unavailable"].is_string());
-        // The other pass collects the same groups and decodes the same payloads; only how it
-        // passes the untouched groups differs, and verification checks V under it too.
-        #[cfg(feature = "merged-index")]
-        let config = {
-            let config = Config {
-                session_pass: Some(Pass::Step),
-                storage_path: Some(directory.join("step-storage")),
-                report: Some(directory.join("step-report.json")),
-                ..config
-            };
-            run(&config, 1)?;
-            let stepped: Value =
-                serde_json::from_reader(File::open(config.report.as_ref().unwrap())?)?;
-            assert_eq!(stepped["configuration"]["session_pass"], "step");
-            for field in ["groups", "payload_decodes_old", "payload_decodes_dlt"] {
-                assert_eq!(
-                    stepped["sequence"]["index_session_counts"][field],
-                    output["sequence"]["index_session_counts"][field],
-                    "{field}"
-                );
-            }
-            Config {
-                session_pass: None,
-                ..config
-            }
-        };
         let config = Config {
             verify: false,
             storage_path: Some(directory.join("unverified-storage")),

@@ -23,7 +23,7 @@ The scripts in [`linux/`](linux/) are what ran on the first host, set to the dec
 3. **Toolchain:** about 1 h cold. `cp linux/r5-env.sh.example ~/r5-env.sh` and edit the paths. A fresh agent shell has no `cargo` on `PATH`, so every command starts with `. ~/r5-env.sh`.
 4. **Inputs:** dbgen takes about 10 min, then `prepare_inputs.py` per transaction size ("Generate TPC-H inputs", "Prepare the workloads").
 5. **The cgroup tree:** `linux/setup-cgroup.sh` (`sudo`). Rerun it after every reboot.
-6. **Images:** `linux/build-images.sh images-v<version>-pf --index-prefix-filter`, about 1.5 h and 35 GB.
+6. **Images:** `linux/build-images.sh images-v<version>`, about 1.5 h and 35 GB.
 7. **Arms:** list them in a file like [`linux/arms/memtable-2026-11-20.txt`](linux/arms/memtable-2026-11-20.txt), then run `linux/run-arms.sh "$R5_OUT/<images>" <arms file>`. Three arms with their diagnostics reruns took about 6 h. One pilot alone is `linux/run-pilot.sh clustered 10`, with `R5_IMAGES` set.
 8. **Analysis:**
    - `python3 compare_arms.py <manifest.json>...` gives the view-first tables: latency per phase, reads, index seeks and skips, base, pressure, merges, runs, the memtable and RSS.
@@ -222,19 +222,18 @@ How each active dimension is selected, and whether it needs its own images. The 
 | Transaction size | the refresh list's directory, `$R5_INPUTS/k<K>` (`--transaction-rows`) | no |
 | Workload | `clustered/` or `scattered/` refresh list | no |
 | Order keys | `$R5_INPUTS/<keys>-k<K>` (`--order-keys`), with images built from its `base/` | yes |
-| Prefix filter | `--index-prefix-filter`, on `--build-images` and on every campaign that reopens those images | yes |
 | Memtable | `--memtable-mib N` on the campaign; below half of `--memory-target-bytes` | no |
 | Memory model | `--memory-model rss\|budgets` on the campaign (default `rss`); `budgets` needs `--memtable-mib`, and is refused when building images | no, but version 20 images are new |
-| Compaction memory | `--compaction-memory pool\|charge` (default `pool`) and `--compaction-jobs N` (default 2, `pool` only) on the campaign, with `--memory-model budgets`; refused when building images | no, but version 22 images are new |
+| Compaction memory | `--compaction-jobs N` (default 2, the pool's limit) on the campaign, with `--memory-model budgets`; refused when building images. The charge (`--compaction-memory charge`) is the driver's only, deferred | no, but version 22 images are new |
 | Memory budget | `--cache-bytes` and `--memory-target-bytes` (decided: one budget, 512/512) | no |
 | Device | `--storage-path` and `--device-label ssd\|hdd` | no |
 | Repetitions | `--runs` (1 for a pilot, 3 for the campaign) | no |
 
 **Images**, which [Build the images](#build-the-images) describes:
-- **Naming.** Name each set `$R5_OUT/images-v<version>[-pf][-<keys>]`, for example `images-v18-pf` or `images-v17-uuid`.
+- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v23` or `images-v23-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
 - **When to rebuild.** A campaign refuses an image whose sources changed (`IMAGE_SOURCE_PATHS` in `measure.py`), so a measurement version that touches them needs new sets.
 
-**Decided settings** apply to every run and are not options here: prefix truncation and value-header elision on, the seek pass, no setup compaction, base eviction, and storage-resident filters ([MEASUREMENT.md](MEASUREMENT.md#decided)).
+**Decided settings** apply to every run and are not options here: prefix truncation, value-header elision and the index prefix filter on (`measure.py` always passes them to the driver), the seek pass (the driver has no other), compaction memory as the pool, no setup compaction, base eviction, and storage-resident filters ([MEASUREMENT.md](MEASUREMENT.md#decided)).
 
 ## Build the images
 
@@ -244,14 +243,14 @@ Loading is not measured. It runs once per image set, with no cgroup limit and no
 
 ```bash
 # in sql-to-dbsp-compiler/experiments/q3-ivm-baseline; a new directory on the SSD
-python3 measure.py --build-images "$R5_OUT/images-v18-pf" \
+python3 measure.py --build-images "$R5_OUT/images-v23" \
   --customer "$DBGEN_OUT/customer.tbl" --orders "$DBGEN_OUT/orders.tbl" \
   --lineitem "$DBGEN_OUT/lineitem.tbl" \
-  --elide-value-headers --index-prefix-filter --device-label ssd
+  --device-label ssd
 ```
 
-- **What it builds.** Both release executables, then two loads at once (`IMAGE_ARMS`: arm A only), writing `native-A` and `merged-index-A`.
-  - **The refresh program reopens only an image with its own storage settings** (`ImageSettings`: mode, workers, the two encodings, the prefix filter).
+- **What it builds.** Both release executables, then two loads at once, writing `native-A` and `merged-index-A` (the suffix names the arm that survived, prefix truncation on).
+  - **The refresh program reopens only an image with its own storage settings** (`ImageSettings`: mode, workers, the two encodings, the prefix filter); `measure.py` always loads and refreshes with the same ones.
   - **A failed load** is reported only after every load finishes, and each completed image is kept.
 - **Load settings** (`LOAD_MEMORY_SHARE`, `LOAD_BATCH`, `LOAD_COMPACTION_TIMEOUT_SECS`, `LOAD_MODE_WEIGHTS`; decisions of 2026-11-17 and 2026-11-18).
   - **Cache.** Each load's cache is 75% of `MemAvailable`, split by mode weight: merged-index twice native.
@@ -319,7 +318,7 @@ By hand: run from `sql-to-dbsp-compiler/experiments/q3-ivm-baseline`, inside the
 
 ```bash
 python3 measure.py \
-  --images "$R5_OUT/images-v18-pf" \
+  --images "$R5_OUT/images-v23" \
   --refresh-list "$R5_INPUTS/k10/clustered/refreshes.json" \
   --report "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/manifest.json" \
   --storage-path "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/runs" \
@@ -329,20 +328,16 @@ python3 measure.py \
   --memory-target-bytes 536870912 \
   --runs 1 \
   --no-verify \
-  --front-code-byte-keys \
-  --elide-value-headers \
-  --index-prefix-filter \
-  --session-pass seek \
   --device-label ssd
 ```
 
-- **`<tag>`** names the arm, for example `v18-pf-t512-c512` for version, filter, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
-- **`--images`:** the image set of the arm. With `--index-prefix-filter` it must be a `-pf` set; the runner rejects the other arm.
+- **`<tag>`** names the arm, for example `v23-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
+- **`--images`:** the image set of the arm. It must have been built by `measure.py --build-images` at a version that has the prefix filter (17 or later, built with `--index-prefix-filter`); the driver refuses an image with other storage settings.
 - **`--refresh-list`:** the dimension's inputs, `k<K>/<workload>` or `<keys>-k<K>/<workload>`.
 - **`--total-memory-bytes`:** a 1 GiB `memory.max`, with no swap. Use 2 GiB with `--diagnostics`, whose logs are held in memory (a 1 GiB diagnostics run was OOM-killed).
 - **`--cache-bytes`, `--memory-target-bytes`:** the one budget, 512/512 ([decision](DECISIONS.md#2026-11-18-one-memory-budget-the-cache-about-equals-the-memory-target)). The cache is a whole number of MiB. In the memtable arms the cache is 448 MiB, with `--memtable-mib 64` or without it.
 - **`--no-verify`:** required to qualify.
-- **`--front-code-byte-keys`, `--elide-value-headers`, `--session-pass seek`:** decided settings.
+- **No flags for the decided settings.** `measure.py` passes prefix truncation, value-header elision and the index prefix filter itself (decided 2026-12-03), and the driver always seeks.
 - **`--warm-up LIST`:** runs one pair untimed before the window. Leave it out unless the user asks for the warm arm.
 
 **Pass criterion, per pilot:**
@@ -360,8 +355,8 @@ python3 measure.py \
 - **`sequence.cgroup`.** It is not `null`. If `peak.window_peak_supported` is false, which it always is on 6.8, use `max_sampled_memory_current_bytes`, a lower bound.
 - **Input eviction.** `inputs_evicted.evicted` is true.
 - **Pressure, two ways.** `refreshes[].memory_pressure` is DBSP's level, and `cgroup.delta` (`pgscan`, `pgsteal`, `workingset_refault_*`, `memory.events max`) is the kernel's. Report them apart.
-- **The version and fallbacks.** `measurement_version` is 18, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
-- **The arm.** `configuration.index_prefix_filter` and `configuration.memtable_mib` are as asked. The runner checks this too.
+- **The version and fallbacks.** `measurement_version` is 23, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
+- **The arm.** `configuration.index_prefix_filter` is on, and `configuration.memtable_mib`, `memory_model`, `compaction_memory` and `compaction_jobs` are as asked. The runner checks this too.
 - **The phases.** `delta_ms`, `q3_ms`, `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
 - **Reads and spines.**
   - the run reads per owner;
