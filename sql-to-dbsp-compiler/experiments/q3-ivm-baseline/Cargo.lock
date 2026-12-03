@@ -5140,6 +5140,7 @@ version = "0.1.0"
 dependencies = [
  "dbsp",
  "feldera-sqllib",
+ "serde",
 ]
 
 [[package]]

@@ -5,8 +5,8 @@
 # of that arm, kept in the output names.
 # Usage: linux/run-pilot.sh <workload: clustered|scattered> <rows: 10|100|1000> [ssd|hdd]
 # Environment (after ~/r5-env.sh):
-#   R5_IMAGES       required: the image set, e.g. $R5_OUT/images-v23
-#   R5_TAG          suffix of the output name, e.g. v23-t512-c448-m64
+#   R5_IMAGES       required: the image set, e.g. $R5_OUT/images-v24
+#   R5_TAG          suffix of the output name, e.g. v24-t512-c448-m64
 #   R5_EXTRA        extra measure.py flags, e.g. "--memtable-mib 64"
 #   R5_INPUTS_ARM   an --order-keys arm's inputs ($R5_INPUTS/<arm>-k<rows>), e.g. uuid
 #   R5_CACHE_BYTES  default 536870912 (one budget: cache = target, decided 2026-11-18)

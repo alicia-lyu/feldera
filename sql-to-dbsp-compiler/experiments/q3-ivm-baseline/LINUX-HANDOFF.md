@@ -230,7 +230,7 @@ How each active dimension is selected, and whether it needs its own images. The 
 | Repetitions | `--runs` (1 for a pilot, 3 for the campaign) | no |
 
 **Images**, which [Build the images](#build-the-images) describes:
-- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v23` or `images-v23-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
+- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v24` or `images-v24-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
 - **When to rebuild.** A campaign refuses an image whose sources changed (`IMAGE_SOURCE_PATHS` in `measure.py`), so a measurement version that touches them needs new sets.
 
 **Decided settings** apply to every run and are not options here: prefix truncation, value-header elision and the index prefix filter on (`measure.py` always passes them to the driver), the seek pass (the driver has no other), compaction memory as the pool, no setup compaction, base eviction, and storage-resident filters ([MEASUREMENT.md](MEASUREMENT.md#decided)).
@@ -243,7 +243,7 @@ Loading is not measured. It runs once per image set, with no cgroup limit and no
 
 ```bash
 # in sql-to-dbsp-compiler/experiments/q3-ivm-baseline; a new directory on the SSD
-python3 measure.py --build-images "$R5_OUT/images-v23" \
+python3 measure.py --build-images "$R5_OUT/images-v24" \
   --customer "$DBGEN_OUT/customer.tbl" --orders "$DBGEN_OUT/orders.tbl" \
   --lineitem "$DBGEN_OUT/lineitem.tbl" \
   --device-label ssd
@@ -318,7 +318,7 @@ By hand: run from `sql-to-dbsp-compiler/experiments/q3-ivm-baseline`, inside the
 
 ```bash
 python3 measure.py \
-  --images "$R5_OUT/images-v23" \
+  --images "$R5_OUT/images-v24" \
   --refresh-list "$R5_INPUTS/k10/clustered/refreshes.json" \
   --report "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/manifest.json" \
   --storage-path "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/runs" \
@@ -331,7 +331,7 @@ python3 measure.py \
   --device-label ssd
 ```
 
-- **`<tag>`** names the arm, for example `v23-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
+- **`<tag>`** names the arm, for example `v24-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
 - **`--images`:** the image set of the arm. It must have been built by `measure.py --build-images` at a version that has the prefix filter (17 or later, built with `--index-prefix-filter`); the driver refuses an image with other storage settings.
 - **`--refresh-list`:** the dimension's inputs, `k<K>/<workload>` or `<keys>-k<K>/<workload>`.
 - **`--total-memory-bytes`:** a 1 GiB `memory.max`, with no swap. Use 2 GiB with `--diagnostics`, whose logs are held in memory (a 1 GiB diagnostics run was OOM-killed).

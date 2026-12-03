@@ -1,37 +1,36 @@
 //! Manual merged-index maintenance: the index's owner thread, and the conversion of a
 //! transaction's net delta into the complete `Dlt` that the view circuit's inputs need.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{mpsc, Arc};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result};
 use crossbeam::sync::{Parker, Unparker};
-use dbsp::dynamic::{DowncastTrait, DynData, Erase};
+use dbsp::dynamic::DynData;
 use dbsp::storage::attribution::{with_write_owner, Component};
 #[cfg(test)]
 use dbsp::storage::buffer_cache::BufferCache;
 use dbsp::trace::merged_index::{batch::index_factories, MergedIndexDefinition};
 use dbsp::trace::{
-    BatchLocation, BatchReader, BatchReaderFactories, Cursor, OrdIndexedWSetFactories, Spine,
-    SpineSnapshot, Trace, TraceRole, WithSnapshot,
+    BatchLocation, BatchReader, OrdIndexedWSetFactories, Spine, Trace, TraceRole, WithSnapshot,
 };
 use dbsp::{DynZWeight, Runtime, ZWeight};
 use feldera_sqllib::{Date, SqlDecimal};
 use feldera_storage::StoragePath;
+use merged_index_col::owners::{self, CustomerRow, LineRow, NetDelta, OrderRow};
 use merged_index_col::{
-    build_batch, build_batch_in, decode_payload, prefix_custkey_orderkey_then_linenumber,
-    CustomerByCustkeyKey, CustomerByCustkeyPayload, CustomerOrdersLineitemDefinition, Key,
-    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload,
+    build_batch, build_batch_in, placeholder, CustomerByCustkeyPayload,
+    CustomerOrdersLineitemDefinition, LineitemByCustkeyOrderkeyLinenumberPayload,
+    OrdersByCustkeyOrderkeyPayload,
 };
+#[cfg(test)]
+use merged_index_col::{CustomerByCustkeyKey, Key, Payload};
 
 use crate::data::{Customer, Line, Order};
 use crate::Change;
 
 type IndexBatch = dbsp::trace::merged_index::MergedIndexBatch;
-pub(crate) type Snapshot = SpineSnapshot<IndexBatch>;
-/// One row of `Dlt`: a key, its payload, and a signed weight.
-pub(crate) type SourceRow = (Key, Payload, ZWeight);
+pub(crate) use merged_index_col::owners::{OrphanLines, Snapshot, SourceRow};
 
 enum Request {
     BackgroundIdle(mpsc::SyncSender<bool>),
@@ -331,287 +330,102 @@ fn sql_decimal<const P: usize, const S: usize>(hundredths: i64) -> Result<SqlDec
         .context("source decimal outside SQL precision")
 }
 
-fn customer_row(row: &Customer, insert: bool) -> SourceRow {
-    (
-        Key::CustomerByCustkey(CustomerByCustkeyKey { custkey: row.key }),
-        Payload::CustomerByCustkey(CustomerByCustkeyPayload {
+// Q3's base tables carry only the columns of Q3's view, so a COL row takes those from the net
+// delta and every other column of COL's payloads from `merged_index_col::placeholder` (user
+// decision of 2026-12-03). The base circuit (`base.sql`) stays narrow.
+
+fn col_customer(row: &Customer) -> CustomerRow {
+    CustomerRow {
+        custkey: row.key,
+        payload: CustomerByCustkeyPayload {
             c_mktsegment: row.segment.clone().into(),
-        }),
-        if insert { 1 } else { -1 },
-    )
+            ..placeholder::customer()
+        },
+    }
 }
 
-fn order_row(row: &Order, insert: bool) -> Result<SourceRow> {
-    Ok((
-        Key::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyKey {
-            custkey: row.customer_key,
-            orderkey: row.key,
-        }),
-        Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
+fn col_order(row: &Order) -> Result<OrderRow> {
+    Ok(OrderRow {
+        custkey: row.customer_key,
+        orderkey: row.key,
+        payload: OrdersByCustkeyOrderkeyPayload {
             o_orderdate: sql_date(&row.date)?,
             o_shippriority: row.ship_priority,
-        }),
-        if insert { 1 } else { -1 },
-    ))
+            ..placeholder::orders()
+        },
+    })
 }
 
-fn line_row(row: &Line, customer: i64, insert: bool) -> Result<SourceRow> {
-    Ok((
-        Key::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberKey {
-            custkey: customer,
-            orderkey: row.order_key,
-            linenumber: row.number,
-        }),
-        Payload::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberPayload {
+fn col_line(row: &Line) -> Result<LineRow> {
+    Ok(LineRow {
+        orderkey: row.order_key,
+        linenumber: row.number,
+        payload: LineitemByCustkeyOrderkeyLinenumberPayload {
             l_shipdate: sql_date(&row.ship_date)?,
             l_extendedprice: sql_decimal(row.price_cents)?,
             l_discount: sql_decimal(row.discount_hundredths)?,
-        }),
-        if insert { 1 } else { -1 },
-    ))
+            ..placeholder::lineitem()
+        },
+    })
 }
 
-/// Line items whose order is absent, by order key and then line number: the side store of
-/// orphan lines, beside the index. The index folds a line item under its order's customer, so
-/// a line item with no order has no folded key; it waits here until its order arrives, and
-/// native Feldera accepts it too (it never joins). The store is part of base maintenance.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct OrphanLines(BTreeMap<i64, BTreeMap<i32, Line>>);
-
-impl OrphanLines {
-    /// Removes and returns the orphan lines of `order_key`.
-    fn take(&mut self, order_key: i64) -> BTreeMap<i32, Line> {
-        self.0.remove(&order_key).unwrap_or_default()
-    }
-
-    /// Stores the orphan lines of `order_key`, replacing any; no lines clear the entry.
-    fn put(&mut self, order_key: i64, lines: BTreeMap<i32, Line>) {
-        if lines.is_empty() {
-            self.0.remove(&order_key);
-        } else {
-            self.0.insert(order_key, lines);
-        }
-    }
-
-    /// The orphan lines of `order_key`, by line number.
-    #[cfg(test)]
-    pub(crate) fn lines(&self, order_key: i64) -> Vec<&Line> {
-        self.0
-            .get(&order_key)
-            .map_or_else(Vec::new, |lines| lines.values().collect())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
+/// Q3's net delta as COL's: the columns Q3 has, and placeholders for the rest.
+fn col_delta(change: &Change) -> Result<NetDelta> {
+    Ok(NetDelta {
+        customers: change
+            .customers
+            .iter()
+            .map(|(row, insert)| (col_customer(row), *insert))
+            .collect(),
+        orders: change
+            .orders
+            .iter()
+            .map(|(row, insert)| Ok((col_order(row)?, *insert)))
+            .collect::<Result<_>>()?,
+        lines: change
+            .lines
+            .iter()
+            .map(|(row, insert)| Ok((col_line(row)?, *insert)))
+            .collect::<Result<_>>()?,
+    })
 }
 
-/// Converts the base tables' net delta (`workload::net_delta`) into the rows of `Dlt`, the
-/// transaction's complete change of the index; physical folding and encoding stay in batch
-/// construction. Deletions carry complete rows.
-///
-/// A line item folds under its order's customer, so every changed order `o` has a *before
-/// owner* and an *after owner*, each a customer or none. They come from the net delta's
-/// deletion and insertion of `o`, or else, when the delta does not mention `o`, from
-/// `base_owner`, the base `Orders` state, which the transaction left unchanged. The order's
-/// lines before are `L⁻`, and the lines after `L⁺ = L⁻ + ΔL(o)`:
-///
-/// | Case | `Dlt` line rows | Side store |
-/// | --- | --- | --- |
-/// | same owner `c` | `ΔL(o)` at `c` | unchanged |
-/// | the order moves | `−L⁻` at the old owner, `+L⁺` at the new | unchanged |
-/// | the order is deleted, lines kept | `−L⁻` at the old owner | `o ↦ L⁺` |
-/// | the order arrives for orphan lines | `+L⁺` at the new owner | remove `o` |
-/// | orphan lines only | none | `o ↦ L⁺` |
-///
-/// `L⁻` is read from `old` at `(owner, o)`, or, for an order with no owner before, from
-/// `orphans`. Customers and orders fold from the net delta alone; an order folds at its own
-/// `o_custkey`, so customers need no side store.
+/// Converts the base tables' net delta (`workload::net_delta`) into the rows of `Dlt`, by
+/// `merged_index_col::owners::prepare`: the owner derivation, whose cases and side store are
+/// described there, is the same for any query COL serves. Deletions carry complete rows.
 pub(crate) fn prepare(
     change: &Change,
     old: &Snapshot,
     orphans: &mut OrphanLines,
     base_owner: &mut dyn FnMut(i64) -> Result<Option<i64>>,
 ) -> Result<Vec<SourceRow>> {
-    let mut rows = Vec::with_capacity(change.len());
-    for (customer, insert) in &change.customers {
-        rows.push(customer_row(customer, *insert));
-    }
-
-    // What the delta says about each order: its deletion and its insertion.
-    let mut order_changes: BTreeMap<i64, (Option<&Order>, Option<&Order>)> = BTreeMap::new();
-    for (order, insert) in &change.orders {
-        rows.push(order_row(order, *insert)?);
-        let (deleted, inserted) = order_changes.entry(order.key).or_default();
-        let slot = if *insert { inserted } else { deleted };
-        ensure!(
-            slot.replace(order).is_none(),
-            "duplicate Orders {} of order {} in the net delta",
-            if *insert { "insertion" } else { "deletion" },
-            order.key
-        );
-    }
-
-    // ΔL(o) for each order that has any.
-    let mut line_changes: BTreeMap<i64, Vec<(&Line, bool)>> = BTreeMap::new();
-    for (line, insert) in &change.lines {
-        line_changes
-            .entry(line.order_key)
-            .or_default()
-            .push((line, *insert));
-    }
-
-    let changed_orders: BTreeSet<i64> = order_changes
-        .keys()
-        .chain(line_changes.keys())
-        .copied()
-        .collect();
-    for order_key in changed_orders {
-        let (before_owner, after_owner) = match order_changes.get(&order_key) {
-            Some((deleted, inserted)) => (
-                deleted.map(|order| order.customer_key),
-                inserted.map(|order| order.customer_key),
-            ),
-            None => {
-                let owner = base_owner(order_key)?;
-                (owner, owner)
-            }
-        };
-        let order_lines = line_changes.get(&order_key).map_or(&[][..], Vec::as_slice);
-        match (before_owner, after_owner) {
-            // The lines stay where they are: only ΔL(o) changes the index.
-            (Some(before), Some(after)) if before == after => {
-                for (line, insert) in order_lines {
-                    rows.push(line_row(line, after, *insert)?);
-                }
-            }
-            _ => move_lines(
-                &mut rows,
-                old,
-                orphans,
-                order_key,
-                (before_owner, after_owner),
-                order_lines,
-            )?,
-        }
-    }
-    Ok(rows)
+    let mut col_base_owner =
+        |order_key: i64| base_owner(order_key).map_err(|error| format!("{error:#}"));
+    owners::prepare(&col_delta(change)?, old, orphans, &mut col_base_owner)
+        .map_err(anyhow::Error::msg)
 }
 
-/// The `Dlt` rows of an order whose lines change owner (a customer, or none): `−L⁻` at the
-/// before owner and `+L⁺` at the after owner, with the side store holding the lines of an
-/// order that has no owner. See [`prepare`].
-fn move_lines(
-    rows: &mut Vec<SourceRow>,
-    old: &Snapshot,
-    orphans: &mut OrphanLines,
-    order_key: i64,
-    (before_owner, after_owner): (Option<i64>, Option<i64>),
-    delta: &[(&Line, bool)],
-) -> Result<()> {
-    let lines_before: BTreeMap<i32, Line> = match before_owner {
-        Some(customer) => lines_below(old, customer, order_key)?
-            .into_iter()
-            .map(|line| (line.number, line))
-            .collect(),
-        None => orphans.take(order_key),
-    };
-
-    // Deletions first, so that an upsert's insertion of a line replaces its deletion.
-    let mut lines_after = lines_before.clone();
-    for (line, _) in delta.iter().filter(|(_, insert)| !insert) {
-        ensure!(
-            lines_after.remove(&line.number).is_some(),
-            "net delta deletes Lineitem ({}, {}), which the order does not hold",
-            order_key,
-            line.number
-        );
-    }
-    for (line, _) in delta.iter().filter(|(_, insert)| *insert) {
-        lines_after.insert(line.number, (*line).clone());
-    }
-
-    if let Some(customer) = before_owner {
-        for line in lines_before.values() {
-            rows.push(line_row(line, customer, false)?);
-        }
-    }
-    match after_owner {
-        Some(customer) => {
-            for line in lines_after.values() {
-                rows.push(line_row(line, customer, true)?);
-            }
-        }
-        None => orphans.put(order_key, lines_after),
-    }
-    Ok(())
-}
-
-/// The current lines of `order`, read from `snapshot`. The scan decodes only matching rows.
+/// The current lines of `order`, read from `snapshot`.
 pub(crate) fn lines(snapshot: &Snapshot, order: &Order) -> Result<Vec<Line>> {
-    lines_below(snapshot, order.customer_key, order.key)
-}
-
-/// Seeks the range below `(customer_key, order_key)` and decodes the line items in it.
-fn lines_below(snapshot: &Snapshot, customer_key: i64, order_key: i64) -> Result<Vec<Line>> {
-    let prefix = prefix_custkey_orderkey_then_linenumber(customer_key, order_key);
-    // With the index's prefix filter, only the runs that may hold the customer's group: the
-    // prefix begins with it. Without it, every run, as before measurement version 17.
-    let retained = match snapshot.factories().filter_spec().prefix {
-        Some(spec) => snapshot.retain_prefix(prefix.erase(), &spec),
-        None => snapshot.clone(),
-    };
-    let mut cursor = retained.cursor();
-    cursor.seek_key(prefix.erase());
-    let mut rows = Vec::new();
-    while cursor.key_valid() {
-        let key = cursor.key().downcast_checked::<Vec<u8>>().clone();
-        if !key.starts_with(&prefix) {
-            break;
-        }
-        let line_key =
-            CustomerOrdersLineitemDefinition::unfold(&key).map_err(anyhow::Error::msg)?;
-        let Key::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberKey {
-            custkey: customer,
-            orderkey: found_order,
-            linenumber: number,
-        }) = line_key
-        else {
-            bail!("non-Lineitem row inside Lineitem range");
-        };
-        if customer != customer_key || found_order != order_key {
-            bail!("Lineitem range has unexpected identity");
-        }
-        while cursor.val_valid() {
-            if **cursor.weight() != 1 {
-                bail!("current Lineitem does not have unit multiplicity");
-            }
-            // The stored bytes carry no tag: the key names the fields.
-            let stored = cursor.val().downcast_checked::<Vec<u8>>();
-            let Payload::LineitemByCustkeyOrderkeyLinenumber(payload) =
-                decode_payload(&line_key, stored).map_err(anyhow::Error::msg)?
-            else {
-                bail!("Lineitem payload has unexpected type");
-            };
-            rows.push(Line {
-                order_key,
-                number,
+    owners::lines_below(snapshot, order.customer_key, order.key)
+        .map_err(anyhow::Error::msg)?
+        .into_iter()
+        .map(|row| {
+            Ok(Line {
+                order_key: row.orderkey,
+                number: row.linenumber,
                 price_cents: crate::data::decimal_hundredths(
-                    &payload.l_extendedprice.to_string(),
+                    &row.payload.l_extendedprice.to_string(),
                     false,
                 )?,
                 discount_hundredths: crate::data::decimal_hundredths(
-                    &payload.l_discount.to_string(),
+                    &row.payload.l_discount.to_string(),
                     false,
                 )?,
-                ship_date: payload.l_shipdate.to_string(),
-            });
-            cursor.step_val();
-        }
-        cursor.step_key();
-    }
-    Ok(rows)
+                ship_date: row.payload.l_shipdate.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// Group each order and all of its lines so loading never exposes an orphan.
@@ -667,6 +481,7 @@ mod tests {
                 Key::CustomerByCustkey(CustomerByCustkeyKey { custkey: 1 }),
                 Payload::CustomerByCustkey(CustomerByCustkeyPayload {
                     c_mktsegment: "BUILDING".into(),
+                    ..placeholder::customer()
                 }),
                 1,
             )])
@@ -684,8 +499,6 @@ mod tests {
         );
     }
 
-    // ---- `prepare`: one test for each row of its table ----
-
     fn customer(key: i64) -> Customer {
         Customer {
             key,
@@ -698,7 +511,7 @@ mod tests {
             key,
             customer_key,
             date: "1996-01-02".into(),
-            ship_priority: 0,
+            ship_priority: 3,
         }
     }
 
@@ -712,177 +525,105 @@ mod tests {
         }
     }
 
-    /// `Old`: one run holding `rows`.
-    fn old_index(rows: Vec<SourceRow>) -> Snapshot {
+    fn empty_index() -> Snapshot {
         let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
             Vec<u8>,
             merged_index_col::StoredPayload,
             ZWeight,
         >();
-        Snapshot::with_batches(&factories, vec![Arc::new(build_batch(rows).unwrap())])
+        Snapshot::with_batches(&factories, vec![Arc::new(build_batch(Vec::new()).unwrap())])
     }
 
-    /// The lines of the given orders, at their customers, as `Old` holds them.
-    fn old_lines(lines: &[(Line, i64)]) -> Snapshot {
-        old_index(
-            lines
-                .iter()
-                .map(|(line, customer)| line_row(line, *customer, true).unwrap())
-                .collect(),
-        )
-    }
-
-    /// The sorted rows of `prepare`, with the base state naming `owners` (order, customer).
-    fn prepared(
-        change: &Change,
-        old: &Snapshot,
-        orphans: &mut OrphanLines,
-        owners: &[(i64, i64)],
-    ) -> Result<Vec<SourceRow>> {
-        let mut base_owner = |order: i64| {
-            Ok(owners
-                .iter()
-                .find(|(key, _)| *key == order)
-                .map(|(_, c)| *c))
-        };
-        let mut rows = prepare(change, old, orphans, &mut base_owner)?;
-        rows.sort();
-        Ok(rows)
-    }
-
-    fn sorted(mut rows: Vec<SourceRow>) -> Vec<SourceRow> {
-        rows.sort();
-        rows
-    }
-
-    /// Same owner: the delta of the lines folds at the owner, whether the base state or the
-    /// order's replacement names it, and `Old` is not read.
+    /// Q3's rows reach COL with the columns Q3 has and placeholders for the others, so the
+    /// stored row differs from a placeholder row exactly in Q3's columns. The owner derivation
+    /// itself is tested in `merged_index_col::owners`.
     #[test]
-    fn lines_of_an_order_with_one_owner_fold_from_the_delta_alone() {
-        let unread = old_index(Vec::new());
+    fn q3_rows_take_q3_columns_and_placeholders_for_the_rest() {
         let change = Change {
-            lines: vec![(line(20, 2), true), (line(20, 1), false)],
-            ..Change::default()
-        };
-        assert_eq!(
-            prepared(&change, &unread, &mut OrphanLines::default(), &[(20, 3)]).unwrap(),
-            sorted(vec![
-                line_row(&line(20, 2), 3, true).unwrap(),
-                line_row(&line(20, 1), 3, false).unwrap(),
-            ])
-        );
-
-        let replaced = Change {
             customers: vec![(customer(2), true)],
-            orders: vec![(order(20, 2), false), (order(20, 2), true)],
-            lines: vec![(line(20, 3), true)],
+            orders: vec![(order(20, 2), true)],
+            lines: vec![(line(20, 1), true)],
         };
+        let rows = prepare(
+            &change,
+            &empty_index(),
+            &mut OrphanLines::default(),
+            &mut |_| Ok(None),
+        )
+        .unwrap();
+        let [(_, Payload::CustomerByCustkey(customer)), (_, Payload::OrdersByCustkeyOrderkey(order)), (_, Payload::LineitemByCustkeyOrderkeyLinenumber(line))] =
+            &rows[..]
+        else {
+            panic!("expected one row of each table, got {rows:?}");
+        };
+        assert_eq!(customer.c_mktsegment.str(), "BUILDING");
         assert_eq!(
-            prepared(&replaced, &unread, &mut OrphanLines::default(), &[]).unwrap(),
-            sorted(vec![
-                customer_row(&customer(2), true),
-                order_row(&order(20, 2), false).unwrap(),
-                order_row(&order(20, 2), true).unwrap(),
-                line_row(&line(20, 3), 2, true).unwrap(),
-            ])
+            CustomerByCustkeyPayload {
+                c_mktsegment: "".into(),
+                ..customer.clone()
+            },
+            placeholder::customer()
+        );
+        assert_eq!(order.o_orderdate.to_string(), "1996-01-02");
+        assert_eq!(order.o_shippriority, 3);
+        assert_eq!(
+            OrdersByCustkeyOrderkeyPayload {
+                o_orderdate: placeholder::orders().o_orderdate,
+                o_shippriority: 0,
+                ..order.clone()
+            },
+            placeholder::orders()
+        );
+        assert_eq!(line.l_shipdate.to_string(), "1996-03-13");
+        assert_eq!(line.l_extendedprice.to_string(), "1.00");
+        assert_eq!(line.l_discount.to_string(), "0.04");
+        assert_eq!(
+            LineitemByCustkeyOrderkeyLinenumberPayload {
+                l_shipdate: placeholder::lineitem().l_shipdate,
+                l_extendedprice: placeholder::lineitem().l_extendedprice,
+                l_discount: placeholder::lineitem().l_discount,
+                ..line.clone()
+            },
+            placeholder::lineitem()
         );
     }
 
-    /// The order moves: every line leaves the old customer and arrives at the new one, those
-    /// of `Old` and those the delta adds, and a deleted line does not arrive.
+    /// An order that moves between customers takes its lines, which `lines` reads back in
+    /// Q3's own terms, and a base owner's error reaches the caller.
     #[test]
-    fn a_moved_order_takes_its_old_and_new_lines_with_it() {
-        let old = old_lines(&[(line(20, 1), 2), (line(20, 2), 2), (line(21, 1), 2)]);
-        let change = Change {
-            orders: vec![(order(20, 2), false), (order(20, 3), true)],
-            lines: vec![(line(20, 2), false), (line(20, 3), true)],
-            ..Change::default()
-        };
-        let mut orphans = OrphanLines::default();
-        assert_eq!(
-            prepared(&change, &old, &mut orphans, &[]).unwrap(),
-            sorted(vec![
-                order_row(&order(20, 2), false).unwrap(),
-                order_row(&order(20, 3), true).unwrap(),
-                line_row(&line(20, 1), 2, false).unwrap(),
-                line_row(&line(20, 2), 2, false).unwrap(),
-                line_row(&line(20, 1), 3, true).unwrap(),
-                line_row(&line(20, 3), 3, true).unwrap(),
-            ])
-        );
-        assert!(orphans.is_empty());
-    }
-
-    /// The order is deleted and its lines are kept: they leave the customer and wait in the
-    /// side store.
-    #[test]
-    fn a_deleted_order_leaves_its_kept_lines_in_the_side_store() {
-        let old = old_lines(&[(line(20, 1), 2), (line(20, 2), 2)]);
-        let change = Change {
-            orders: vec![(order(20, 2), false)],
-            lines: vec![(line(20, 2), false)],
-            ..Change::default()
-        };
-        let mut orphans = OrphanLines::default();
-        assert_eq!(
-            prepared(&change, &old, &mut orphans, &[]).unwrap(),
-            sorted(vec![
-                order_row(&order(20, 2), false).unwrap(),
-                line_row(&line(20, 1), 2, false).unwrap(),
-                line_row(&line(20, 2), 2, false).unwrap(),
-            ])
-        );
-        assert_eq!(orphans.lines(20), vec![&line(20, 1)]);
-    }
-
-    /// Orphan lines only: nothing reaches the index. The order then arrives, and the side
-    /// store's lines and the delta's fold at its customer.
-    #[test]
-    fn an_arriving_order_takes_the_orphan_lines() {
-        let old = old_index(Vec::new());
-        let mut orphans = OrphanLines::default();
-        let orphan_lines = Change {
+    fn lines_read_back_as_q3_rows_and_owner_errors_propagate() {
+        let setup = Change {
+            orders: vec![(order(20, 2), true)],
             lines: vec![(line(20, 1), true), (line(20, 2), true)],
             ..Change::default()
         };
+        let rows = prepare(
+            &setup,
+            &empty_index(),
+            &mut OrphanLines::default(),
+            &mut |_| Ok(None),
+        )
+        .unwrap();
+        let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
+            Vec<u8>,
+            merged_index_col::StoredPayload,
+            ZWeight,
+        >();
+        let old = Snapshot::with_batches(&factories, vec![Arc::new(build_batch(rows).unwrap())]);
         assert_eq!(
-            prepared(&orphan_lines, &old, &mut orphans, &[]).unwrap(),
-            Vec::new()
+            lines(&old, &order(20, 2)).unwrap(),
+            vec![line(20, 1), line(20, 2)]
         );
-        assert_eq!(orphans.lines(20), vec![&line(20, 1), &line(20, 2)]);
 
-        let arrival = Change {
-            orders: vec![(order(20, 2), true)],
-            lines: vec![(line(20, 3), true), (line(20, 1), false)],
+        // The order is untouched and its lines change: the base state names its owner.
+        let delta = Change {
+            lines: vec![(line(20, 3), true)],
             ..Change::default()
         };
-        assert_eq!(
-            prepared(&arrival, &old, &mut orphans, &[]).unwrap(),
-            sorted(vec![
-                order_row(&order(20, 2), true).unwrap(),
-                line_row(&line(20, 2), 2, true).unwrap(),
-                line_row(&line(20, 3), 2, true).unwrap(),
-            ])
-        );
-        assert!(orphans.is_empty());
-    }
-
-    #[test]
-    fn a_net_delta_that_contradicts_the_state_is_rejected() {
-        let old = old_lines(&[(line(20, 1), 2)]);
-        let twice = Change {
-            orders: vec![(order(20, 2), false), (order(20, 2), false)],
-            ..Change::default()
-        };
-        let error = prepared(&twice, &old, &mut OrphanLines::default(), &[]).unwrap_err();
-        assert!(error.to_string().contains("duplicate Orders deletion"));
-
-        let missing = Change {
-            orders: vec![(order(20, 2), false), (order(20, 3), true)],
-            lines: vec![(line(20, 9), false)],
-            ..Change::default()
-        };
-        let error = prepared(&missing, &old, &mut OrphanLines::default(), &[]).unwrap_err();
-        assert!(error.to_string().contains("does not hold"));
+        let error = prepare(&delta, &old, &mut OrphanLines::default(), &mut |_| {
+            anyhow::bail!("no base state")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("no base state"));
     }
 }

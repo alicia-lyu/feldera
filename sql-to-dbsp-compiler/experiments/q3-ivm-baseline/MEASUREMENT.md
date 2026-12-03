@@ -30,6 +30,7 @@ Nothing here infers an unmeasured quantity.
 - The view column is per-transaction `ivm_ms` p50 in ms, RF1 / RF2, over refreshes 2 to 6. The pilots of 2026-11-18 pool every refresh.
 - Base is amortized over the views an index would serve, so it comes last ([decision](DECISIONS.md#2026-11-18-base-table-blocks-leave-the-cache-after-each-base-transaction)).
 - Rows differ in measurement version and settings: compare within a row, not across rows.
+- **Every figure here is a historical pilot on the narrow payload** (version 18 and earlier). From version 24 COL's payloads carry the union of the eleven COL queries' columns, so the index's runs are wider and its reads decode more; images must be rebuilt from the widened COL (the image digest enforces it), and the next campaign's figures are not comparable with these.
 
 | Dimension | Arms measured (version) | View: `ivm_ms` p50 | Base: `base_ms` p50 | Status |
 | --- | --- | --- | --- | --- |
@@ -633,3 +634,4 @@ Each version changed what the report means. `measure.py` and `summarize.py` acce
 - **19** (2026-11-23). `memory_pressure.before` and `.after` gain `rss_bytes`, `cache_occupancy_bytes` and `memtable_bytes` (`Runtime::memtable_live_bytes`). No image source changed, so version 18 images are reused.
 - **22** (2026-11-23). Compaction memory as a job-limited pool or the charge (`--compaction-memory`, `--compaction-jobs`, `configuration.compaction_memory` and `.compaction_jobs`, per-refresh `compaction_jobs`), replacing `--charge-compaction-memory`. `spine_async.rs` changed, so new images.
 - **23** (2026-12-03). The settled arms leave the runner: it always passes prefix truncation, value-header elision and the index prefix filter, and under `budgets` offers only the compaction pool (no `--compaction-memory`). The driver drops `--session-pass` and `configuration.session_pass` and always seeks. No image source changed, so version 22 images are reused.
+- **24** (2026-12-03). COL's payloads widen to the union of the eleven COL queries' columns (`merged-index-col/schema.sql`); the columns Q3's tables lack are placeholders. `col.mi`, `schema.sql`, `merged-index-col/src` and `reconstruction.rs` changed, and `ImageManifest::FORMAT` is 2 (the side store of orphan lines is packed bytes), so new images. Results of version 23 and earlier are on the narrow payload.

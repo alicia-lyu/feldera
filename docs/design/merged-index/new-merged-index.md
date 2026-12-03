@@ -89,6 +89,19 @@ serves it with a separate index on Partsupp.
    upkeep, completing `Dlt` (owners and a side store), and the transcript comparison of the two
    modes. Then do measurement, under the rules of the experiments tier.
 
+## Adding a query to an existing index
+
+A second query on an index that already exists (Q12 on COL, Q19 on MI_P) changes shared code, so it goes in this order. COL did it on 2026-12-03, when it widened to eleven queries ([decisions.md](decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)).
+
+1. **Derive the query's columns.** Read its view (`qNN_view.sql` in `merged_index_vldb2026_slides/figures/feldera/tpch-views/`): every column it selects, filters on, or joins on, including the join columns to an index outside this one. [col-columns.md](col-columns.md) shows the derivation for COL.
+2. **Widen the schema and the spec.** Add the missing columns to the index's own `schema.sql` and to the placement's payload list in the `.mi` spec, in schema order. A column that is a trie key needs no payload entry.
+3. **Regenerate.** Rebuild the compiler JAR if the emitter changed, run the index's `generate.sh`, and commit `src/generated.rs` ("Regenerate an index module" in [`experiments/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md)).
+4. **Re-pin the stored bytes.** Widening changes every payload's bytes. Fix the struct literals in the index crate's tests (a `placeholder::*()` helper with `..` fills the columns a test does not care about), rewrite the golden-bytes test with one recognizable value per field, and re-measure the layout pins. Say in the commit why the bytes changed.
+5. **Fix the earlier queries' rows.** An earlier query's experiment that builds the index's rows from a base circuit with fewer columns fills the new ones from `placeholder`, or carries real values if its base circuit has them. Its `verify.sh` must still pass byte for byte.
+6. **Reuse the shared pieces.** COL's owner derivation (`merged_index_col::owners::prepare`, `OrphanLines`, `lines_below`) is typed on COL's rows, so a new COL query converts its net delta into `NetDelta` and calls it; it does not copy it. An index whose paths are each row's own columns needs none (MI_P).
+7. **Rebuild the images.** The image digest covers the spec, the schema, and the index crate, so every image of an earlier query on this index is invalid. Bump the affected harness's measurement version if its rules ask for one, and say in its docs that results from before the change are pilots on the narrow payload.
+8. **Record the decision** in [decisions.md](decisions.md), with the columns added and which queries' bytes changed.
+
 ## Open questions
 
 These are not decided. Record each answer in [decisions.md](decisions.md), or in the harness's

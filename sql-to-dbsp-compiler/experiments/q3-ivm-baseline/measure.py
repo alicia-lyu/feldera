@@ -60,8 +60,9 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # `compaction_jobs`), which replaces the flag `--charge-compaction-memory` and changes
 # `spine_async.rs`: new images. 23 settles three arms (decided 2026-12-03): the runner always
 # passes `FIXED_DRIVER_FLAGS`, offers only the compaction pool under `budgets`, and the driver
-# always seeks (`configuration.session_pass` is gone); no storage file changes.
-MEASUREMENT_VERSION = 23
+# always seeks (`configuration.session_pass` is gone); no storage file changes. 24 widens COL's
+# payloads to the union of the eleven COL queries' columns (decided 2026-12-03): new images.
+MEASUREMENT_VERSION = 24
 # The pool's limit on the merges open at once under `budgets`, DBSP's default
 # (`--compaction-jobs`). Compaction memory is the pool alone: the runner does not offer the
 # driver's `--compaction-memory charge`, which is deferred until `budgets` has been measured.
@@ -1438,6 +1439,7 @@ IMAGE_SOURCE_PATHS = (
     "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/q3-view-circuit/src",
     "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/q3-trie-view-circuit/src",
     "sql-to-dbsp-compiler/experiments/merged-index-col/col.mi",
+    "sql-to-dbsp-compiler/experiments/merged-index-col/schema.sql",
     "sql-to-dbsp-compiler/experiments/merged-index-col/src",
     "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/reconstruction.rs",
     "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/workload.rs",

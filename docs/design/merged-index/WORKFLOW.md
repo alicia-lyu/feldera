@@ -72,7 +72,7 @@ mvn test -pl SQL-compiler -Dtest='MergedIndex*Test' -Dsurefire.failIfNoSpecified
 ## Regenerate an index module
 
 An index's generated module (for COL, `merged-index-col/src/generated.rs`) comes from its spec
-(`col.mi`) and the SQL schema it names (`q3-ivm-baseline/query.sql`), and is committed. Regenerate it
+(`col.mi`) and the SQL schema beside it (`schema.sql`), and is committed. Regenerate it
 after changing the spec, the schema, or the emitter:
 
 ```bash
