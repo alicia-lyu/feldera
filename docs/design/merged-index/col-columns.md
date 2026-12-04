@@ -42,4 +42,4 @@ Keys are `BIGINT` and `l_linenumber` and `o_shippriority` are `INTEGER`, as in Q
 
 ## Values
 
-Q3's base tables carry only Q3's columns, so Q3's experiment stores placeholders (`merged_index_col::placeholder`) in the rest. A query whose base tables carry a column stores the real value. See [new-merged-index.md](new-merged-index.md#adding-a-query-to-an-existing-index).
+Every query's base tables carry all of `schema.sql`'s columns, so the index stores real values in both modes (user decision of 2026-12-03; Q3 from measurement version 25). `merged_index_col::placeholder` is a test fixture only. See [new-merged-index.md](new-merged-index.md#adding-a-query-to-an-existing-index).

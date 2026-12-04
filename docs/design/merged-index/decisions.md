@@ -563,12 +563,12 @@ The user decided on 2026-12-03 how the two contributors share `main`. The MI_P c
 
 ### 2026-12-03: COL owns its schema, the union of its eleven queries' columns
 
-The user decided on 2026-12-03 that COL has a `schema.sql` of its own (as MI_P has), instead of reading Q3's `query.sql`, and that its payloads carry the union of the columns that the views of all eleven TPC-H queries COL serves read from Customer, Orders, and Lineitem: Q3, Q4, Q5, Q7, Q8, Q10, Q12, Q13, Q18, Q21, and Q22. The columns that join to an index outside COL (`c_nationkey`, `l_suppkey`, `l_partkey`) are included. Placeholder values are acceptable, as for MI_P: a query whose base tables lack a column stores a placeholder. [col-columns.md](col-columns.md) derives each query's columns.
+The user decided on 2026-12-03 that COL has a `schema.sql` of its own (as MI_P has), instead of reading Q3's `query.sql`, and that its payloads carry the union of the columns that the views of all eleven TPC-H queries COL serves read from Customer, Orders, and Lineitem: Q3, Q4, Q5, Q7, Q8, Q10, Q12, Q13, Q18, Q21, and Q22. The columns that join to an index outside COL (`c_nationkey`, `l_suppkey`, `l_partkey`) are included. Placeholder values were first accepted, as for MI_P; the same day the user decided that Q3's base tables carry the full columns too, so the index stores real values in both modes (below). [col-columns.md](col-columns.md) derives each query's columns.
 
 Consequences:
 
 - **Q3's stored bytes change.** The payloads widen from 1, 2, and 3 columns to 7, 6, and 10, so the golden bytes and the layout pins are re-pinned, and the reader rows Q3 decodes are wider. Q3 stays correct (`verify.sh` compares both modes byte for byte); only the sizes change.
-- **Q3 fills placeholders.** Q3's base circuit holds only Q3's columns, so its COL rows carry placeholders for the other columns. Giving Q3 real values would widen native's base tables as well, and that is not decided.
+- **Q3 stores real values.** Decided 2026-12-03: Q3's base tables carry COL's full columns, so native's base tables and the index store the same columns with real values, a fair comparison (Q3 measurement version 25, [Q3 decision](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-q3s-base-tables-carry-cols-full-columns)).
 - **Images are rebuilt.** The image digest covers `col.mi`, `schema.sql`, and `merged-index-col/src`, so every earlier image is invalid (Q3 measurement version 24). The version 18 numbers stay historical pilots on the narrow payload.
 - **The owner derivation is shared.** `prepare`, `OrphanLines`, and `lines_below` move from the Q3 harness into `merged-index-col` (`owners`), typed on COL's rows, so any COL query's experiment reuses them.
 - **Adding a query** adds its columns to `schema.sql` and `col.mi`, regenerates, and re-pins ([new-merged-index.md](new-merged-index.md#adding-a-query-to-an-existing-index)).
