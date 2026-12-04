@@ -248,12 +248,22 @@ The user decided on 2026-12-03, planning the runs on the second Linux host:
 - **The matrix,** after that choice: both arms × {clustered dbgen, scattered dbgen, clustered uuid} at K = 10, then K = 100 and 1,000, then `--runs 3`, then the hard-disk probe.
 - **Measured on today's COL** (version 23 images), without waiting for the widened COL.
 
+### 2026-12-04: The memtable is 64 MiB; the matrix runs the full K = 10 cross first
+
+The user decided on 2026-12-04, after the [steady-state runs](MEASUREMENT.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04):
+
+- **`budgets` runs with cache 448 + memtable 64 MiB** in the matrix. It was the only size measured steady over six pairs. The 16 and 32 MiB results stay as recorded results.
+- **The matrix is the full cross at K = 10 first:** both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on version 24 images. Clustered dbgen is rerun there, since its 2026-12-04 runs are version 23. This amends the entry above, whose matrix left out scattered uuid without the user deciding so.
+- **K = 100 and 1,000 are decided after the K = 10 cross.** So are `--runs 3` and the hard-disk probe.
+- **Every combination is the user's to drop.** A plan or report states the full cross and how many of its combinations ran.
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).
 
 | Date | Earlier position | Replaced by |
 | --- | --- | --- |
+| 2026-12-03 | The matrix is both arms × {clustered dbgen, scattered dbgen, clustered uuid} at K = 10, then K = 100 and 1,000 (an agent's plan; scattered uuid was left out without a decision). | 2026-12-04: the full K = 10 cross (both arms × {dbgen, uuid} × {clustered, scattered}), budgets with a 64 MiB memtable; K = 100 and 1,000 after it. |
 | 2026-11-11 | The boundary copy of the driving deltas into the view circuit's input handles is outside the IVM window in both modes, in `forward_ms` (measurement version 9, kept in version 10). | 2026-11-12: preparing the view's transaction delta is view work, timed in `delta_ms` inside `ivm_ms` (measurement version 11). `forward_ms` keeps only the net-delta read. |
 | 2026-11-11 | The driving deltas are pushed row by row into the view circuit's `ZSetHandle`s (measurement version 9). | 2026-11-11: the readers' `Dlt` batches are handed whole to `add_input_stream` handles (measurement version 10). |
 | 2026-11-11 | Three `TransactionGenerator` sources emit the readers' `Dlt` batches at the commit flush, cloning all three. | 2026-11-11: DBSP's `Input` operator, as native mode uses; `ΔO` and `ΔL` moved, `ΔC` cloned. |
