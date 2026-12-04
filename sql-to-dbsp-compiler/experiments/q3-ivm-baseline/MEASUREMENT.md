@@ -53,7 +53,7 @@ What the rows add up to, so far:
 - **The prefix filter** cut the index's seeks by three quarters and its RF1 median by 13%.
 - **The memtable** under `rss` (v18) cut the merged index's p99 by 27 to 36% and its writes by 94%, since background compaction nearly stopped. Medians barely moved.
 - **`budgets`** (v23) cut the view's median by 39 to 54% against `stock` in both modes, its p99 by 47 to 71%, and wrote 0.5 to 6% of stock's bytes (4% over 6 pairs), with almost no compaction.
-- **Pressure.** Every run since the 512 MiB cache is at `critical` pressure, which is the target regime ([one budget](#one-budget-at-512-mib-base-tables-evicted-2026-11-19)). The exceptions are native with the memtable, which stayed `low` under `rss` (v18) and under `budgets` (v23), and stock native, `low` until refresh 4.
+- **Pressure.** Every run since the 512 MiB cache is at `critical` pressure, which is the target regime ([one budget](#one-budget-at-512-mib-base-tables-evicted-2026-11-19)). The exceptions are native with the memtable under `rss` (v18), which stayed `low`, and stock native (v23), `low` until refresh 4. Under `budgets` the level is reported but drives no placement or compaction.
 
 ## Dimensions
 
@@ -395,7 +395,7 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v18-pf-t512-c{512,448,448
 - **m32 seals on every RF2** and keeps its runs flat over 3 pairs.
 - **m16 seals in almost every refresh, and its runs grow:** the merged index's spines went from 19 to 41 runs in 6 refreshes with no completed merge, and its RF2 base p50 from 11.6 to 15.9 ms. Its merged-index RF2 view p50 (1.40 to 1.47 ms) was the lowest of the 3-pair sweep, and equal to m64's over 6 pairs. Whether compaction catches up later is not measured: m16 ran only 3 pairs.
 - **Background compaction stays almost off under budgets** at every size: 0 to 5 completed merges, against 25,685 and 17,094 under stock in 3 pairs.
-- **Pressure.** Under budgets, native was `low` in every refresh; the merged index was `critical` from refresh 2 with window peak RSS 674 to 733 MiB, against 224 to 339 MiB for native. At the window's end, the buffer cache held 446 to 494 MiB in the merged index and 69 to 83 MiB in native; under stock both held 509 to 510 MiB. What the `critical` level drives under budgets is not established by these runs.
+- **Pressure.** Under budgets, native was `low` in every refresh; the merged index was `critical` from refresh 2 with window peak RSS 674 to 733 MiB, against 224 to 339 MiB for native. At the window's end, the buffer cache held 446 to 494 MiB in the merged index and 69 to 83 MiB in native; under stock both held 509 to 510 MiB. Under budgets the level drives nothing: `effective_memory_pressure` reads `Low`, and the insert, step, merge and seal destinations follow the model, not pressure (`pick_insert_destination`, `min_step_storage_bytes`, `min_merge_storage_bytes`). The report gives the raw level, so the merged index's `critical` only says its RSS exceeds 95% of the target; it wrote no step-built or insert-spill files, as native at `low` did not.
 
 **Writes by kind** (`spill_kinds.py`, diagnostics reruns, KiB per transaction over the window's 36,170 transactions, 3 pairs):
 
@@ -431,7 +431,7 @@ Total base time over refreshes 2 to 6: native 159 s (stock) against 136 to 173 s
 **Limits.**
 - One repetition, K = 10, clustered, dbgen keys, on the narrow payload (version 23). Version 24 widens COL, so the matrix needs new images.
 - m16 and m32 ran 3 pairs only; only m64 and stock ran 6.
-- The merged index's higher RSS and fuller cache under budgets are measured; their cause is not.
+- The merged index's higher RSS and fuller cache under budgets are measured; their cause is not. Its `critical` level is RSS only and changes no placement (above).
 
 Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v23-{t512-c512,t512-c496-m16-budgets,t512-c480-m32-budgets,t512-c448-m64-budgets,p6-t512-c512,p6-t512-c448-m64-budgets}{,-diag}/manifest.json`; the 6-pair diagnostics in `-diag4g` (the `-diag` ones are the OOM-killed attempts).
 
