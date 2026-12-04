@@ -1,0 +1,5 @@
+# The K = 10 cross (decided 2026-12-04), uuid keys: run once per workload on images-v24-uuid,
+#   R5_INPUTS_ARM=uuid linux/run-arms.sh "$R5_OUT/images-v24-uuid" linux/arms/k10-cross-uuid-2026-12-04.txt {clustered,scattered}
+# stock: rss, 512 MiB cache, memtable off. budgets: 448 MiB cache + 64 MiB memtable, pool of 2.
+v24-uuid-t512-c512 512
+v24-uuid-t512-c448-m64-budgets 448 --memory-model budgets --memtable-mib 64 --compaction-jobs 2
