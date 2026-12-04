@@ -21,6 +21,7 @@ fn customer(key: i64, segment: &str) -> Customer {
     Customer {
         key,
         segment: segment.into(),
+        ..Customer::sample()
     }
 }
 
@@ -30,6 +31,7 @@ fn order(key: i64, customer_key: i64) -> Order {
         customer_key,
         date: "1996-01-02".into(),
         ship_priority: i32::try_from(key % 7).unwrap(),
+        ..Order::sample()
     }
 }
 
@@ -40,6 +42,7 @@ fn line(order_key: i64, number: i32) -> Line {
         price_cents: 100,
         discount_hundredths: 4,
         ship_date: "1996-03-13".into(),
+        ..Line::sample()
     }
 }
 

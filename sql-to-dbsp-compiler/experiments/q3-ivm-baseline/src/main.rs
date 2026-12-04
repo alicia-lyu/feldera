@@ -209,7 +209,9 @@ impl Change {
     }
 }
 
-/// How a deletion names its row.
+/// How a deletion names its row. The style also fixes the columns of an inserted row, because
+/// the two circuits differ in both: the base circuit's tables carry all of COL's columns
+/// (`base.sql`, `Customer::json`), the view circuit's only Q3's (`q3.sql`, `Customer::view_json`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DeleteStyle {
     /// A primary-key table needs only the key (the base circuit's input maps).
@@ -263,26 +265,26 @@ impl Inputs {
     }
 
     fn customer(&mut self, row: &Customer, insert: bool) -> Result<()> {
-        let json = if self.whole_row(insert) {
-            row.json()
-        } else {
-            json!({"c_custkey": row.key})
+        let json = match (self.whole_row(insert), self.deletes) {
+            (false, _) => json!({"c_custkey": row.key}),
+            (true, DeleteStyle::ByKey) => row.json(),
+            (true, DeleteStyle::WholeRow) => row.view_json(),
         };
         Self::submit(&mut *self.customers, json, insert)
     }
     fn order(&mut self, row: &Order, insert: bool) -> Result<()> {
-        let json = if self.whole_row(insert) {
-            row.json()
-        } else {
-            json!({"o_orderkey": row.key})
+        let json = match (self.whole_row(insert), self.deletes) {
+            (false, _) => json!({"o_orderkey": row.key}),
+            (true, DeleteStyle::ByKey) => row.json(),
+            (true, DeleteStyle::WholeRow) => row.view_json(),
         };
         Self::submit(&mut *self.orders, json, insert)
     }
     fn line(&mut self, row: &Line, insert: bool) -> Result<()> {
-        let json = if self.whole_row(insert) {
-            row.json()
-        } else {
-            json!({"l_orderkey": row.order_key, "l_linenumber": row.number})
+        let json = match (self.whole_row(insert), self.deletes) {
+            (false, _) => json!({"l_orderkey": row.order_key, "l_linenumber": row.number}),
+            (true, DeleteStyle::ByKey) => row.json(),
+            (true, DeleteStyle::WholeRow) => row.view_json(),
         };
         Self::submit(&mut *self.lines, json, insert)
     }
@@ -2890,7 +2892,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 24,
+        "measurement_version": 25,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -3067,6 +3069,7 @@ mod tests {
         Customer {
             key,
             segment: segment.to_owned(),
+            ..Customer::sample()
         }
     }
 
@@ -3076,6 +3079,7 @@ mod tests {
             customer_key,
             date: "1996-01-02".to_owned(),
             ship_priority: 0,
+            ..Order::sample()
         }
     }
 
@@ -3086,6 +3090,7 @@ mod tests {
             price_cents: 100,
             discount_hundredths: 4,
             ship_date: "1996-03-13".to_owned(),
+            ..Line::sample()
         }
     }
 
@@ -3428,6 +3433,7 @@ mod general_delta_tests {
         Customer {
             key,
             segment: segment.to_owned(),
+            ..Customer::sample()
         }
     }
 
@@ -3437,6 +3443,7 @@ mod general_delta_tests {
             customer_key,
             date: "1996-01-02".to_owned(),
             ship_priority: 0,
+            ..Order::sample()
         }
     }
 
@@ -3447,6 +3454,7 @@ mod general_delta_tests {
             price_cents: 100,
             discount_hundredths: 4,
             ship_date: "1996-03-13".to_owned(),
+            ..Line::sample()
         }
     }
 
@@ -3641,6 +3649,7 @@ mod reconstructed_tests {
         Customer {
             key,
             segment: "BUILDING".to_owned(),
+            ..Customer::sample()
         }
     }
 
@@ -3650,6 +3659,7 @@ mod reconstructed_tests {
             customer_key,
             date: "1996-01-02".to_owned(),
             ship_priority: 0,
+            ..Order::sample()
         }
     }
 
@@ -3660,6 +3670,7 @@ mod reconstructed_tests {
             price_cents: 100,
             discount_hundredths: 4,
             ship_date: "1996-03-13".to_owned(),
+            ..Line::sample()
         }
     }
 
@@ -4296,7 +4307,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 24);
+        assert_eq!(output["measurement_version"], 25);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -4463,7 +4474,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 24);
+        assert_eq!(output["measurement_version"], 25);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -4891,6 +4902,7 @@ mod net_delta_tests {
         Customer {
             key,
             segment: segment.to_owned(),
+            ..Customer::sample()
         }
     }
 
@@ -4900,6 +4912,7 @@ mod net_delta_tests {
             customer_key,
             date: "1996-01-02".to_owned(),
             ship_priority: 3,
+            ..Order::sample()
         }
     }
 
@@ -4910,6 +4923,7 @@ mod net_delta_tests {
             price_cents: 12345,
             discount_hundredths: 4,
             ship_date: "1996-03-13".to_owned(),
+            ..Line::sample()
         }
     }
 
@@ -5016,6 +5030,7 @@ mod worked_transaction {
         Customer {
             key,
             segment: segment.to_owned(),
+            ..Customer::sample()
         }
     }
 
@@ -5025,6 +5040,7 @@ mod worked_transaction {
             customer_key,
             date: "1996-01-02".to_owned(),
             ship_priority: 0,
+            ..Order::sample()
         }
     }
 
@@ -5035,6 +5051,7 @@ mod worked_transaction {
             price_cents: 100,
             discount_hundredths: 4,
             ship_date: "1996-03-13".to_owned(),
+            ..Line::sample()
         }
     }
 

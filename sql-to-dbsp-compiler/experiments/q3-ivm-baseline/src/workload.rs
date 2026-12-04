@@ -15,7 +15,7 @@ use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
 use crate::data::{Customer, Line, Order};
-use crate::{cents, integer, string, Change};
+use crate::Change;
 
 pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseState};
 
@@ -39,35 +39,9 @@ pub(crate) fn enable_net_delta(catalog: &impl CircuitCatalog) -> Result<()> {
 /// one, and a deletion carries the complete old row.
 pub(crate) fn net_delta(catalog: &impl CircuitCatalog) -> Result<Change> {
     Ok(Change {
-        customers: delta_rows(catalog, "CUSTOMER", parse_customer)?,
-        orders: delta_rows(catalog, "ORDERS", parse_order)?,
-        lines: delta_rows(catalog, "LINEITEM", parse_line)?,
-    })
-}
-
-pub(crate) fn parse_customer(row: &Value) -> Result<Customer> {
-    Ok(Customer {
-        key: integer(row, "c_custkey")?,
-        segment: string(row, "c_mktsegment")?,
-    })
-}
-
-pub(crate) fn parse_order(row: &Value) -> Result<Order> {
-    Ok(Order {
-        key: integer(row, "o_orderkey")?,
-        customer_key: integer(row, "o_custkey")?,
-        date: string(row, "o_orderdate")?,
-        ship_priority: i32::try_from(integer(row, "o_shippriority")?)?,
-    })
-}
-
-pub(crate) fn parse_line(row: &Value) -> Result<Line> {
-    Ok(Line {
-        order_key: integer(row, "l_orderkey")?,
-        number: i32::try_from(integer(row, "l_linenumber")?)?,
-        price_cents: cents(row, "l_extendedprice")?,
-        discount_hundredths: cents(row, "l_discount")?,
-        ship_date: string(row, "l_shipdate")?,
+        customers: delta_rows(catalog, "CUSTOMER", Customer::from_json)?,
+        orders: delta_rows(catalog, "ORDERS", Order::from_json)?,
+        lines: delta_rows(catalog, "LINEITEM", Line::from_json)?,
     })
 }
 
@@ -333,22 +307,15 @@ mod tests {
     fn base_snapshot_supports_current_deletion_and_rejects_stale_rows() -> Result<()> {
         let mut pipeline = Pipeline::with_workers(1)?;
         let mut reference = Reference::default();
-        let customer = Customer {
-            key: 1,
-            segment: "BUILDING".into(),
-        };
+        let customer = Customer::sample();
         let order = Order {
             key: 7,
-            customer_key: 1,
-            date: "1996-02-29".into(),
-            ship_priority: 0,
+            ..Order::sample()
         };
         let first = Line {
             order_key: 7,
-            number: 1,
             price_cents: 100,
-            discount_hundredths: 4,
-            ship_date: "1996-03-13".into(),
+            ..Line::sample()
         };
         let second = Line {
             number: 2,
@@ -414,7 +381,7 @@ mod tests {
                 customers: vec![(
                     Customer {
                         key: 2,
-                        segment: "BUILDING".into()
+                        ..Customer::sample()
                     },
                     true
                 )],
@@ -433,6 +400,10 @@ mod tests {
         let mut stale = delete.clone();
         stale.lines[0].0.price_cents += 1;
         assert!(state.validate(&stale).is_err());
+        // A column that only COL and some other query read is part of the row too.
+        let mut stale_mode = delete.clone();
+        stale_mode.lines[0].0.ship_mode.push('x');
+        assert!(state.validate(&stale_mode).is_err());
         submit_test_change(&mut pipeline, &mut reference, delete)?;
         // Reading a snapshot consumes it, so each transaction gets one `BaseState`.
         let state = BaseState::new(&pipeline.base.catalog)?;

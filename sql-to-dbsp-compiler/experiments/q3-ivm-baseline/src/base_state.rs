@@ -16,10 +16,12 @@ use serde_json::Value;
 
 use crate::data::{Line, Order};
 #[cfg(test)]
-use crate::workload::{parse_customer, parse_line, parse_order, weighted_rows};
+use crate::data::Customer;
+#[cfg(test)]
+use crate::workload::weighted_rows;
 #[cfg(test)]
 use crate::Reference;
-use crate::{cents, integer, string, Change};
+use crate::{integer, Change};
 
 pub(crate) struct BaseState {
     customers: Arc<dyn SerBatchReader>,
@@ -89,9 +91,9 @@ impl BaseState {
         let mut lines: Vec<_> = reference.lines.values().cloned().collect();
         lines.sort_by_key(|row| (row.order_key, row.number));
         Ok(
-            rows(&*self.customers, parse_customer, |row| (row.key, 0))? == customers
-                && rows(&*self.orders, parse_order, |row| (row.key, 0))? == orders
-                && rows(&*self.lines, parse_line, |row| (row.order_key, row.number))? == lines,
+            rows(&*self.customers, Customer::from_json, |row| (row.key, 0))? == customers
+                && rows(&*self.orders, Order::from_json, |row| (row.key, 0))? == orders
+                && rows(&*self.lines, Line::from_json, |row| (row.order_key, row.number))? == lines,
         )
     }
 
@@ -120,14 +122,7 @@ impl BaseState {
 
     pub(crate) fn order(&self, key: i64) -> Result<Option<Order>> {
         Self::keyed_row(&*self.orders, Tup1(key).erase())?
-            .map(|row| {
-                Ok(Order {
-                    key,
-                    customer_key: integer(&row, "o_custkey")?,
-                    date: string(&row, "o_orderdate")?,
-                    ship_priority: i32::try_from(integer(&row, "o_shippriority")?)?,
-                })
-            })
+            .map(|row| Order::from_json(&row))
             .transpose()
     }
 
@@ -144,13 +139,7 @@ impl BaseState {
                 bail!("Lineitem has invalid primary-key multiplicity");
             }
             let val = cursor.val_to_json()?;
-            lines.push(Line {
-                order_key,
-                number: i32::try_from(integer(&key, "l_linenumber")?)?,
-                price_cents: cents(&val, "l_extendedprice")?,
-                discount_hundredths: cents(&val, "l_discount")?,
-                ship_date: string(&val, "l_shipdate")?,
-            });
+            lines.push(Line::from_json(&val)?);
             cursor.step_val();
             if cursor.val_valid() {
                 bail!("Lineitem has multiple values for one primary key");

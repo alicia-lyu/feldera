@@ -22,7 +22,7 @@ use feldera_sqllib::{Date, SqlDecimal};
 use feldera_storage::StoragePath;
 use merged_index_col::owners::{self, CustomerRow, LineRow, NetDelta, OrderRow};
 use merged_index_col::{
-    build_batch, build_batch_in, placeholder, CustomerByCustkeyPayload,
+    build_batch, build_batch_in, CustomerByCustkeyPayload,
     CustomerOrdersLineitemDefinition, LineitemByCustkeyOrderkeyLinenumberPayload,
     OrdersByCustkeyOrderkeyPayload,
 };
@@ -328,23 +328,32 @@ fn sql_date(text: &str) -> Result<Date> {
         .context("invalid source date")
 }
 
+/// A SQL decimal of scale two as a count of hundredths.
+fn hundredths(decimal: &impl std::fmt::Display) -> Result<i64> {
+    crate::data::decimal_hundredths(&decimal.to_string(), false)
+}
+
 fn sql_decimal<const P: usize, const S: usize>(hundredths: i64) -> Result<SqlDecimal<P, S>> {
     SqlDecimal::<P, S>::new(i128::from(hundredths), 2)
         .context("source decimal outside SQL precision")
 }
 
-// Q3's base tables carry only the columns of Q3's view, so a COL row takes those from the net
-// delta and every other column of COL's payloads from `merged_index_col::placeholder` (user
-// decision of 2026-12-03). The base circuit (`base.sql`) stays narrow.
+// Q3's base tables carry every column of COL's payloads (user decision of 2026-12-03), so a COL
+// row takes all its columns, with their real values, from the net delta.
 
-fn col_customer(row: &Customer) -> CustomerRow {
-    CustomerRow {
+fn col_customer(row: &Customer) -> Result<CustomerRow> {
+    Ok(CustomerRow {
         custkey: row.key,
         payload: CustomerByCustkeyPayload {
+            c_name: row.name.clone().into(),
+            c_address: row.address.clone().into(),
+            c_nationkey: row.nation_key,
+            c_phone: row.phone.clone().into(),
+            c_acctbal: sql_decimal(row.balance_cents)?,
             c_mktsegment: row.segment.clone().into(),
-            ..placeholder::customer()
+            c_comment: row.comment.clone().into(),
         },
-    }
+    })
 }
 
 fn col_order(row: &Order) -> Result<OrderRow> {
@@ -352,9 +361,12 @@ fn col_order(row: &Order) -> Result<OrderRow> {
         custkey: row.customer_key,
         orderkey: row.key,
         payload: OrdersByCustkeyOrderkeyPayload {
+            o_orderstatus: row.status.clone().into(),
+            o_totalprice: sql_decimal(row.total_price_cents)?,
             o_orderdate: sql_date(&row.date)?,
+            o_orderpriority: row.priority.clone().into(),
             o_shippriority: row.ship_priority,
-            ..placeholder::orders()
+            o_comment: row.comment.clone().into(),
         },
     })
 }
@@ -364,22 +376,28 @@ fn col_line(row: &Line) -> Result<LineRow> {
         orderkey: row.order_key,
         linenumber: row.number,
         payload: LineitemByCustkeyOrderkeyLinenumberPayload {
-            l_shipdate: sql_date(&row.ship_date)?,
+            l_partkey: row.part_key,
+            l_suppkey: row.supplier_key,
+            l_quantity: sql_decimal(row.quantity_hundredths)?,
             l_extendedprice: sql_decimal(row.price_cents)?,
             l_discount: sql_decimal(row.discount_hundredths)?,
-            ..placeholder::lineitem()
+            l_returnflag: row.return_flag.clone().into(),
+            l_shipdate: sql_date(&row.ship_date)?,
+            l_commitdate: sql_date(&row.commit_date)?,
+            l_receiptdate: sql_date(&row.receipt_date)?,
+            l_shipmode: row.ship_mode.clone().into(),
         },
     })
 }
 
-/// Q3's net delta as COL's: the columns Q3 has, and placeholders for the rest.
+/// Q3's net delta as COL's, every column with its real value.
 fn col_delta(change: &Change) -> Result<NetDelta> {
     Ok(NetDelta {
         customers: change
             .customers
             .iter()
-            .map(|(row, insert)| (col_customer(row), *insert))
-            .collect(),
+            .map(|(row, insert)| Ok((col_customer(row)?, *insert)))
+            .collect::<Result<_>>()?,
         orders: change
             .orders
             .iter()
@@ -414,18 +432,20 @@ pub(crate) fn lines(snapshot: &Snapshot, order: &Order) -> Result<Vec<Line>> {
         .map_err(anyhow::Error::msg)?
         .into_iter()
         .map(|row| {
+            let payload = &row.payload;
             Ok(Line {
                 order_key: row.orderkey,
                 number: row.linenumber,
-                price_cents: crate::data::decimal_hundredths(
-                    &row.payload.l_extendedprice.to_string(),
-                    false,
-                )?,
-                discount_hundredths: crate::data::decimal_hundredths(
-                    &row.payload.l_discount.to_string(),
-                    false,
-                )?,
-                ship_date: row.payload.l_shipdate.to_string(),
+                part_key: payload.l_partkey,
+                supplier_key: payload.l_suppkey,
+                quantity_hundredths: hundredths(&payload.l_quantity)?,
+                price_cents: hundredths(&payload.l_extendedprice)?,
+                discount_hundredths: hundredths(&payload.l_discount)?,
+                return_flag: payload.l_returnflag.str().to_owned(),
+                ship_date: payload.l_shipdate.to_string(),
+                commit_date: payload.l_commitdate.to_string(),
+                receipt_date: payload.l_receiptdate.to_string(),
+                ship_mode: payload.l_shipmode.str().to_owned(),
             })
         })
         .collect()
@@ -482,10 +502,7 @@ mod tests {
         let run = Arc::new(
             build_batch(vec![(
                 Key::CustomerByCustkey(CustomerByCustkeyKey { custkey: 1 }),
-                Payload::CustomerByCustkey(CustomerByCustkeyPayload {
-                    c_mktsegment: "BUILDING".into(),
-                    ..placeholder::customer()
-                }),
+                Payload::CustomerByCustkey(col_customer(&Customer::sample()).unwrap().payload),
                 1,
             )])
             .unwrap(),
@@ -505,7 +522,7 @@ mod tests {
     fn customer(key: i64) -> Customer {
         Customer {
             key,
-            segment: "BUILDING".into(),
+            ..Customer::sample()
         }
     }
 
@@ -513,8 +530,8 @@ mod tests {
         Order {
             key,
             customer_key,
-            date: "1996-01-02".into(),
             ship_priority: 3,
+            ..Order::sample()
         }
     }
 
@@ -523,8 +540,7 @@ mod tests {
             order_key,
             number,
             price_cents: 100,
-            discount_hundredths: 4,
-            ship_date: "1996-03-13".into(),
+            ..Line::sample()
         }
     }
 
@@ -537,11 +553,11 @@ mod tests {
         Snapshot::with_batches(&factories, vec![Arc::new(build_batch(Vec::new()).unwrap())])
     }
 
-    /// Q3's rows reach COL with the columns Q3 has and placeholders for the others, so the
-    /// stored row differs from a placeholder row exactly in Q3's columns. The owner derivation
-    /// itself is tested in `merged_index_col::owners`.
+    /// Q3's rows reach COL with every column and its real value (user decision of 2026-12-03):
+    /// no payload holds a placeholder. The owner derivation itself is tested in
+    /// `merged_index_col::owners`.
     #[test]
-    fn q3_rows_take_q3_columns_and_placeholders_for_the_rest() {
+    fn q3_rows_reach_col_with_all_their_columns() {
         let change = Change {
             customers: vec![(customer(2), true)],
             orders: vec![(order(20, 2), true)],
@@ -559,38 +575,43 @@ mod tests {
         else {
             panic!("expected one row of each table, got {rows:?}");
         };
-        assert_eq!(customer.c_mktsegment.str(), "BUILDING");
         assert_eq!(
+            *customer,
             CustomerByCustkeyPayload {
-                c_mktsegment: "".into(),
-                ..customer.clone()
-            },
-            placeholder::customer()
+                c_name: "Customer#000000001".into(),
+                c_address: "IVhzIApeRb ot,c,E".into(),
+                c_nationkey: 15,
+                c_phone: "25-989-741-2988".into(),
+                c_acctbal: SqlDecimal::<15, 2>::new(71_156, 2).unwrap(),
+                c_mktsegment: "BUILDING".into(),
+                c_comment: "to the even, regular platelets".into(),
+            }
         );
-        assert_eq!(order.o_orderdate.to_string(), "1996-01-02");
-        assert_eq!(order.o_shippriority, 3);
         assert_eq!(
+            *order,
             OrdersByCustkeyOrderkeyPayload {
-                o_orderdate: placeholder::orders().o_orderdate,
-                o_shippriority: 0,
-                ..order.clone()
-            },
-            placeholder::orders()
+                o_orderstatus: "O".into(),
+                o_totalprice: SqlDecimal::<15, 2>::new(17_366_547, 2).unwrap(),
+                o_orderdate: sql_date("1996-01-02").unwrap(),
+                o_orderpriority: "5-LOW".into(),
+                o_shippriority: 3,
+                o_comment: "nstructions sleep furiously".into(),
+            }
         );
-        assert_eq!(line.l_shipdate.to_string(), "1996-03-13");
         assert_eq!(
-            line.l_extendedprice,
-            SqlDecimal::<15, 2>::new(100, 2).unwrap()
-        );
-        assert_eq!(line.l_discount, SqlDecimal::<4, 2>::new(4, 2).unwrap());
-        assert_eq!(
+            *line,
             LineitemByCustkeyOrderkeyLinenumberPayload {
-                l_shipdate: placeholder::lineitem().l_shipdate,
-                l_extendedprice: placeholder::lineitem().l_extendedprice,
-                l_discount: placeholder::lineitem().l_discount,
-                ..line.clone()
-            },
-            placeholder::lineitem()
+                l_partkey: 155_190,
+                l_suppkey: 7_706,
+                l_quantity: SqlDecimal::<15, 2>::new(1_700, 2).unwrap(),
+                l_extendedprice: SqlDecimal::<15, 2>::new(100, 2).unwrap(),
+                l_discount: SqlDecimal::<4, 2>::new(4, 2).unwrap(),
+                l_returnflag: "N".into(),
+                l_shipdate: sql_date("1996-03-13").unwrap(),
+                l_commitdate: sql_date("1996-02-12").unwrap(),
+                l_receiptdate: sql_date("1996-03-22").unwrap(),
+                l_shipmode: "TRUCK".into(),
+            }
         );
     }
 
