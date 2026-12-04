@@ -30,7 +30,7 @@ Nothing here infers an unmeasured quantity.
 - The view column is per-transaction `ivm_ms` p50 in ms, RF1 / RF2, over refreshes 2 to 6. The pilots of 2026-11-18 pool every refresh.
 - Base is amortized over the views an index would serve, so it comes last ([decision](DECISIONS.md#2026-11-18-base-table-blocks-leave-the-cache-after-each-base-transaction)).
 - Rows differ in measurement version and settings: compare within a row, not across rows.
-- **Every figure here is a pilot on the narrow payload** (version 23 and earlier). From version 24 COL's payloads carry the union of the eleven COL queries' columns, so the index's runs are wider and its reads decode more; images must be rebuilt from the widened COL (the image digest enforces it), and the next campaign's figures are not comparable with these.
+- **Every figure here is a pilot on the narrow payload** (version 23 and earlier): native's base tables hold Q3's columns and the index's payloads hold Q3's columns only. From version 24 COL's payloads carry the union of the eleven COL queries' columns, and from version 25 Q3's base tables carry them too, with real values, so both modes store the same columns. The runs and reads are wider, and images must be rebuilt (the image digest enforces it); the next campaign's figures are not comparable with these.
 
 | Dimension | Arms measured (version) | View: `ivm_ms` p50 | Base: `base_ms` p50 | Status |
 | --- | --- | --- | --- | --- |

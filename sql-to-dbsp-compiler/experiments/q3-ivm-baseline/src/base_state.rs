@@ -14,9 +14,9 @@ use feldera_adapterlib::catalog::SerBatchReader;
 use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
-use crate::data::{Line, Order};
 #[cfg(test)]
 use crate::data::Customer;
+use crate::data::{Line, Order};
 #[cfg(test)]
 use crate::workload::weighted_rows;
 #[cfg(test)]
@@ -93,7 +93,9 @@ impl BaseState {
         Ok(
             rows(&*self.customers, Customer::from_json, |row| (row.key, 0))? == customers
                 && rows(&*self.orders, Order::from_json, |row| (row.key, 0))? == orders
-                && rows(&*self.lines, Line::from_json, |row| (row.order_key, row.number))? == lines,
+                && rows(&*self.lines, Line::from_json, |row| {
+                    (row.order_key, row.number)
+                })? == lines,
         )
     }
 

@@ -367,7 +367,8 @@ mod tests {
                 comment: "to the even".into(),
             }
         );
-        let order = Order::parse("1|2|O|173665.47|1996-02-29|5-LOW|Clerk#1|7|the comment|").unwrap();
+        let order =
+            Order::parse("1|2|O|173665.47|1996-02-29|5-LOW|Clerk#1|7|the comment|").unwrap();
         assert_eq!(
             order,
             Order {
@@ -381,10 +382,9 @@ mod tests {
                 comment: "the comment".into(),
             }
         );
-        let line = Line::parse(
-            "1|2|3|4|5|21168.23|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|",
-        )
-        .unwrap();
+        let line =
+            Line::parse("1|2|3|4|5|21168.23|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|")
+                .unwrap();
         assert_eq!(
             line,
             Line {

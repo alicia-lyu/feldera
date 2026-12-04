@@ -22,9 +22,8 @@ use feldera_sqllib::{Date, SqlDecimal};
 use feldera_storage::StoragePath;
 use merged_index_col::owners::{self, CustomerRow, LineRow, NetDelta, OrderRow};
 use merged_index_col::{
-    build_batch, build_batch_in, CustomerByCustkeyPayload,
-    CustomerOrdersLineitemDefinition, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyPayload,
+    build_batch, build_batch_in, CustomerByCustkeyPayload, CustomerOrdersLineitemDefinition,
+    LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyPayload,
 };
 #[cfg(test)]
 use merged_index_col::{CustomerByCustkeyKey, Key, Payload};

@@ -36,11 +36,11 @@ Payload rules:
 - The packed encoding is little-endian with no padding. A string is a LEB128 length and UTF-8 bytes. A decimal takes the narrowest integer for its precision (`i16` up to 4, `i32` up to 9, `i64` up to 18, else `i128`).
 - This experiment does not migrate files written with an earlier payload codec (values were byte strings until 2026-10-16, the typed `SourcePayload` until 2026-10-19).
 
-## Owner derivation and placeholders (`src/owners.rs`, `src/placeholder.rs`)
+## Owner derivation (`src/owners.rs`) and test fixtures (`src/placeholder.rs`)
 
 A line item folds under its order's customer, a column it does not carry, so any query on COL needs the owner derivation. `owners::prepare` converts a transaction's net delta (`NetDelta`: `CustomerRow`, `OrderRow`, `LineRow`, each a trie key's columns plus a generated payload, with an insertion flag) into the rows of `Dlt`. It gives every changed order a before and an after owner, from the delta or else from `base_owner`, the pre-transaction `Orders` state; `OrphanLines` holds the lines whose order is absent; `lines_below` reads an order's lines from `Old`. The cases are tabulated on `prepare`; the tests in `src/owners/tests.rs` have one per case. `OrphanLines` serializes as packed payload bytes (a harness's image holds it).
 
-A query's experiment converts its own rows into `NetDelta`. A column its base tables lack is a placeholder (`placeholder::customer()`, `orders()`, `lineitem()`: the type's zero), written `..placeholder::orders()` after the columns it has. A placeholder is constant, so a deletion cancels its insertion; sizes measured on placeholders are a lower bound.
+A query's experiment converts its own rows into `NetDelta`, and its base tables carry every column of `schema.sql`, so every payload holds real values (user decision of 2026-12-03; Q3's base tables follow `schema.sql` through a test, see [q3-ivm-baseline/CLAUDE.md](../q3-ivm-baseline/CLAUDE.md)). `placeholder::customer()`, `orders()` and `lineitem()` (the type's zero) exist for tests that set only the columns they care about, written `..placeholder::orders()`; no experiment stores them in an index.
 
 ## Q3 readers (`src/q3.rs`, `src/q3/`)
 

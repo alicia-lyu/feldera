@@ -1,17 +1,15 @@
-//! Placeholder payloads, for a query whose base tables do not carry every column of COL's
-//! payloads (user decision of 2026-12-03: COL's schema is the union of its eleven queries'
-//! columns, and placeholder values are acceptable).
-//!
-//! A query's experiment sets the columns it has and leaves the rest to `..placeholder()`:
+//! Placeholder payloads, for tests that set only the columns they care about and leave the rest
+//! to `..placeholder::orders()` and its siblings:
 //!
 //! ```text
-//! OrdersByCustkeyOrderkeyPayload { o_orderdate, o_shippriority, ..placeholder() }
+//! OrdersByCustkeyOrderkeyPayload { o_orderdate, o_shippriority, ..placeholder::orders() }
 //! ```
 //!
-//! Every placeholder is the column type's zero: an empty string, `0`, the epoch date. A placeholder
-//! is constant, so a deletion carrying it cancels the insertion that carried it. Strings are the
-//! shortest value (one length byte), so an index of placeholders is narrower than one of real
-//! TPC-H strings; a size measured on placeholders is a lower bound.
+//! Every placeholder is the column type's zero: an empty string, `0`, the epoch date. No
+//! experiment stores placeholders in an index: Q3's base tables carry all of COL's columns, so
+//! its rows have real values (user decision of 2026-12-03, Q3 measurement version 25), and a
+//! size measured on placeholders would be a lower bound, since a placeholder string is one
+//! length byte.
 
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 

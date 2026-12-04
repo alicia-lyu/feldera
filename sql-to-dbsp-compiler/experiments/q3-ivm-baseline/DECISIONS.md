@@ -248,6 +248,16 @@ The user decided on 2026-12-03, planning the runs on the second Linux host:
 - **The matrix,** after that choice: both arms × {clustered dbgen, scattered dbgen, clustered uuid} at K = 10, then K = 100 and 1,000, then `--runs 3`, then the hard-disk probe.
 - **Measured on today's COL** (version 23 images), without waiting for the widened COL.
 
+### 2026-12-03: Q3's base tables carry COL's full columns
+
+The user decided on 2026-12-03 that Q3's base tables carry every column of COL's `schema.sql` (the union of the eleven COL queries' columns), with real values from the TPC-H inputs, in both modes. This supersedes the placeholder fill of the same day's [COL schema decision](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns).
+
+- **Why.** With placeholders the merged index held wide rows of zeros and empty strings, while native's base tables held only Q3's columns. The two modes stored different data, so their sizes and device bytes were not a fair comparison. Now each mode stores the same columns with the same values: native in its base tables, reconstructed in the index.
+- **What changed.** `base.sql` lists COL's columns; `data::Customer`, `Order` and `Line` hold them, parsed from the dbgen files (`prepare_inputs.py` copies whole rows and needed no change); and `reconstruction::col_delta` builds COL's rows from real values. The view circuit (`q3.sql`), `query.sql`, the native transcript, and the view-side operations are unchanged: the driver cuts each net-delta row to Q3's columns (`view_json`) before the view circuit sees it.
+- **One source of truth.** `merged-index-col/schema.sql` is the source; `base.sql` copies its tables, and the test `data::tests::base_tables_are_cols_schema` fails when they differ (the user did not choose between a test and generating `base.sql`; a test keeps `base.sql` a plain tracked file that the docs cite).
+- **Placeholders** are no longer stored by any experiment. `merged_index_col::placeholder` stays as a fixture for tests that set only some columns.
+- **Version 25 and images.** Measurement version 25 widens both modes' stored bytes, so version 24 images are invalid and the change is not orthogonal to size or device-byte measurements. The running K = 10 cross stays on version 23 images (decided 2026-12-04); a version 25 campaign needs new images. `src/data.rs` joins `IMAGE_SOURCE_PATHS`, since the load parses its columns.
+
 ### 2026-12-04: The memtable is 64 MiB; the matrix runs the full K = 10 cross first
 
 The user decided on 2026-12-04, after the [steady-state runs](MEASUREMENT.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04):
