@@ -231,6 +231,23 @@ The user settled the Q3 arms that earlier pilots had measured, so that the campa
 - **Kept: `--warm-up` and `--setup-full-compaction`.** The user answered "both" (cold and warm) on 2026-11-17, so `--warm-up` stays although no run uses it; `--setup-full-compaction` stays off by default and isolates fragmentation (2026-11-09).
 - **Images.** No image source changed, so version 22 images stay valid; the widened COL will need new ones anyway.
 
+### 2026-12-03: The memory arms are stock and budgets; the memtable's steady state is measured first
+
+The user decided on 2026-12-03, planning the runs on the second Linux host:
+
+- **Two memory arms, both kept for later benchmarks and the paper.** Neither is trimmed once the A/B is read.
+  - **`stock`:** `--memory-model rss`, cache 512 MiB, memtable off. This is unmodified Feldera's memory behaviour, the reference for any comparison.
+  - **`budgets`:** `--memory-model budgets`, cache and memtable summing to the 512 MiB target, compaction memory the pool (`--compaction-jobs 2`).
+- **Dropped: `rss` with the memtable.** The v18 arm (448 + 64 MiB under `rss`) stays as a recorded result and is not run again. This amends the 2026-12-03 entry above, which kept the memtable in the `rss` arm of the A/B.
+- **Dropped: the 448 MiB cache control.** It is an `rss` arm, so it controls nothing in `budgets`, and `budgets` cannot run without the memtable.
+- **The memtable's steady state comes first.** In v18 the budget filled once (refresh 4), so one round of seals was measured and compaction had not resumed. Two tweaks, no code change:
+  - **A budget sweep under `budgets`**, at one budget of 512 MiB: cache 496 + memtable 16, 480 + 32, and 448 + 64;
+  - **A longer window:** six RF1/RF2 pairs instead of three (`prepare_inputs.py --pairs 6`), in both arms.
+
+  The user picks the memtable budget for the matrix from these runs.
+- **The matrix,** after that choice: both arms × {clustered dbgen, scattered dbgen, clustered uuid} at K = 10, then K = 100 and 1,000, then `--runs 3`, then the hard-disk probe.
+- **Measured on today's COL** (version 23 images), without waiting for the widened COL.
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).
@@ -248,6 +265,7 @@ Rows that apply to any index or harness are in the [generic log](../../../docs/d
 | 2026-10-22 | Keep `--setup-full-compaction` in both arms of the Linux front-coding A/B. | 2026-11-09: the campaign runs without setup compaction. |
 | 2026-11-18 | The driver keeps `--session-pass step`, so that the version 15 executables and images stay valid. | 2026-12-03: the driver has no session-pass option and always seeks; `Pass::Step` stays in DBSP as a test oracle. |
 | 2026-11-19 | The prefix filter is an A/B arm, off by default (generic log). | 2026-12-03: on, always passed by the runner. |
+| 2026-12-03 | The memory-model A/B pilots `budgets` against `rss` with the memtable on. | 2026-12-03 (later entry): the arms are `stock` (`rss`, no memtable) and `budgets`; `rss` with the memtable and the 448 MiB control are dropped. |
 
 ## Open questions
 
