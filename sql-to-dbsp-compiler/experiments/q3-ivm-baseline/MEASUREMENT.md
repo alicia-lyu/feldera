@@ -26,11 +26,11 @@ Nothing here infers an unmeasured quantity.
 ## Synopsis
 
 **How to read the table:**
-- Every figure is from one-repetition pilots: SF 10, A-seek, K = 10, clustered unless noted, on the SSD.
+- Every figure is from one-repetition pilots: SF 10, A-seek, K = 10, clustered unless noted, on the SSD. Rows up to version 18 are from the first Linux host; version 23 rows from the second (2026-12-04).
 - The view column is per-transaction `ivm_ms` p50 in ms, RF1 / RF2, over refreshes 2 to 6. The pilots of 2026-11-18 pool every refresh.
 - Base is amortized over the views an index would serve, so it comes last ([decision](DECISIONS.md#2026-11-18-base-table-blocks-leave-the-cache-after-each-base-transaction)).
 - Rows differ in measurement version and settings: compare within a row, not across rows.
-- **Every figure here is a historical pilot on the narrow payload** (version 18 and earlier). From version 24 COL's payloads carry the union of the eleven COL queries' columns, so the index's runs are wider and its reads decode more; images must be rebuilt from the widened COL (the image digest enforces it), and the next campaign's figures are not comparable with these.
+- **Every figure here is a pilot on the narrow payload** (version 23 and earlier). From version 24 COL's payloads carry the union of the eleven COL queries' columns, so the index's runs are wider and its reads decode more; images must be rebuilt from the widened COL (the image digest enforces it), and the next campaign's figures are not comparable with these.
 
 | Dimension | Arms measured (version) | View: `ivm_ms` p50 | Base: `base_ms` p50 | Status |
 | --- | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ Nothing here infers an unmeasured quantity.
 | Base eviction | on (v16) | not measured in isolation (it came with the 512 MiB cache) | eviction 5.5–6 ms, in neither phase | **Decided 2026-11-18:** on, always |
 | Prefix filter | off, on (v17) | merged-index off 4.56 / 3.36, on 3.98 / 3.06; index seeks 9.8 → 2.5 and 26.6 → 7.0 | off 3.77 / 15.57, on 3.56 / 14.68 | **Decided 2026-12-03:** on |
 | Order keys | dbgen (v16–17), uuid (v17), sequence (stopped) | uuid: native 3.88 → 5.76 / 4.46 → 9.28; merged-index 4.56 → 4.15 / 3.36 → 3.49 | uuid: native 13.86 / 11.44, merged-index 11.92 / 20.20 | **Decided:** dbgen is the default, and `sequence` and timestamp IDs are out. **Active:** uuid |
-| Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `budgets`: built 2026-11-23 (v20; compaction memory `pool` or `charge`, v22), not yet measured | 448 off → 448 + 64: merged-index 3.91 → 3.83 / 3.16 → 3.18, p99 8.19 → 5.28 / 6.58 → 4.78; native 3.00 → 1.71 / 1.60 → 1.87, but native stayed `low` with the memtable | merged-index 3.38 → 3.89 / 15.20 → 11.07; native 3.22 → 3.14 / 6.11 → 5.62 | **Active, the one open A/B:** `stock` (`rss`, 512, memtable off) against `budgets` (cache + memtable = 512, compaction pool), both kept for the paper ([decided 2026-12-03](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)); `rss` with the memtable is dropped, its v18 result [kept](#memtable-at-512-mib-2026-11-20) |
+| Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `stock` against `budgets` with memtable 16, 32 and 64 MiB, and 6 pairs (v23) | v23 stock → budgets-m64: native 3.07 → 1.57 / 3.60 → 1.65, merged-index 3.73 → 2.18 / 2.99 → 1.83; p95 down 42 to 67% and p99 47 to 71%. m64 seals every 3 to 4 refreshes over 6 pairs with flat latency; m16 seals each refresh and its runs grow ([results](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04)) | v23 stock → budgets-m64: native 3.06 → 2.92 / 6.16 → 5.43, merged-index 3.27 → 3.22 / 14.24 → 10.51 | **Active, the one open A/B:** `stock` (`rss`, 512, memtable off) against `budgets` (cache + memtable = 512, compaction pool), both kept for the paper ([decided 2026-12-03](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)); the memtable budget for the matrix is the user's to pick. `rss` with the memtable is dropped, its v18 result [kept](#memtable-at-512-mib-2026-11-20) |
 | Workload | clustered, scattered (v14) | clustered: native 3.77 / 4.63, merged-index 4.51 / 3.07; scattered: native 4.30 / 4.44, merged-index 8.06 / 3.14 | 1.0–1.4 / 1.1–1.9 | **Active:** scattered not run since v14 |
 | Transaction size | K = 10 | as above | — | **Active:** K = 100 and 1,000 next |
 | Device | SSD | as above | — | **Active:** the hard-disk probe has not run |
@@ -51,8 +51,9 @@ What the rows add up to, so far:
 - **Where the merged index helps.** Its view is faster on deletes (RF2) in every measured setting, and it holds its latency when Order keys are random, while native's doubles.
 - **Where it pays.** With dbgen keys its inserts (RF1) are slower, since each transaction lands on a new customer's group (first-touch reads), and most of all with scattered customers. With uuid keys its RF1 is the faster one.
 - **The prefix filter** cut the index's seeks by three quarters and its RF1 median by 13%.
-- **The memtable** cut the merged index's p99 by 27 to 36% and its writes by 94%, since background compaction nearly stopped. Medians barely moved.
-- **Pressure.** Every run since the 512 MiB cache is at `critical` pressure, which is the target regime ([one budget](#one-budget-at-512-mib-base-tables-evicted-2026-11-19)). The exception is native with the memtable, which stayed `low`.
+- **The memtable** under `rss` (v18) cut the merged index's p99 by 27 to 36% and its writes by 94%, since background compaction nearly stopped. Medians barely moved.
+- **`budgets`** (v23) cut the view's median by 39 to 54% against `stock` in both modes, its p99 by 47 to 71%, and wrote 0.5 to 6% of stock's bytes (4% over 6 pairs), with almost no compaction.
+- **Pressure.** Every run since the 512 MiB cache is at `critical` pressure, which is the target regime ([one budget](#one-budget-at-512-mib-base-tables-evicted-2026-11-19)). The exceptions are native with the memtable, which stayed `low` under `rss` (v18) and under `budgets` (v23), and stock native, `low` until refresh 4.
 
 ## Dimensions
 
@@ -60,7 +61,7 @@ What the rows add up to, so far:
 
 | Dimension | Arms | Selected by | Own images? | Now | Next | Decision |
 | --- | --- | --- | --- | --- | --- | --- |
-| Memory model | `rss` (memtable off, or `--memtable-mib N`); `budgets`, with compaction memory as a job-limited pool | `--memtable-mib`; `--memory-model rss\|budgets` (v20); `--compaction-jobs N` (v22) | no for `rss`; `budgets` changes image sources | `stock` (`rss`, memtable off); `rss` with the memtable dropped (its v18 result [kept](#memtable-at-512-mib-2026-11-20)) | pilot `stock` against `budgets`; then `budgets`' steady state: a memtable sweep of 16, 32 and 64 MiB within 512, and six pairs ([decision](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)) | [split](DECISIONS.md#2026-11-20-the-memtable-arm-splits-one-512-mib-budget-448-mib-cache-64-mib-memtable), [design](../../../docs/design/merged-index/decisions.md#2026-11-19-the-memtable-counts-in-rss-soft-capped-by-its-budget), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
+| Memory model | `rss` (memtable off, or `--memtable-mib N`); `budgets`, with compaction memory as a job-limited pool | `--memtable-mib`; `--memory-model rss\|budgets` (v20); `--compaction-jobs N` (v22) | no for `rss`; `budgets` changes image sources | `stock` (`rss`, memtable off); `rss` with the memtable dropped (its v18 result [kept](#memtable-at-512-mib-2026-11-20)) | [measured 2026-12-04](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04): the pilot, the sweep and six pairs; next, the user picks the memtable budget, then the matrix on version 24 images | [split](DECISIONS.md#2026-11-20-the-memtable-arm-splits-one-512-mib-budget-448-mib-cache-64-mib-memtable), [design](../../../docs/design/merged-index/decisions.md#2026-11-19-the-memtable-counts-in-rss-soft-capped-by-its-budget), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
 | Order keys | `dbgen` (default), `uuid` | `prepare_inputs.py --order-keys`; images from `<out>/base` | yes | dbgen | uuid as an arm of later runs | [decision](DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid) |
 | Workload | clustered, scattered | the refresh list (`clustered/`, `scattered/`) | no | clustered | scattered at the current version | [decision](DECISIONS.md#2026-11-17-clustered-rf1-draws-tpc-cs-nurand-in-sessions-only-eligible-customers-order) |
 | Transaction size | K = 10, 100, 1,000; the TPC-H batch later | `prepare_inputs.py --transaction-rows`, one `--out` per K | no | K = 10 | K = 100, then 1,000 | [decision](DECISIONS.md#2026-11-17-transaction-size-is-a-dimension-small-transactions-first) |
@@ -340,6 +341,100 @@ Each timed run was followed by a `--diagnostics` rerun in 2 GiB, used only for w
 
 Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v18-pf-t512-c{512,448,448-m64}{,-diag}/manifest.json`.
 
+## Memory model: stock against budgets, and the memtable's steady state (2026-12-04)
+
+**Settings.**
+- **Host and code.** The second Linux host (Xeon Silver 4114, kernel 6.8, governor `performance`, turbo off; Intel SSDSC2BB48 SSD). Measurement version 23 on the narrow payload, revision `13b7efaf7` (images) and `03dc625f7` (runs); the two differ only in docs and arms files. Images `images-v23`.
+- **Pilot.** A-seek clustered, K = 10, dbgen keys, prefix filter on, target 512 MiB, cgroup 1 GiB, one repetition per arm. Three refresh pairs (30,145 transactions in refreshes 2 to 6), and six pairs (66,269 in refreshes 2 to 12) for the longer window.
+- **Arms** ([decision](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)):
+  - **stock:** `--memory-model rss`, cache 512 MiB, memtable off;
+  - **budgets-mN:** `--memory-model budgets`, cache 512 − N MiB plus an N MiB memtable, compaction pool of 2 jobs; N = 16, 32 and 64.
+- Each timed run was followed by a `--diagnostics` rerun, used only for writes by kind. The 3-pair reruns ran in 2 GiB. Both 6-pair reruns were killed by the cgroup's OOM killer in 2 GiB (native, at refresh 7 under stock and refresh 12 under budgets, the diagnostics logs being held in memory) and were rerun in 4 GiB, where they peaked at 2.4 to 3.6 GiB.
+- Every timed and diagnostics run passed `report_problems` and qualified. No timed run was killed; stock's 6-pair timed runs reached `memory.max` 7 (merged index) and 8 (native) times, and stock's 3-pair diagnostics reruns 1,521 and 1,856 times.
+
+**The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later:**
+
+| Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index |
+| --- | --- | --- | --- | --- |
+| stock | 3.07 / 5.73 / 7.21 | 3.73 / 6.23 / 7.77 | 3.60 / 6.26 / 7.86 | 2.99 / 4.68 / 5.81 |
+| budgets-m16 | 1.72 / 1.99 / 2.07 | 1.78 / 2.51 / 2.76 | 1.85 / 2.26 / 2.66 | 1.44 / 2.32 / 2.72 |
+| budgets-m32 | 1.62 / 1.94 / 2.08 | 2.19 / 2.91 / 3.20 | 1.69 / 2.25 / 2.76 | 1.83 / 2.70 / 3.06 |
+| budgets-m64 | 1.57 / 1.90 / 2.06 | 2.18 / 2.89 / 3.30 | 1.65 / 2.22 / 2.72 | 1.83 / 2.72 / 3.08 |
+| stock, 6 pairs | 3.62 / 6.02 / 7.81 | 3.77 / 6.24 / 7.90 | 3.97 / 6.60 / 8.33 | 3.06 / 4.69 / 5.75 |
+| budgets-m64, 6 pairs | 1.60 / 1.95 / 2.09 | 1.91 / 2.57 / 3.06 | 1.73 / 2.22 / 2.65 | 1.44 / 2.37 / 2.86 |
+
+| Arm | worker device reads, native RF1 / RF2 | worker device reads, merged-index RF1 / RF2 | index per-run seeks RF1 / RF2 | runs skipped by the filter RF1 / RF2 | index device reads RF1 / RF2 |
+| --- | --- | --- | --- | --- | --- |
+| stock | 10.7 / 25.8 | 10.0 / 58.6 | 2.5 / 7.0 | 7.4 / 21.7 | 5.60 / 1.50 |
+| budgets-m16 | 10.0 / 27.0 | 10.0 / 52.4 | 3.5 / 8.4 | 4.5 / 11.0 | 3.52 / 1.28 |
+| budgets-m32 | 10.0 / 20.9 | 10.0 / 42.8 | 3.5 / 8.4 | 2.0 / 4.0 | 3.54 / 1.28 |
+| budgets-m64 | 10.0 / 19.7 | 10.0 / 36.7 | 3.5 / 8.4 | 1.1 / 2.9 | 3.58 / 1.28 |
+| stock, 6 pairs | 11.2 / 28.9 | 10.0 / 61.0 | 2.6 / 6.4 | 8.2 / 22.3 | 5.68 / 1.52 |
+| budgets-m64, 6 pairs | 10.0 / 20.2 | 10.0 / 39.8 | 3.5 / 8.5 | 1.6 / 4.2 | 3.66 / 1.30 |
+
+- **Budgets cuts the view's median by 39 to 54%, its p95 by 42 to 67% and its p99 by 47 to 71%** in both modes and at every memtable size (3 pairs). Over refreshes 2 to 6 the view took 94 s (native) and 107 s (merged index) under stock, and 49 to 60 s under budgets.
+- **Under stock, native's latency is a pressure step.** In refreshes 1 to 3 (`low` pressure) its p50 was 1.5 to 1.7 ms (3 pairs) and 1.1 to 1.2 ms (6 pairs); from refresh 4 (`critical`) it was 3.5 to 4.3 ms and stayed there to refresh 12. The merged index was `critical` from refresh 2 under stock.
+- **Under budgets the merged index is slower than native in RF1** (p50 1.78 to 2.19 against 1.57 to 1.72 ms) and, except with m16, in RF2 as well, at 3 pairs. With 6 pairs its RF2 p50 is the lower (1.44 against 1.73).
+- **The memtable's copies while a snapshot is held** cost 0.19 to 0.26 ms per transaction (summed `memtable_copy_ms` over the window's transactions); the report does not split them between base and view.
+- **The largest single view transaction** was 15.2 / 19.6 ms (native / merged index) under stock and 4.5 to 11.7 ms under budgets (3 pairs); 26.9 / 30.3 ms and 18.9 / 16.5 ms with 6 pairs.
+
+**Steady state (per refresh).** The 6-pair budgets-m64 run, and the sweep's 3-pair runs:
+
+| Arm, mode | Memtable seals by refresh | Runs at refresh ends (all spines) | Completed merges in the window | `ivm_ms` p50 across refreshes 2 to last |
+| --- | --- | --- | --- | --- |
+| m16, native | 6, 1, 6, 7, 6, 5 | 38 → 49 | 2 | 1.70–1.89 |
+| m16, merged-index | 4, 2, 4, 8, 4, 4 | 19 → 41 | 0 | 1.40–1.80 |
+| m32, native | every RF2: 6 each | 32–38 | 5 | 1.41–1.83 |
+| m32, merged-index | every RF2: 4 each | 15 → 21 | 3 | 1.80–2.43 |
+| m64, native, 6 pairs | refresh 4: 6, 8: 2, 11: 6 | 32–38 | 4 | 1.38–1.87 |
+| m64, merged-index, 6 pairs | refresh 4: 4, 7: 4, 11: 4 | 15 → 21 | 4 | 1.40–1.94 |
+| stock, native, 6 pairs | — | 65–99 | 56,494 | 3.49–4.34 from refresh 4 |
+| stock, merged-index, 6 pairs | — | 43–59 | 37,647 | 2.93–3.83 |
+
+- **m64 reaches a steady cycle within 6 pairs.** It sealed three times (refreshes 4, 7 or 8, and 11), every 3 to 4 refreshes; the memtable held 3 to 61 MiB at refresh ends, and native's peak RSS settled at 328 to 339 MiB from refresh 4. Latency did not move across the seals, and runs stayed between 15 and 38 per arm.
+- **m32 seals on every RF2** and keeps its runs flat over 3 pairs.
+- **m16 seals in almost every refresh, and its runs grow:** the merged index's spines went from 19 to 41 runs in 6 refreshes with no completed merge, and its RF2 base p50 from 11.6 to 15.9 ms. Its merged-index RF2 view p50 (1.40 to 1.47 ms) was the lowest of the 3-pair sweep, and equal to m64's over 6 pairs. Whether compaction catches up later is not measured: m16 ran only 3 pairs.
+- **Background compaction stays almost off under budgets** at every size: 0 to 5 completed merges, against 25,685 and 17,094 under stock in 3 pairs.
+- **Pressure.** Under budgets, native was `low` in every refresh; the merged index was `critical` from refresh 2 with window peak RSS 674 to 733 MiB, against 224 to 339 MiB for native. At the window's end, the buffer cache held 446 to 494 MiB in the merged index and 69 to 83 MiB in native; under stock both held 509 to 510 MiB. What the `critical` level drives under budgets is not established by these runs.
+
+**Writes by kind** (`spill_kinds.py`, diagnostics reruns, KiB per transaction over the window's 36,170 transactions, 3 pairs):
+
+| | stock native | m16 native | m32 native | m64 native | stock merged-index | m16 merged-index | m32 merged-index | m64 merged-index |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| view background compaction | 267.2 | 2.7 | 20.9 | 0 | 177.5 | 0 | 4.1 | 0 |
+| view step-built | 13.3 | 0 | 0 | 0 | 9.2 | 0 | 0 | 0 |
+| view insert spill | 3.6 | 0 | 0 | 0 | 7.6 | 0 | 0 | 0 |
+| view memtable flush | — | 2.0 | 2.1 | 1.4 | — | 1.8 | 1.5 | 1.0 |
+| base background compaction | 109.6 | 0 | 0.8 | 0 | 114.7 | 0 | 0.7 | 0 |
+| base insert spill | 0.0 | 0 | 0 | 0 | 0.0 | 0 | 0 | 0 |
+| base memtable flush | — | 0.8 | 0.9 | 0.6 | — | 0.9 | 0.8 | 0.5 |
+| **total** | **393.7** | **5.5** | **24.7** | **2.0** | **309.0** | **2.7** | **7.1** | **1.5** |
+| files in the window | 308,750 | 32 | 23 | 6 | 289,481 | 28 | 15 | 4 |
+
+- **Budgets writes 0.5 to 6% of stock's bytes and almost no files.** Unlike `rss` with the memtable in v18, no step-built or insert-spill files remain: those come only at `critical` under `rss`, and native under budgets stayed `low`. The merged index wrote none either, though its pressure level read `critical`.
+- **Seals** took 48 to 260 ms (base) and 55 to 651 ms (view) on average, longer with a larger memtable (m64: 190 to 260 ms base, 206 to 651 ms view, the longest being the merged index's view). The largest view transaction (above) is well below a seal, so no seal appears whole in one transaction's latency; the report does not say which thread sealed.
+- **6 pairs** (72,294 transactions; reruns in 4 GiB): stock wrote 434.3 KiB per transaction in native (701,610 files) and 333.4 in the merged index (639,696 files), much as with 3 pairs. budgets-m64 wrote 15.7 and 13.7 KiB (21 and 16 files): compaction resumed a little in the longer window (11.5 and 10.7 KiB of view compaction, in files of 200 to 260 MiB), and the memtable flushes stayed at 2.9 and 2.3 KiB. That is 3.6 to 4.1% of stock's bytes.
+
+**Base (amortized),** `base_ms` p50, RF1 / RF2:
+
+| Arm | native | merged-index |
+| --- | --- | --- |
+| stock | 3.06 / 6.16 | 3.27 / 14.24 |
+| budgets-m16 | 3.06 / 7.45 | 3.10 / 13.26 |
+| budgets-m32 | 2.98 / 5.58 | 3.23 / 12.44 |
+| budgets-m64 | 2.92 / 5.43 | 3.22 / 10.51 |
+| stock, 6 pairs | 2.84 / 6.22 | 3.25 / 14.37 |
+| budgets-m64, 6 pairs | 3.01 / 5.61 | 3.21 / 11.36 |
+
+Total base time over refreshes 2 to 6: native 159 s (stock) against 136 to 173 s (budgets); merged index 304 s against 233 to 283 s, the larger memtable the lower.
+
+**Limits.**
+- One repetition, K = 10, clustered, dbgen keys, on the narrow payload (version 23). Version 24 widens COL, so the matrix needs new images.
+- m16 and m32 ran 3 pairs only; only m64 and stock ran 6.
+- The merged index's higher RSS and fuller cache under budgets are measured; their cause is not.
+
+Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v23-{t512-c512,t512-c496-m16-budgets,t512-c480-m32-budgets,t512-c448-m64-budgets,p6-t512-c512,p6-t512-c448-m64-budgets}{,-diag}/manifest.json`; the 6-pair diagnostics in `-diag4g` (the `-diag` ones are the OOM-killed attempts).
+
 ## Pending: Linux campaign
 
 **The first Linux host expired on 2026-11-21.** Every `/mnt/ssd/...` artifact path in this file is gone with it; the tables here are the record. A new host starts from [LINUX-HANDOFF.md](LINUX-HANDOFF.md#quick-start-for-an-agent), with new inputs and images.
@@ -354,7 +449,7 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v18-pf-t512-c{512,448,448
 - each run a fresh process from a copy of its image, with the inputs evicted.
 
 **Remaining, by active dimension:**
-1. **The memory model, the one open A/B.** The `rss` arms are [measured](#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03); The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). First a pilot of the two, then `budgets`' steady state (memtable 16, 32 and 64 MiB within the 512 MiB budget, and six refresh pairs in both arms); the user then picks the memtable budget. The matrix is both arms × {clustered dbgen, scattered dbgen, clustered uuid} at K = 10, then K = 100 and 1,000.
+1. **The memory model, the one open A/B.** The `rss` arms are [measured](#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03). The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). The pilot of the two and `budgets`' steady state (memtable 16, 32 and 64 MiB within the 512 MiB budget, and six refresh pairs in both arms) are [measured](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04) on version 23; the user now picks the memtable budget. The matrix is both arms × {clustered dbgen, scattered dbgen, clustered uuid} at K = 10, then K = 100 and 1,000.
 2. **Scattered, uuid, and K = 100 and 1,000.** Pilots at the current version. Every arm needs its own inputs, and uuid its own images.
 3. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
 4. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
