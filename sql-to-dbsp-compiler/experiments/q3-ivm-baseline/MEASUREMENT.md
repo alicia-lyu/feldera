@@ -42,7 +42,7 @@ Nothing here infers an unmeasured quantity.
 | Base eviction | on (v16) | not measured in isolation (it came with the 512 MiB cache) | eviction 5.5–6 ms, in neither phase | **Decided 2026-11-18:** on, always |
 | Prefix filter | off, on (v17) | merged-index off 4.56 / 3.36, on 3.98 / 3.06; index seeks 9.8 → 2.5 and 26.6 → 7.0 | off 3.77 / 15.57, on 3.56 / 14.68 | **Decided 2026-12-03:** on |
 | Order keys | dbgen (v16–17), uuid (v17), sequence (stopped) | uuid: native 3.88 → 5.76 / 4.46 → 9.28; merged-index 4.56 → 4.15 / 3.36 → 3.49 | uuid: native 13.86 / 11.44, merged-index 11.92 / 20.20 | **Decided:** dbgen is the default, and `sequence` and timestamp IDs are out. **Active:** uuid |
-| Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `stock` against `budgets` with memtable 16, 32 and 64 MiB, and 6 pairs (v23) | v23 stock → budgets-m64: native 3.07 → 1.57 / 3.60 → 1.65, merged-index 3.73 → 2.18 / 2.99 → 1.83; p95 down 42 to 67% and p99 47 to 71%. m64 seals every 3 to 4 refreshes over 6 pairs with flat latency; m16 seals each refresh and its runs grow ([results](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04)) | v23 stock → budgets-m64: native 3.06 → 2.92 / 6.16 → 5.43, merged-index 3.27 → 3.22 / 14.24 → 10.51 | **Active, the one open A/B:** `stock` (`rss`, 512, memtable off) against `budgets` (cache + memtable = 512, compaction pool), both kept for the paper ([decided 2026-12-03](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)); the matrix uses a 64 MiB memtable (decided 2026-12-04). `rss` with the memtable is dropped, its v18 result [kept](#memtable-at-512-mib-2026-11-20) |
+| Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `stock` against `budgets` with memtable 16, 32 and 64 MiB, and 6 pairs (v23) | v23 stock → budgets-m64: native 3.07 → 1.57 / 3.60 → 1.65, merged-index 3.73 → 2.18 / 2.99 → 1.83; p95 down 42 to 67% and p99 47 to 71%. m64 seals every 3 to 4 refreshes over 6 pairs with flat latency; m16 seals each refresh and its runs grow ([results](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04)). K = 10 cross, 8 of 8 combinations: budgets is faster in every cell; with uuid keys under budgets, merged-index RF2 1.68 against native 3.89 (clustered), native RF1 1.34 against 1.96 ([results](#memory-model-the-k--10-cross-2026-12-05)) | v23 stock → budgets-m64: native 3.06 → 2.92 / 6.16 → 5.43, merged-index 3.27 → 3.22 / 14.24 → 10.51 | **Active, the one open A/B:** `stock` (`rss`, 512, memtable off) against `budgets` (cache + memtable = 512, compaction pool), both kept for the paper ([decided 2026-12-03](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)); the matrix uses a 64 MiB memtable (decided 2026-12-04). `rss` with the memtable is dropped, its v18 result [kept](#memtable-at-512-mib-2026-11-20) |
 | Workload | clustered, scattered (v14) | clustered: native 3.77 / 4.63, merged-index 4.51 / 3.07; scattered: native 4.30 / 4.44, merged-index 8.06 / 3.14 | 1.0–1.4 / 1.1–1.9 | **Active:** scattered not run since v14 |
 | Transaction size | K = 10 | as above | — | **Active:** K = 100 and 1,000 next |
 | Device | SSD | as above | — | **Active:** the hard-disk probe has not run |
@@ -61,7 +61,7 @@ What the rows add up to, so far:
 
 | Dimension | Arms | Selected by | Own images? | Now | Next | Decision |
 | --- | --- | --- | --- | --- | --- | --- |
-| Memory model | `rss` (memtable off, or `--memtable-mib N`); `budgets`, with compaction memory as a job-limited pool | `--memtable-mib`; `--memory-model rss\|budgets` (v20); `--compaction-jobs N` (v22) | no for `rss`; `budgets` changes image sources | `stock` (`rss`, memtable off); `rss` with the memtable dropped (its v18 result [kept](#memtable-at-512-mib-2026-11-20)) | [measured 2026-12-04](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04): the pilot, the sweep and six pairs; next, the rest of the K = 10 cross with `budgets` at 64 MiB on version 23 images ([decided 2026-12-04](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)) | [split](DECISIONS.md#2026-11-20-the-memtable-arm-splits-one-512-mib-budget-448-mib-cache-64-mib-memtable), [design](../../../docs/design/merged-index/decisions.md#2026-11-19-the-memtable-counts-in-rss-soft-capped-by-its-budget), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
+| Memory model | `rss` (memtable off, or `--memtable-mib N`); `budgets`, with compaction memory as a job-limited pool | `--memtable-mib`; `--memory-model rss\|budgets` (v20); `--compaction-jobs N` (v22) | no for `rss`; `budgets` changes image sources | `stock` (`rss`, memtable off); `rss` with the memtable dropped (its v18 result [kept](#memtable-at-512-mib-2026-11-20)) | [measured 2026-12-04](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04): the pilot, the sweep and six pairs; [the K = 10 cross measured 2026-12-05](#memory-model-the-k--10-cross-2026-12-05), 8 of 8 combinations on version 23 images; next, K = 100 and 1,000, `--runs 3` and the hard-disk probe, the user's to decide | [split](DECISIONS.md#2026-11-20-the-memtable-arm-splits-one-512-mib-budget-448-mib-cache-64-mib-memtable), [design](../../../docs/design/merged-index/decisions.md#2026-11-19-the-memtable-counts-in-rss-soft-capped-by-its-budget), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
 | Order keys | `dbgen` (default), `uuid` | `prepare_inputs.py --order-keys`; images from `<out>/base` | yes | dbgen | uuid as an arm of later runs | [decision](DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid) |
 | Workload | clustered, scattered | the refresh list (`clustered/`, `scattered/`) | no | clustered | scattered at the current version | [decision](DECISIONS.md#2026-11-17-clustered-rf1-draws-tpc-cs-nurand-in-sessions-only-eligible-customers-order) |
 | Transaction size | K = 10, 100, 1,000; the TPC-H batch later | `prepare_inputs.py --transaction-rows`, one `--out` per K | no | K = 10 | K = 100, then 1,000 | [decision](DECISIONS.md#2026-11-17-transaction-size-is-a-dimension-small-transactions-first) |
@@ -431,9 +431,116 @@ Total base time over refreshes 2 to 6: native 159 s (stock) against 136 to 173 s
 **Limits.**
 - One repetition, K = 10, clustered, dbgen keys, on the narrow payload (version 23). Versions 24 and 25 widen COL and then Q3's base tables, so a later matrix needs new images.
 - m16 and m32 ran 3 pairs only; only m64 and stock ran 6.
-- The merged index's higher RSS and fuller cache under budgets are measured; their cause is not. Its `critical` level is RSS only and changes no placement (above).
+- The merged index's higher RSS and fuller cache under budgets are explained in [the K = 10 cross](#memory-model-the-k--10-cross-2026-12-05) (base eviction leaves the index cached). Its `critical` level is RSS only and changes no placement (above).
 
 Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v23-{t512-c512,t512-c496-m16-budgets,t512-c480-m32-budgets,t512-c448-m64-budgets,p6-t512-c512,p6-t512-c448-m64-budgets}{,-diag}/manifest.json`; the 6-pair diagnostics in `-diag4g` (the `-diag` ones are the OOM-killed attempts).
+
+## Memory model: the K = 10 cross (2026-12-05)
+
+**Settings.**
+- **The cross** ([decided 2026-12-04](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)): stock and budgets-m64 × {dbgen, uuid order keys} × {clustered, scattered}, 8 combinations, all run. Clustered dbgen is the pilot [above](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04); the other 6 ran on 2026-12-04 and 2026-12-05.
+- **Host and code** as above: version 23, runs from `03dc625f7`, images `images-v23` (dbgen) and `images-v23-uuid`, reused under the [image-reuse rule](../../../docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test). A-seek, K = 10, 3 refresh pairs, target 512 MiB, cgroup 1 GiB, one repetition. Arm files `linux/arms/memory-model-2026-12-03.txt` (dbgen) and `linux/arms/k10-cross-uuid-2026-12-04.txt` (uuid).
+- **Checks.** All 24 runs (12 timed, 12 `--diagnostics` reruns in 2 GiB) completed, qualified and passed `report_problems` with no errors. No timed run reached `memory.max`; no run was OOM-killed. Stock's diagnostics reruns reached `memory.max` 1,056 to 1,758 times.
+
+**The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later:**
+
+| Keys, layout | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index |
+| --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | 3.07 / 5.73 / 7.21 | 3.73 / 6.23 / 7.77 | 3.60 / 6.26 / 7.86 | 2.99 / 4.68 / 5.81 |
+| dbgen, clustered | budgets-m64 | 1.57 / 1.90 / 2.06 | 2.18 / 2.89 / 3.30 | 1.65 / 2.22 / 2.72 | 1.83 / 2.72 / 3.08 |
+| dbgen, scattered | stock | 3.10 / 5.78 / 6.98 | 5.76 / 9.29 / 11.78 | 3.49 / 6.19 / 7.67 | 3.40 / 5.82 / 7.12 |
+| dbgen, scattered | budgets-m64 | 1.81 / 2.12 / 2.22 | 3.62 / 5.46 / 6.41 | 1.85 / 2.23 / 2.48 | 1.86 / 2.69 / 3.29 |
+| uuid, clustered | stock | 5.10 / 9.19 / 11.73 | 3.86 / 6.32 / 8.33 | 8.23 / 13.21 / 16.50 | 3.27 / 4.98 / 6.03 |
+| uuid, clustered | budgets-m64 | 1.34 / 1.81 / 2.21 | 1.96 / 2.75 / 3.35 | 3.89 / 5.83 / 7.06 | 1.68 / 2.81 / 3.47 |
+| uuid, scattered | stock | 5.43 / 9.40 / 12.16 | 5.40 / 8.72 / 11.33 | 7.83 / 12.50 / 15.49 | 3.36 / 5.30 / 6.52 |
+| uuid, scattered | budgets-m64 | 1.82 / 2.22 / 2.69 | 3.76 / 5.67 / 6.75 | 4.10 / 5.99 / 7.44 | 2.03 / 3.13 / 3.81 |
+
+| Keys, layout | Arm | worker device reads, native RF1 / RF2 | worker device reads, merged-index RF1 / RF2 | index per-run seeks RF1 / RF2 | runs skipped by the filter RF1 / RF2 | index device reads RF1 / RF2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | 10.7 / 25.8 | 10.0 / 58.6 | 2.5 / 7.0 | 7.4 / 21.7 | 5.60 / 1.50 |
+| dbgen, clustered | budgets-m64 | 10.0 / 19.7 | 10.0 / 36.7 | 3.5 / 8.4 | 1.1 / 2.9 | 3.58 / 1.28 |
+| dbgen, scattered | stock | 11.2 / 25.5 | 10.0 / 64.7 | 5.9 / 6.0 | 21.8 / 21.8 | 12.19 / 1.51 |
+| dbgen, scattered | budgets-m64 | 10.0 / 19.7 | 10.0 / 36.7 | 8.3 / 8.4 | 2.9 / 2.8 | 8.53 / 1.28 |
+| uuid, clustered | stock | 61.2 / 61.8 | 50.2 / 84.6 | 2.9 / 7.7 | 7.3 / 22.7 | 6.06 / 2.32 |
+| uuid, clustered | budgets-m64 | 15.0 / 31.6 | 14.8 / 49.0 | 3.8 / 9.4 | 1.7 / 4.3 | 3.93 / 2.01 |
+| uuid, scattered | stock | 62.5 / 61.2 | 41.7 / 101.2 | 6.7 / 7.0 | 23.1 / 22.3 | 13.03 / 2.32 |
+| uuid, scattered | budgets-m64 | 15.0 / 31.6 | 14.8 / 49.0 | 9.1 / 9.5 | 4.6 / 4.2 | 9.31 / 2.00 |
+
+- **Budgets lowers the view's latency in all 16 cells (4 key and layout combinations × 2 modes × RF1 and RF2).** p50 falls 30 to 74%, p95 35 to 80% and p99 40 to 81%. The largest cut is uuid native RF1 (5.10 → 1.34 ms, clustered).
+- **Uuid keys still hurt native in RF2 under budgets, but no longer in RF1.**
+  - RF2 p50: 1.65 → 3.89 ms (clustered) and 1.85 → 4.10 (scattered). That is 2.1 to 2.4×, close to the 2.2 to 2.3× under stock (3.60 → 8.23, 3.49 → 7.83).
+  - RF1 p50: 1.57 → 1.34 (clustered) and 1.81 → 1.82 (scattered). Under stock it rose 1.7× (3.07 → 5.10, 3.10 → 5.43).
+  - Native's RF2 worker device reads rise from 19.7 to 31.6 per transaction.
+  - The per-refresh p50 is steady: RF2 at 3.64 to 4.48 ms and RF1 at 1.30 to 1.87 ms after refresh 1.
+- **The merged index barely notices uuid keys.** Under budgets its p50 is 1.96 / 1.68 ms (RF1 / RF2, clustered) against 2.18 / 1.83 with dbgen, and 3.76 / 2.03 against 3.62 / 1.86 scattered.
+- **With uuid keys, the merged index wins RF2 and native wins RF1, in both arms.**
+  - RF2 under budgets: 1.68 against 3.89 ms clustered, 2.03 against 4.10 scattered.
+  - RF1 under budgets: native 1.34 against 1.96 clustered, 1.82 against 3.76 scattered.
+  - Under stock, uuid clustered: merged-index 3.86 / 3.27 against native 5.10 / 8.23. Uuid scattered: RF1 is level (5.40 against 5.43), and the merged index wins RF2 (3.36 against 7.83).
+- **Scattered slows the merged index's RF1, in both arms and both key kinds.**
+  - p50, clustered → scattered: 3.73 → 5.76 (stock dbgen), 2.18 → 3.62 (budgets dbgen), 3.86 → 5.40 (stock uuid), 1.96 → 3.76 (budgets uuid).
+  - Its RF1 index device reads double: 5.60 → 12.19, 3.58 → 8.53, 6.06 → 13.03 and 3.93 → 9.31 per transaction. Its RF2 and native barely change.
+  - Which index reads grow, and why, is not isolated.
+
+**Memory, per refresh.** The buffer cache's occupancy and RSS after each refresh:
+
+| Keys, layout | Arm, mode | Cache (MiB) by refresh | Window peak / end RSS (MiB) | Pressure |
+| --- | --- | --- | --- | --- |
+| dbgen, both | budgets, native | 53 → 69 | 300 / 258 | `low` throughout |
+| dbgen, both | budgets, merged-index | full (444–446 of 448) from refresh 1 | 692–694 / 680–685 | `critical` |
+| uuid, both | budgets, native | 99–111, then full from refresh 2 | 661–662 / 617–618 | `critical` |
+| uuid, both | budgets, merged-index | 252–444, then full from refresh 2 | 677–684 / 663–683 | `critical` |
+| dbgen, both | stock, native | 53 → 143 → 200, full from refresh 4 | 700 / 691–700 | `low` to refresh 3, then `critical` |
+| uuid, both | stock, native | 99, full from refresh 2 | 688–691 / 672–680 | `critical` |
+| all | stock, merged-index | full from refresh 1 or 2 | 718–736 / 704–729 | `critical` |
+
+**Why the cache fills** (checked against the code and these manifests):
+1. **Base eviction removes the base tables' blocks after every base transaction.** It removed 1.8 to 2.6 GB per refresh in both modes. Most of each refresh's device reads, about 2 GB in 300,000 to 490,000 reads, are the base circuit's, and they leave the cache again (`Pipeline::evict_base_blocks`, version 16).
+2. **The merged index is not a base table, so it stays cached.** It holds all of COL. Q3 reads it at about 3.5 to 9 device reads per RF1 transaction, roughly 21,000 to 56,000 blocks per refresh, and so fills 448 MiB in refresh 1.
+3. **Merged-index blocks are cached expanded.** A prefix-truncated or elided block enters the cache decoded, and the cache charges the decoded size (`DataBlock`'s `CacheEntry::cost`). Over the dbgen scattered window the driver expanded 500 MB of encoded blocks into 1.46 GB, about 2.9×.
+4. **Native's view state fits in 69 MiB with dbgen keys.** With uuid keys, its RF2 reads scatter over the view's traces (worker device reads 19.7 → 31.6), and its cache fills at refresh 2.
+5. **Under budgets nothing else fills the cache.** Merges and seals run with `CacheFill::NoFill`, and at most one merge ran. Under stock, merges fill it. That is how stock native's cache grew to full at refresh 4 with dbgen keys, exactly when its pressure stepped from `low` to `critical` and its p50 from about 1.5 to 4 ms.
+6. **RSS outside the cache and memtable is about 140 to 190 MiB in every arm.** The 512 MiB target covers only the cache and the memtable, so any arm with a full cache reads `critical`; under budgets that level drives nothing.
+
+**Eviction cost grows with occupancy.** `BufferCache::evict_files` scans the whole cache (`remove_if`) once per base transaction. Per refresh it took:
+- budgets: 3.2 to 4.4 s for dbgen native, 13 to 22 s for the merged index and 20 to 26 s for uuid native;
+- stock: up to 36 to 40 s.
+
+This time is in neither `base_ms` nor `ivm_ms`; it only lengthens the window.
+
+**Writes by kind** (`spill_kinds.py`, diagnostics reruns, KiB per transaction over the window's 36,170 transactions):
+
+| Keys, layout | stock native | budgets native | stock merged-index | budgets merged-index |
+| --- | ---: | ---: | ---: | ---: |
+| dbgen, clustered (above) | 393.7 | 2.0 | 309.0 | 1.5 |
+| dbgen, scattered | 396.6 | 2.0 | 338.1 | 1.5 |
+| uuid, clustered | 410.8 | 1.9 | 317.1 | 4.0 |
+| uuid, scattered | 413.6 | 2.0 | 344.2 | 4.0 |
+
+- **Under stock,** view background compaction is 270 to 280 KiB per transaction (native) and 182 to 196 (merged index). Base background compaction is 110 to 130.
+- **Budgets wrote 4 to 6 files per run,** memtable flushes only, plus in the uuid merged-index runs one view compaction of about 88 MiB (2.5 KiB per transaction). Mean seals took 188 to 373 ms (base) and 206 to 670 ms (view); the longest was the merged index's view.
+
+**Base (amortized),** `base_ms` p50, RF1 / RF2:
+
+| Keys, layout | Arm | native | merged-index |
+| --- | --- | --- | --- |
+| dbgen, clustered | stock | 3.06 / 6.16 | 3.27 / 14.24 |
+| dbgen, clustered | budgets-m64 | 2.92 / 5.43 | 3.22 / 10.51 |
+| dbgen, scattered | stock | 3.03 / 6.27 | 3.86 / 17.32 |
+| dbgen, scattered | budgets-m64 | 2.93 / 5.49 | 3.49 / 10.78 |
+| uuid, clustered | stock | 11.73 / 9.82 | 11.84 / 19.93 |
+| uuid, clustered | budgets-m64 | 3.91 / 6.08 | 4.19 / 13.48 |
+| uuid, scattered | stock | 11.83 / 9.69 | 9.64 / 23.18 |
+| uuid, scattered | budgets-m64 | 4.20 / 6.32 | 4.39 / 13.70 |
+
+- Uuid keys raise base RF1 2.5 to 3.9× under stock (3.06 → 11.73 native, clustered), and 1.3 to 1.4× under budgets (2.92 → 3.91).
+- Under budgets the merged index's base RF2 is 1.9 to 2.2× native's (1.9× with dbgen keys, 2.2× with uuid).
+
+**Limits.**
+- One repetition, K = 10, version 23 (narrow payload). Versions 24 and 25 widen COL and Q3's base tables.
+- The cause of uuid native's RF2 cost and of scattered's extra index reads is not isolated. The cache split between the index and the view's traces is not sampled; the explanation of the fuller cache rests on read counts, eviction volumes and the code.
+
+Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-{scattered-k10-v23,clustered-k10-v23-uuid,scattered-k10-v23-uuid}-{t512-c512,t512-c448-m64-budgets}{,-diag}/manifest.json`; tables in `~/r5-logs/k10-cross-compare.md` and `~/r5-logs/k10-cross-spill.md`.
 
 ## Pending: Linux campaign
 
@@ -449,8 +556,8 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v23-{t512-c512,t512-c496-
 - each run a fresh process from a copy of its image, with the inputs evicted.
 
 **Remaining, by active dimension:**
-1. **The memory model, the one open A/B.** The `rss` arms are [measured](#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03). The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). The pilot of the two and `budgets`' steady state (memtable 16, 32 and 64 MiB within the 512 MiB budget, and six refresh pairs in both arms) are [measured](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04) on version 23. Decided 2026-12-04 ([the entry](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)): `budgets` uses a 64 MiB memtable, and the matrix is the full K = 10 cross, both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations on version 23 images, clustered dbgen being the runs above; K = 100 and 1,000 are decided after it.
-2. **Scattered, uuid, and K = 100 and 1,000.** Pilots at the current version. Every arm needs its own inputs, and uuid its own images.
+1. **The memory model, the one open A/B.** The `rss` arms are [measured](#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03). The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). The pilot of the two and `budgets`' steady state (memtable 16, 32 and 64 MiB within the 512 MiB budget, and six refresh pairs in both arms) are [measured](#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04) on version 23. Decided 2026-12-04 ([the entry](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)): `budgets` uses a 64 MiB memtable, and the matrix is the full K = 10 cross, both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations on version 23 images, clustered dbgen being the runs above. All 8 are [measured](#memory-model-the-k--10-cross-2026-12-05) (2026-12-05); K = 100 and 1,000 are the user's to decide next.
+2. **K = 100 and 1,000.** Scattered and uuid at K = 10 are measured in the cross (item 1). Each K needs its own inputs, and uuid its own images.
 3. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
 4. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
 
