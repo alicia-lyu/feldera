@@ -385,6 +385,10 @@ The Catalog has no batch insert, and its input handles hide the typed `ZSetHandl
 
 Unaffected under both options: `reconstruction::prepare`, `merged-index-col` `q3.rs`, `Q3State`, the `verify.sh` transcript comparison, `measure.py`, `summarize.py` (which keeps `forward_ms`), and the COL `generated.rs`. The "as JSON" wording in q3-ivm-baseline's MEASUREMENT.md and CIRCUIT.md (formerly RESULTS.md, measurement.md, and WORKFLOW.md) would need updating.
 
+## Decode only the requested columns
+
+Deferred by the user on 2026-12-07: a kept entry of `Old` is decoded once per position, into the whole payload, and shared by every keeper. Decoding only the union of the columns the keepers request would change the compiler's emitter and every generated module; the saving is the construction of unrequested columns, not byte reads, and is unmeasured. The design is in [shared-traversal.md](shared-traversal.md#decoding-once-for-several-readers).
+
 ## Native packing
 
 Native packing (packed tuples, narrowed decimals) is not planned. Two barriers stand in order:
