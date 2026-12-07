@@ -153,3 +153,5 @@ TRASH/q3-write-storage-investigation.md - purged - untouched for 14 days
 TRASH/r5-typed-values-killed/r5-typed-values.clustered.log - purged - untouched for 14 days
 TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/src/generated_tests.rs - purged - untouched for 14 days
 TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/src/lib.rs - purged - untouched for 14 days
+sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - proptest regression file from the pre-fix test helper (it passed unfiltered DeltaL); not a real regression
+sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions~20261207-200657 - proptest regression file saved by a test-oracle bug (cancelled Dlt entries), fixed in the oracle
