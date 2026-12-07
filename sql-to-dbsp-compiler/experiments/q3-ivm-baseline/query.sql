@@ -20,7 +20,7 @@ CREATE TABLE Lineitem (
     PRIMARY KEY (l_orderkey, l_linenumber)
 );
 
-CREATE MATERIALIZED VIEW V AS
+CREATE MATERIALIZED VIEW V3 AS
 SELECT c.c_custkey, c.c_mktsegment,
        o.o_orderkey, o.o_orderdate, o.o_shippriority,
        l.l_linenumber, l.l_extendedprice, l.l_discount, l.l_shipdate

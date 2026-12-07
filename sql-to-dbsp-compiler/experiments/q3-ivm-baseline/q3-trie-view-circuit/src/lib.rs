@@ -1,11 +1,11 @@
 //! The Q3 view circuit, written by hand to meet the two assumptions of buffered
 //! execution (`docs/design/merged-index/shared-traversal.md`).
 //!
-//! The view is `V = Customer ⋈ Orders ⋈ Lineitem`, maintained as two joins:
+//! The view is `V3 = Customer ⋈ Orders ⋈ Lineitem`, maintained as two joins:
 //!
 //! * `J = O ⋈ C` on `(custkey)`. `J`'s rows are indexed by `(custkey,
-//!   orderkey)`, the node at which `V` reads them.
-//! * `V = L ⋈ J` on `(custkey, orderkey)`.
+//!   orderkey)`, the node at which `V3` reads them.
+//! * `V3 = L ⋈ J` on `(custkey, orderkey)`.
 //!
 //! **(A1) Join keys on the trie.** Each join's key is a trie node and a prefix
 //! of its inputs' sort keys. The inputs are keyed by their full trie paths, which
@@ -19,7 +19,7 @@
 //! snapshot-reader joins of `merged_index_col::q3`, so the four partner reads are
 //! `C⁺`, `O⁻`, `J⁺`, and `L⁻`; only their keys differ from the generated circuit's.
 //!
-//! `V`'s output columns and JSON match the generated circuit's (`q3.sql`).
+//! `V3`'s output columns and JSON match the generated circuit's (`q3.sql`).
 //! There is no `ERROR_VIEW`.
 
 use dbsp::{
@@ -35,7 +35,7 @@ use merged_index_col::q3::{
     LineitemByCustkeyOrderkeyVector, OrdersByCustkeyVector, Q3State,
 };
 
-/// A row of `V`: `(c_custkey, c_mktsegment, o_orderkey, o_orderdate,
+/// A row of `V3`: `(c_custkey, c_mktsegment, o_orderkey, o_orderdate,
 /// o_shippriority, l_linenumber, l_extendedprice, l_discount, l_shipdate)`.
 pub type ViewTuple =
     Tup9<i64, SqlString, i64, Date, i32, i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date>;
@@ -59,7 +59,7 @@ impl TrieInputs {
     }
 }
 
-/// Builds the joins in `circuit` and returns the input handles and the stream of `V`.
+/// Builds the joins in `circuit` and returns the input handles and the stream of `V3`.
 pub fn view(
     circuit: &mut RootCircuit,
     state: Q3State,
@@ -68,7 +68,7 @@ pub fn view(
     let (orders_by_custkey, orders) = circuit.add_input_stream::<OrdersByCustkeyVector>();
     let (lines_by_order, lines) = circuit.add_input_stream::<LineitemByCustkeyOrderkeyVector>();
 
-    // `J` keeps `(custkey, orderkey)`: the node at which `V` reads it.
+    // `J` keeps `(custkey, orderkey)`: the node at which `V3` reads it.
     let joined = join_orders_customers(
         &orders_by_custkey,
         &customers_by_custkey,
@@ -108,7 +108,7 @@ pub fn view(
     )
 }
 
-/// `V` as the catalog registers it: the same record and relation as the generated circuit's.
+/// `V3` as the catalog registers it: the same record and relation as the generated circuit's.
 #[derive(Clone, Debug, Eq, PartialEq, Default, PartialOrd, Ord)]
 pub struct ViewRecord {
     field0: i64,
@@ -147,7 +147,7 @@ impl From<ViewTuple> for ViewRecord {
     }
 }
 
-deserialize_table_record!(ViewRecord["v", Variant, 9] {
+deserialize_table_record!(ViewRecord["v3", Variant, 9] {
     (field0, "c_custkey", false, i64, |_| None),
     (field1, "c_mktsegment", false, SqlString, |_| None),
     (field2, "o_orderkey", false, i64, |_| None),
@@ -170,15 +170,15 @@ serialize_table_record!(ViewRecord[9]{
     field8["l_shipdate"]: Date
 });
 
-const VIEW_SCHEMA: &str = r#"{"name":"v","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"c_mktsegment","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"o_shippriority","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_shipdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false}],"materialized":true}"#;
+const VIEW_SCHEMA: &str = r#"{"name":"v3","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"c_mktsegment","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"o_shippriority","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_shipdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false}],"materialized":true}"#;
 
-/// Builds the circuit and registers `V` as a materialized output, as the generated circuit
-/// does. Returns the catalog, which holds `V` alone, and the input handles.
+/// Builds the circuit and registers `V3` as a materialized output, as the generated circuit
+/// does. Returns the catalog, which holds `V3` alone, and the input handles.
 pub fn build(circuit: &mut RootCircuit, state: Q3State) -> Result<(Catalog, TrieInputs), Error> {
     let mut catalog = Catalog::new();
     let (inputs, view) = view(circuit, state);
     catalog.register_materialized_output_zset_persistent::<_, ViewRecord>(
-        Some("q3-trie-view-circuit/v"),
+        Some("q3-trie-view-circuit/v3"),
         view,
         VIEW_SCHEMA,
     );

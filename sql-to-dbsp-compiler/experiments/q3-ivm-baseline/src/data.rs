@@ -6,7 +6,7 @@ use crate::{cents, integer, string};
 /// The base tables' rows. Each carries every column of COL's `schema.sql` (the union of the
 /// columns of the eleven queries COL serves; user decision of 2026-12-03), so both modes store
 /// the same columns with real values; `base.sql` lists the same columns. Money is a count of
-/// hundredths. Q3's view reads only the columns that `view_json` lists.
+/// hundredths. The view circuit reads only the columns that `view_json` lists: those of Q3 and Q12.
 #[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
 pub struct Customer {
     pub key: i64,
@@ -153,7 +153,8 @@ impl Customer {
             "c_comment": self.comment})
     }
 
-    /// The row of the view circuit's `Customer` table (`q3.sql`), which has only Q3's columns.
+    /// The row of the view circuit's `Customer` table (`q3.sql`). Q12 reads no customer column,
+    /// so it has only Q3's columns.
     pub fn view_json(&self) -> Value {
         json!({"c_custkey": self.key, "c_mktsegment": self.segment})
     }
@@ -196,10 +197,12 @@ impl Order {
             "o_shippriority": self.ship_priority, "o_comment": self.comment})
     }
 
-    /// The row of the view circuit's `Orders` table (`q3.sql`), which has only Q3's columns.
+    /// The row of the view circuit's `Orders` table (`q3.sql`), which has the columns of Q3 and
+    /// Q12.
     pub fn view_json(&self) -> Value {
         json!({"o_orderkey": self.key, "o_custkey": self.customer_key,
-            "o_orderdate": self.date, "o_shippriority": self.ship_priority})
+            "o_orderdate": self.date, "o_orderpriority": self.priority,
+            "o_shippriority": self.ship_priority})
     }
 
     /// Reads a row of the base circuit's `Orders` table, as `json` writes it.
@@ -248,11 +251,14 @@ impl Line {
             "l_shipmode": self.ship_mode})
     }
 
-    /// The row of the view circuit's `Lineitem` table (`q3.sql`), which has only Q3's columns.
+    /// The row of the view circuit's `Lineitem` table (`q3.sql`), which has the columns of Q3 and
+    /// Q12.
     pub fn view_json(&self) -> Value {
         json!({"l_orderkey": self.order_key, "l_linenumber": self.number,
             "l_extendedprice": decimal_string(self.price_cents),
-            "l_discount": decimal_string(self.discount_hundredths), "l_shipdate": self.ship_date})
+            "l_discount": decimal_string(self.discount_hundredths),
+            "l_shipdate": self.ship_date, "l_commitdate": self.commit_date,
+            "l_receiptdate": self.receipt_date, "l_shipmode": self.ship_mode})
     }
 
     /// Reads a row of the base circuit's `Lineitem` table, as `json` writes it.
@@ -425,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn view_json_has_only_the_columns_of_q3s_view() {
+    fn view_json_has_only_the_columns_of_q3_and_q12() {
         let names = |value: Value| -> Vec<String> {
             let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
             names.sort();
@@ -437,16 +443,25 @@ mod tests {
         );
         assert_eq!(
             names(Order::sample().view_json()),
-            ["o_custkey", "o_orderdate", "o_orderkey", "o_shippriority"]
+            [
+                "o_custkey",
+                "o_orderdate",
+                "o_orderkey",
+                "o_orderpriority",
+                "o_shippriority"
+            ]
         );
         assert_eq!(
             names(Line::sample().view_json()),
             [
+                "l_commitdate",
                 "l_discount",
                 "l_extendedprice",
                 "l_linenumber",
                 "l_orderkey",
-                "l_shipdate"
+                "l_receiptdate",
+                "l_shipdate",
+                "l_shipmode"
             ]
         );
     }

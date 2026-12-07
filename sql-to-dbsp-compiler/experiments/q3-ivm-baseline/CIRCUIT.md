@@ -1,4 +1,9 @@
-# Generated native circuit for `V`
+# Generated native circuit for `V3`
+
+`q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, and its tables carry the columns
+of both views. This note analyzes the circuit generated for `V3` alone (before 2026-12-07); the
+circuit is not regenerated or re-analyzed yet, and `V12`'s reconstructed side is pending. In the
+formulas, `V` stands for `V3`.
 
 ## Two chained circuits
 
@@ -12,7 +17,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
   replaces a row is a `-1` of the old row and a `+1` of the new one, and a deletion
   carries the complete old row.
 - **View circuit** (`q3-view-circuit/`, from [q3.sql](q3.sql)). It has the same tables
-  without keys, so they are Z-set inputs (`add_input_zset`), and it has `V`. The
+  without keys, so they are Z-set inputs (`add_input_zset`), and it has `V3`. The
   driver feeds it the base circuit's net delta, with complete rows for deletions.
   This forwarding is harness overhead: a single DBSP circuit passes deltas between
   views as in-memory streams, so the JSON hop has no counterpart in a deployed
@@ -25,7 +30,7 @@ The driver times the two circuits separately, so `q3_ms` is the view circuit's t
 [MEASUREMENT.md](MEASUREMENT.md) defines the phases.
 The runtime graphs captured before the split (under `target/q3-circuit-exports/`) show
 the earlier single-circuit program, which also held the primary-key input maps. They
-remain valid for the join regions and `V`'s integral, and not for the base maps.
+remain valid for the join regions and `V3`'s integral, and not for the base maps.
 
 This note describes the compiler-expanded logical graph and the actual runtime
 graphs captured for the native Q3 baseline. Artifacts and capture logs are stored under the repository’s
@@ -51,7 +56,7 @@ configuration, and capture stage in
 [`expanded.metadata.txt`](../../../target/q3-circuit-exports/compiler/expanded.metadata.txt). This is the
 incremental logical graph produced by the compiler; it excludes runtime
 operator internals. In particular, compiler analysis omits Catalog's
-materialization of `V`, which appears in the runtime graph.
+materialization of `V3`, which appears in the runtime graph.
 
 The compiler graph visitor uses blue `[I]` for integrator state:
 `DBSPIntegrateOperator` and `DBSPDelayedIntegralOperator`
@@ -136,7 +141,7 @@ updates, while the other branch receives the delayed prior trace.
 `AccumulateDelayTrace` snapshots an already-maintained trace; it does
 not create or update the historical integral. The join's historical keyed
 traces are built in `shard_accumulate_trace` regions, while Catalog's retained
-`V` uses `shard_accumulate_integrate_trace`. The blue integrator highlight
+`V3` uses `shard_accumulate_integrate_trace`. The blue integrator highlight
 applies to the named integration regions and `AccumulateDelayTrace`
 snapshots. The snapshot represents historical integrator state, although it
 does not itself append new deltas to that state. See the
@@ -166,7 +171,7 @@ The optimized relational plan scans Orders and Customer, joins them on
 customer key, projects their needed fields, and joins the result with Lineitem
 on order key. The logical Lineitem input has `(l_orderkey, l_linenumber)`
 identity (a primary key in the base circuit; the view circuit has no keys) and no
-customer key. It then projects the nine fields of `V`. These
+customer key. It then projects the nine fields of `V3`. These
 are plan nodes 2, 3, 4, 5, 1, 6, 7, and 8 in [plan.json](plan.json). The SQL
 starts with `Customer JOIN Orders`; in the plan generated locally, the first
 join has Orders on the left. Unverified in git: `plan.json` is git-ignored, so
@@ -178,7 +183,7 @@ discussion; it is not a SQL view. In the generated `q3-view-circuit/src/lib.rs`
 customer key (`s3`), Customer by customer key (`s4`), and Lineitem by order key (`s5`),
 each straight from its Z-set input (`s1`, `s0`, `s2`).
 It computes `s6` (`B`) with `s3.join_index_balanced(&s4)` and `s7` with
-`s5.join_balanced(&s6)`. The latter produces the nine-column delta of `V`. The
+`s5.join_balanced(&s6)`. The latter produces the nine-column delta of `V3`. The
 materialized output registration exposes both a signed delta handle and an
 integrated snapshot. Stream names such as `s6` may change between compiler
 versions.
@@ -235,7 +240,7 @@ identical complete tuples.
 `B` names the actual generated Orders–Customer intermediate, stream
 s6.
 It is an order-keyed projection of `O ⋈ C`, retaining customer ID, segment,
-order date, and ship priority. It is not a named SQL view. `V` is the
+order date, and ship priority. It is not a named SQL view. `V3` is the
 materialized nine-field Customer–Orders–Lineitem join generated as
 s7.
 Neither join applies Q3's residual filters or aggregation.
@@ -304,7 +309,7 @@ use `WSet<Tup9<i64, SqlString, i64, Date, i32, i32, SqlDecimal<15, 2>, SqlDecima
 The fields are customer ID, segment, order ID, order date, ship priority,
 line number, extended price, discount, and ship date, in that order. The
 materialized output registration
-exposes `V` through Catalog. Base input maps and materialized `V` are outside
+exposes `V3` through Catalog. Base input maps and materialized `V3` are outside
 the four accumulated join-read bindings above.
 
 
@@ -369,7 +374,7 @@ L⁻ ⋈ ΔB = {-v(l_old,b_old), +v(l_old,b_new)}
 ΔV       = {-v(l_old,b_old), +v(l_new,b_new)}
 ```
 
-The mixed old-line/new-segment tuple cancels. `V⁺` contains the new segment
+The mixed old-line/new-segment tuple cancels. `V3⁺` contains the new segment
 and price; no BUILDING filter runs in this circuit. The unchanged order
 belongs to both `O⁻` and `O⁺`. Projecting either replacement delta to its
 unchanged identity and summing would yield zero, although its payload changes.

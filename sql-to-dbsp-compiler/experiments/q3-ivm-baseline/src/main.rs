@@ -2,6 +2,8 @@ mod base_state;
 mod data;
 mod diagnostics;
 mod measurement;
+#[cfg(test)]
+mod q12_reference;
 #[cfg(feature = "merged-index")]
 mod reconstruction;
 mod run_counts;
@@ -65,7 +67,7 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 pub static malloc_conf: &[u8] = b"prof:true,prof_active:true,lg_prof_sample:19\0";
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
-struct Joined {
+struct Q3Row {
     customer_key: i64,
     segment: String,
     order_key: i64,
@@ -107,7 +109,12 @@ fn cents(row: &Value, name: &str) -> Result<i64> {
     data::decimal_hundredths(&text, false).with_context(|| format!("invalid decimal {name}"))
 }
 
-impl Joined {
+/// A row of an output view, read back from the catalog's JSON.
+trait ViewRow: Clone + Ord {
+    fn from_output(row: &Value) -> Result<Self>;
+}
+
+impl ViewRow for Q3Row {
     fn from_output(row: &Value) -> Result<Self> {
         Ok(Self {
             customer_key: integer(row, "c_custkey")?,
@@ -121,7 +128,9 @@ impl Joined {
             ship_date: string(row, "l_shipdate")?,
         })
     }
+}
 
+impl Q3Row {
     fn new(c: &Customer, o: &Order, l: &Line) -> Self {
         Self {
             customer_key: c.key,
@@ -137,6 +146,43 @@ impl Joined {
     }
 }
 
+/// A row of `V12`, Q12's view: the residual query's columns and the row's identity.
+// Read by the driver once `V12` is wired into its transactions.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q12Row {
+    order_key: i64,
+    line_number: i32,
+    order_priority: String,
+    ship_mode: String,
+    receipt_date: String,
+}
+
+impl ViewRow for Q12Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            order_key: integer(row, "o_orderkey")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            order_priority: string(row, "o_orderpriority")?,
+            ship_mode: string(row, "l_shipmode")?,
+            receipt_date: string(row, "l_receiptdate")?,
+        })
+    }
+}
+
+#[allow(dead_code)]
+impl Q12Row {
+    fn new(o: &Order, l: &Line) -> Self {
+        Self {
+            order_key: o.key,
+            line_number: l.number,
+            order_priority: o.priority.clone(),
+            ship_mode: l.ship_mode.clone(),
+            receipt_date: l.receipt_date.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     customers: HashMap<i64, Customer>,
@@ -145,15 +191,33 @@ struct Reference {
 }
 
 impl Reference {
-    fn evaluate(&self) -> BTreeMap<Joined, i64> {
+    fn evaluate(&self) -> BTreeMap<Q3Row, i64> {
         let mut result = BTreeMap::new();
         for line in self.lines.values() {
             if let Some(order) = self.orders.get(&line.order_key) {
                 if let Some(customer) = self.customers.get(&order.customer_key) {
                     *result
-                        .entry(Joined::new(customer, order, line))
+                        .entry(Q3Row::new(customer, order, line))
                         .or_default() += 1;
                 }
+            }
+        }
+        result
+    }
+
+    /// `V12`: the lines that pass Q12's parameter-free predicate, joined with their orders.
+    /// Dates are ISO strings, so lexicographic order is date order.
+    #[allow(dead_code)]
+    fn evaluate_q12(&self) -> BTreeMap<Q12Row, i64> {
+        let mut result = BTreeMap::new();
+        for line in self.lines.values() {
+            let passes_predicate =
+                line.commit_date < line.receipt_date && line.ship_date < line.commit_date;
+            if !passes_predicate {
+                continue;
+            }
+            if let Some(order) = self.orders.get(&line.order_key) {
+                *result.entry(Q12Row::new(order, line)).or_default() += 1;
             }
         }
         result
@@ -337,7 +401,7 @@ impl Stage {
 /// Both circuits run in one DBSP runtime, with one storage directory and one buffer cache. The
 /// separation between them is the transaction: a transaction runs first on `base`, which holds
 /// the base relations in primary-key input maps, and commits. The net change of those relations
-/// is then forwarded to `view`, which maintains `V`. In reconstructed mode the same net change
+/// is then forwarded to `view`, which maintains `V3`. In reconstructed mode the same net change
 /// also feeds the merged index, which stands in for the view circuit's join traces: base
 /// maintenance turns the net delta into the index's `Dlt`, and the view circuit, a hand-written
 /// one (`q3-trie-view-circuit`), takes its inputs from `Dlt` and reads the index's touched
@@ -645,14 +709,14 @@ fn profiled_cpu(circuit: &mut DBSPHandle) -> Result<Duration> {
     }
 }
 
-fn read_output(
+fn read_output<R: ViewRow>(
     handle: &dyn feldera_adapterlib::catalog::SerBatchReaderHandle,
-) -> Result<BTreeMap<Joined, i64>> {
+) -> Result<BTreeMap<R, i64>> {
     let reader = handle.concat();
     let mut cursor = reader.cursor(RecordFormat::Json(Default::default()))?;
     let mut result = BTreeMap::new();
     while cursor.key_valid() {
-        let row = Joined::from_output(&cursor.key_to_json()?)?;
+        let row = R::from_output(&cursor.key_to_json()?)?;
         let weight = cursor.weight();
         *result.entry(row).or_default() += weight;
         cursor.step_key();
@@ -661,10 +725,10 @@ fn read_output(
     Ok(result)
 }
 
-fn difference(
-    before: &BTreeMap<Joined, i64>,
-    after: &BTreeMap<Joined, i64>,
-) -> BTreeMap<Joined, i64> {
+fn difference<R: ViewRow>(
+    before: &BTreeMap<R, i64>,
+    after: &BTreeMap<R, i64>,
+) -> BTreeMap<R, i64> {
     let mut delta = BTreeMap::new();
     for (row, weight) in before {
         *delta.entry(row.clone()).or_default() -= weight;
@@ -702,7 +766,7 @@ struct Measurements {
     /// it, and acquiring the snapshots (reconstructed mode). The index is base storage, so this
     /// is a part of `base_ms`.
     index: Duration,
-    /// The view circuit's transaction: delta accumulation, joins and `V`. In reconstructed mode
+    /// The view circuit's transaction: delta accumulation, joins and `V3`. In reconstructed mode
     /// it starts with the scan session's collection of the touched groups. The transaction
     /// delta's preparation (`delta`) is not in it.
     view_circuit: Duration,
@@ -958,8 +1022,8 @@ fn transact_inner(
         let output = pipeline
             .view
             .catalog
-            .output_handles(&SqlIdentifier::from("V"))
-            .context("missing V output")?;
+            .output_handles(&SqlIdentifier::from("V3"))
+            .context("missing V3 output")?;
         let actual_delta = pipeline.in_cache(|| read_output(&*output.delta_handle))?;
         let expected_delta = difference(&before, &after);
         if actual_delta != expected_delta {
@@ -968,10 +1032,10 @@ fn transact_inner(
         let snapshot = output
             .integrate_handle
             .as_ref()
-            .context("V has no materialized snapshot")?;
+            .context("V3 has no materialized snapshot")?;
         let actual_state = pipeline.in_cache(|| read_output(&**snapshot))?;
         if actual_state != after {
-            bail!("materialized V differs from independent full join: actual {actual_state:?}, expected {after:?}");
+            bail!("materialized V3 differs from independent full join: actual {actual_state:?}, expected {after:?}");
         }
         *stats.delta_positive.get_or_insert(0) += actual_delta
             .values()
@@ -988,8 +1052,8 @@ fn transact_inner(
         let output = pipeline
             .view
             .catalog
-            .output_handles(&SqlIdentifier::from("V"))
-            .context("missing V output")?;
+            .output_handles(&SqlIdentifier::from("V3"))
+            .context("missing V3 output")?;
         let _ = output.delta_handle.concat();
         let cleanup = cleanup_started.elapsed();
         stats.publication_cleanup += cleanup;
@@ -2179,7 +2243,7 @@ fn republish(pipeline: &mut Pipeline, base: &mut workload::BaseState) -> Result<
             &pipeline.base,
             ["CUSTOMER", "ORDERS", "LINEITEM"].as_slice(),
         ),
-        (&pipeline.view, ["V"].as_slice()),
+        (&pipeline.view, ["V3"].as_slice()),
     ] {
         for name in names {
             let output = stage
@@ -2219,7 +2283,7 @@ fn republish(pipeline: &mut Pipeline, base: &mut workload::BaseState) -> Result<
             &pipeline.base,
             ["CUSTOMER", "ORDERS", "LINEITEM", "ERROR_VIEW"].as_slice(),
         ),
-        (&pipeline.view, ["V", "ERROR_VIEW"].as_slice()),
+        (&pipeline.view, ["V3", "ERROR_VIEW"].as_slice()),
     ] {
         for name in names {
             // The reconstructed build's view circuit has no `ERROR_VIEW`.
@@ -2354,19 +2418,19 @@ fn upkeep_reads_json(reads: &RunReads) -> Result<Value> {
 }
 
 /// Inspects the actual batches behind the catalogs' snapshots, without scanning rows: the base
-/// relations from the base circuit and `V` from the view circuit.
+/// relations from the base circuit and `V3` from the view circuit.
 fn storage_evidence(base: &workload::BaseState, pipeline: &Pipeline) -> Result<Value> {
     let mut evidence = base.storage_evidence();
     let reader = pipeline
         .view
         .catalog
-        .output_handles(&SqlIdentifier::from("V"))
-        .context("missing V materialization")?
+        .output_handles(&SqlIdentifier::from("V3"))
+        .context("missing V3 materialization")?
         .integrate_handle
         .as_ref()
-        .context("missing integrated V output")?
+        .context("missing integrated V3 output")?
         .concat();
-    evidence.insert("V".into(), workload::batch_storage_evidence(&*reader));
+    evidence.insert("V3".into(), workload::batch_storage_evidence(&*reader));
     Ok(Value::Object(evidence))
 }
 
@@ -2876,7 +2940,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let storage_evidence = if config.verify {
         let mut evidence = base.storage_evidence();
-        evidence.insert("V".into(), json!({"unavailable": "validation consumed the V output snapshot"}));
+        evidence.insert("V3".into(), json!({"unavailable": "validation consumed the V3 output snapshot"}));
         Value::Object(evidence)
     } else {
         storage_evidence(&base, &pipeline)?
@@ -3422,7 +3486,7 @@ mod tests {
     }
 }
 
-/// Deltas beyond RF1/RF2, in both builds: a pipeline's `V` must equal the independent join after
+/// Deltas beyond RF1/RF2, in both builds: a pipeline's `V3` must equal the independent join after
 /// every change, whatever the build. In the reconstructed build this exercises the index's
 /// complete `Dlt` (owner changes, orphan lines) through the hand-written view circuit.
 #[cfg(test)]
@@ -3598,7 +3662,7 @@ mod general_delta_tests {
         change
     }
 
-    /// Random changes of every kind, in sequence from several seeds: after each, `V` and its
+    /// Random changes of every kind, in sequence from several seeds: after each, `V3` and its
     /// delta equal the independent join of the reference (`transact` checks them), and, in the
     /// reconstructed build, the index and the view circuit have taken the same change by way of
     /// `prepare`'s complete `Dlt`.
@@ -3781,8 +3845,8 @@ mod reconstructed_tests {
         let output = pipeline
             .view
             .catalog
-            .output_handles(&SqlIdentifier::from("V"))
-            .context("missing V output")?;
+            .output_handles(&SqlIdentifier::from("V3"))
+            .context("missing V3 output")?;
         let expected = reference.evaluate();
         assert_eq!(
             read_output(&*output.delta_handle)?,
@@ -3793,7 +3857,7 @@ mod reconstructed_tests {
                 &**output
                     .integrate_handle
                     .as_ref()
-                    .context("V has no materialized snapshot")?
+                    .context("V3 has no materialized snapshot")?
             )?,
             expected
         );
@@ -4161,7 +4225,7 @@ mod measurement_tests {
             ]))?,
         )?;
         let report = directory.join("report.json");
-        // Independent validation checks V's delta against the reference after every transaction.
+        // Independent validation checks V3's delta against the reference after every transaction.
         run(
             &Config {
                 customer: Some(customers),
@@ -5272,7 +5336,7 @@ mod native_worked_transaction_tests {
     }
 
     /// The view circuit is two incremental joins, `J = C ⋈ O` (keyed by custkey) and
-    /// `V = L ⋈ J` (keyed by orderkey), each `Δa ⋈ b' + a ⋈ Δb` over the integrated traces. The
+    /// `V3 = L ⋈ J` (keyed by orderkey), each `Δa ⋈ b' + a ⋈ Δb` over the integrated traces. The
     /// "after" trace of each pair is the old run plus the transaction's delta run (two runs); the
     /// "before" trace is the old run alone. The transaction is `ΔC = {-c5 BUILDING, +c5
     /// AUTOMOBILE}`, `ΔO = {o5}`, `ΔL = {l10, l11}`. Old J holds c5's orders o3 and o4, so `ΔJ`
@@ -5456,7 +5520,7 @@ mod native_worked_transaction_tests {
 /// of `Old` and `Dlt`, and do not assert a layout. They pin what the session does (its
 /// `SessionCounts`), what the cursors read in all, wherever the runs are, and the split of those
 /// reads between memory reads and decodes by the layout that the run observed. They also check
-/// `V` against the independent join.
+/// `V3` against the independent join.
 #[cfg(all(test, feature = "merged-index"))]
 mod session_worked_transaction_tests {
     use super::worked_transaction::*;
@@ -5504,7 +5568,7 @@ mod session_worked_transaction_tests {
                 let reads = RunReads::current_for(Component::MergedIndex).since(index_before);
                 let other_reads = RunReads::current().since(total_before).since(reads);
 
-                // The view circuit takes the same readers' driving deltas, and `V` must be the
+                // The view circuit takes the same readers' driving deltas, and `V3` must be the
                 // independent join of the new state.
                 pipeline.build_view_delta(collection.driving)?;
                 pipeline.view.circuit.transaction()?;
@@ -5512,8 +5576,8 @@ mod session_worked_transaction_tests {
                 let output = pipeline
                     .view
                     .catalog
-                    .output_handles(&SqlIdentifier::from("V"))
-                    .context("missing V output")?;
+                    .output_handles(&SqlIdentifier::from("V3"))
+                    .context("missing V3 output")?;
                 let after = state.evaluate();
                 assert_eq!(
                     pipeline.in_cache(|| read_output(&*output.delta_handle))?,

@@ -68,7 +68,7 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
 }
 
 /// The index state after some transactions: the sum of their rows. This is the reference's
-/// source of truth for `V`.
+/// source of truth for `V3`.
 #[derive(Default)]
 struct Model(BTreeMap<(Key, Payload), i64>);
 
@@ -80,7 +80,7 @@ impl Model {
         self.0.retain(|_, weight| *weight != 0);
     }
 
-    /// `V = C ⋈ O ⋈ L` over the entries of the model, with their weights multiplied.
+    /// `V3 = C ⋈ O ⋈ L` over the entries of the model, with their weights multiplied.
     fn view(&self) -> BTreeMap<ViewTuple, i64> {
         let mut result = BTreeMap::new();
         for ((line_key, line_payload), line_weight) in &self.0 {
@@ -158,7 +158,7 @@ fn rows_of(zset: &OrdZSet<ViewTuple>) -> BTreeMap<ViewTuple, i64> {
 }
 
 /// Runs the transactions in order. Each is the rows of that transaction's `Dlt`; after each,
-/// the circuit's output delta must be the brute-force change of `V`.
+/// the circuit's output delta must be the brute-force change of `V3`.
 fn check(transactions: Vec<Vec<Row>>) {
     let state = Q3State::default();
     let build_state = state.clone();

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generates the two chained circuits of the Q3 baseline:
 #   q3-base-circuit/src/lib.rs  from base.sql  (primary-key tables, no view)
-#   q3-view-circuit/src/lib.rs  from q3.sql    (keyless tables and V), plus plan.json
+#   q3-view-circuit/src/lib.rs  from q3.sql    (keyless tables, V3 and V12), plus plan.json
 # This is the native pair. The reconstructed build's view circuit is written by hand
 # (q3-trie-view-circuit), so it needs no generation.
 set -euo pipefail

@@ -379,22 +379,22 @@ fn check_collected_readers(
 
 fn verify_output(
     catalog: &impl CircuitCatalog,
-    before: &BTreeMap<Joined, i64>,
-    after: &BTreeMap<Joined, i64>,
+    before: &BTreeMap<Q3Row, i64>,
+    after: &BTreeMap<Q3Row, i64>,
     name: &str,
 ) -> Result<Value> {
     let output = catalog
-        .output_handles(&SqlIdentifier::from("V"))
-        .context("missing V output")?;
+        .output_handles(&SqlIdentifier::from("V3"))
+        .context("missing V3 output")?;
     let actual_delta = read_output(&*output.delta_handle)?;
     let expected_delta = difference(before, after);
     assert_eq!(actual_delta, expected_delta, "{name}: delta");
     let snapshot = output
         .integrate_handle
         .as_ref()
-        .context("V has no materialized snapshot")?;
+        .context("V3 has no materialized snapshot")?;
     let actual_view = read_output(&**snapshot)?;
-    assert_eq!(&actual_view, after, "{name}: materialized V");
+    assert_eq!(&actual_view, after, "{name}: materialized V3");
     Ok(json!({
         "transaction": name,
         "delta": actual_delta.into_iter().collect::<Vec<_>>(),
@@ -420,7 +420,7 @@ fn publish(
 type Fixture = (&'static str, Change, bool);
 
 /// Runs the fixtures in order through a fresh pipeline, checking each against the references
-/// and the base relations, and returns the V transcript: each fixture's delta and view.
+/// and the base relations, and returns the V3 transcript: each fixture's delta and view.
 /// `session_pass` is the reconstructed build's scan-session pass; the native build has no
 /// session.
 fn replay(fixtures: Vec<Fixture>, session_pass: Pass) -> Result<Vec<Value>> {
@@ -573,7 +573,7 @@ fn write_transcript(variable: &str, transcript: &[Value]) -> Result<()> {
     Ok(())
 }
 
-/// The V transcript of the two-circuit pipeline must stay byte-identical to the transcript
+/// The V3 transcript of the two-circuit pipeline must stay byte-identical to the transcript
 /// that the one-circuit program produced, and to the other mode's transcript. Each fixture is
 /// also checked against the base relations, which the base circuit maintains.
 #[test]
@@ -584,7 +584,7 @@ fn rf1_rf2_transcript() -> Result<()> {
 }
 
 /// A pipeline reopened from an image continues exactly where the pipeline that wrote it
-/// stopped: splitting the fixtures at any point by an image and a new runtime leaves the V
+/// stopped: splitting the fixtures at any point by an image and a new runtime leaves the V3
 /// transcript byte-identical to the single runtime's. This is the guarantee that a refresh
 /// process started from a loaded image depends on.
 #[test]

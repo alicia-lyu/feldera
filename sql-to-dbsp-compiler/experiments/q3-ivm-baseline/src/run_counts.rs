@@ -6,7 +6,7 @@
 //! they take from the refresh's foreground time, so they change no reported latency.
 //!
 //! Spines are followed by their registration id. The spines alive at the refresh's start are the
-//! persistent state (base tables, join traces, `V`, the merged index); spines that appear later
+//! persistent state (base tables, join traces, `V3`, the merged index); spines that appear later
 //! and are gone by the next sample are transient (created and dropped within a transaction or
 //! between two), and are reported apart, as counts only.
 
