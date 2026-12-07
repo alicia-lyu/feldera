@@ -363,7 +363,7 @@ python3 measure.py \
 - **The version and fallbacks.** `measurement_version` is 27, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
 - **The arm.** `configuration.index_prefix_filter` is on, and `configuration.memtable_mib`, `memory_model`, `compaction_memory` and `compaction_jobs` are as asked. The runner checks this too.
 - **The phases.** `delta_ms`, `views_ms` (both views), `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
-- **Both views, merged-index runs.** `refreshes[].reader_counts` and `sequence.reader_counts` list, per view and reader (`V3`: `C+`, `O-`, `J+`, `L-`; `V12`: `O+`, `L-`), `requests`, `entries_filtered`, `keys_kept` and `values_taken`. `V12.O+` should show `entries_filtered` above 0, the ΔL lines that failed Q12's predicate. Neither `compare_arms.py` nor `summarize.py` prints these yet, so read them from `driver.json`.
+- **Both views, merged-index runs.** `refreshes[].reader_counts` and `sequence.reader_counts` list, per view and reader (`V3`: `C+`, `O-`, `J+`, `L-`; `V12`: `O+`, `L-`), `requests`, `entries_filtered`, `keys_kept` and `values_taken`. `V12.O+` should show `entries_filtered` above 0, the ΔL lines that failed Q12's predicate. `compare_arms.py` prints them per phase, view and reader, per transaction; `summarize.py` does not.
 - **Reads and spines.**
   - the run reads per owner;
   - `filtered_probes` and `filtered_prefix_probes`;

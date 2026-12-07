@@ -18,6 +18,12 @@ then, per run: pressure per refresh, completed merges and the mergers' real time
 the end per spine, the memtable fields (measurement version 18; "—" before), and the
 window peak and end RSS. A run whose status is not `complete` is listed, not measured.
 
+Last, for merged-index runs from measurement version 27, one row per phase, view and reader
+(`reader_counts`: `V3`'s `C+`, `O-`, `J+`, `L-` and `V12`'s `O+`, `L-`), per transaction: the
+requests, the driving-delta entries the request filter dropped, the keys kept, and the values
+taken. The scan's reads are shared by both views; only these counters split by view. The
+table is left out when no run has them.
+
 Writes by kind come from `spill_kinds.py MANIFEST` on a `--diagnostics` rerun.
 """
 
@@ -97,6 +103,31 @@ def memtable_summary(refreshes: list[dict[str, Any]]) -> str:
             f"{min(copy_ms) / 1e3:.1f}–{max(copy_ms) / 1e3:.1f} s per refresh")
 
 
+READER_COUNTS = ("requests", "entries_filtered", "keys_kept", "values_taken")
+
+
+def reader_rows(refreshes: list[dict[str, Any]]) -> list[tuple[str, str, list[float]]]:
+    """Per view and reader, each counter summed over the refreshes, per transaction.
+
+    Refreshes without `reader_counts` (native runs, and reports before version 27) add
+    nothing, so an empty list means the run has no per-view counters.
+    """
+    sums: dict[tuple[str, str], list[int]] = {}
+    transactions = 0
+    for refresh in refreshes:
+        views = refresh.get("reader_counts")
+        if not views:
+            continue
+        transactions += refresh["transactions"]
+        for view, readers in views.items():
+            for reader, counts in readers.items():
+                total = sums.setdefault((view, reader), [0] * len(READER_COUNTS))
+                for index, name in enumerate(READER_COUNTS):
+                    total[index] += counts[name]
+    return [(view, reader, [per_transaction(value, transactions) for value in total])
+            for (view, reader), total in sorted(sums.items())]
+
+
 def run_summary(driver: dict[str, Any], refreshes: list[dict[str, Any]]) -> dict[str, str]:
     pressure = " ".join(refresh["memory_pressure"]["after"]["runtime"] for refresh in refreshes)
     merges = sum(spine["completed_merges"] for refresh in refreshes
@@ -112,11 +143,12 @@ def run_summary(driver: dict[str, Any], refreshes: list[dict[str, Any]]) -> dict
             "runs": runs, "memtable": memtable_summary(refreshes), "rss": rss}
 
 
-def manifest_rows(manifest_path: Path, first_refresh: int) -> tuple[list[str], list[str]]:
-    """Markdown rows of one manifest: (phase rows, run rows)."""
+def manifest_rows(manifest_path: Path,
+                  first_refresh: int) -> tuple[list[str], list[str], list[str]]:
+    """Markdown rows of one manifest: (phase rows, run rows, reader rows)."""
     manifest = json.loads(manifest_path.read_text())
     arm = arm_label(manifest_path)
-    phase_lines, run_lines = [], []
+    phase_lines, run_lines, reader_lines = [], [], []
     for run in manifest["runs"]:
         mode = run["mode"]
         if run.get("status") != "complete":
@@ -138,18 +170,32 @@ def manifest_rows(manifest_path: Path, first_refresh: int) -> tuple[list[str], l
             phase_lines.append(
                 f"| {arm} | {mode} | {phase.upper()} | {p50:.2f} / {p95:.2f} / {p99:.2f} "
                 f"| {row['worker_reads']:.1f} | {index} | {row['base_p50']:.2f} |")
+            for view, reader, values in reader_rows(chosen):
+                counts = " | ".join(f"{value:.1f}" for value in values)
+                reader_lines.append(f"| {arm} | {phase.upper()} | {view} | {reader} | {counts} |")
         summary = run_summary(driver, refreshes)
         run_lines.append(f"| {arm} | {mode} | {summary['pressure']} | {summary['merges']} "
                          f"| {summary['runs']} | {summary['memtable']} | {summary['rss']} |")
-    return phase_lines, run_lines
+    return phase_lines, run_lines, reader_lines
 
 
 def render(manifest_paths: list[Path], first_refresh: int) -> str:
-    phase_lines, run_lines = [], []
+    phase_lines, run_lines, reader_lines = [], [], []
     for path in manifest_paths:
-        phases, runs = manifest_rows(path, first_refresh)
+        phases, runs, readers = manifest_rows(path, first_refresh)
         phase_lines += phases
         run_lines += runs
+        reader_lines += readers
+    reader_table = [
+        "",
+        "Merged-index readers per view, per transaction (the scan's reads are shared by both "
+        "views).",
+        "",
+        "| Arm | Phase | View | Reader | requests | entries filtered | keys kept "
+        "| values taken |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+        *reader_lines,
+    ] if reader_lines else []
     return "\n".join([
         f"Refreshes {first_refresh} and later, per transaction.",
         "",
@@ -163,6 +209,7 @@ def render(manifest_paths: list[Path], first_refresh: int) -> str:
         "| Runs at the end, per spine | Memtable | Window peak / end RSS (MiB) |",
         "| --- | --- | --- | --- | --- | --- | --- |",
         *run_lines,
+        *reader_table,
     ])
 
 

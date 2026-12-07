@@ -9,13 +9,15 @@ import compare_arms
 
 
 def refresh(number: int, phase: str, ivm: list[float], *, pressure: str = "critical",
-            memtable: dict | None = None, merges: int = 3) -> dict:
+            memtable: dict | None = None, merges: int = 3,
+            reader_counts: dict | None = None) -> dict:
     spine = {"owner": "query", "runs_at_end": 4, "completed_merges": merges,
              "merge_real_ms": 1000.0}
     if memtable is not None:
         spine.update(memtable)
     return {
         "refresh": number, "phase": phase, "transactions": len(ivm),
+        "reader_counts": reader_counts,
         "transaction_latency": {"ivm_ms": {"values": ivm},
                                 "base_ms": {"values": [10.0] * len(ivm)}},
         "memory_pressure": {"before": {"runtime": "low"}, "after": {"runtime": pressure}},
@@ -87,6 +89,24 @@ class CompareArmsTest(unittest.TestCase):
         self.assertIn("| arm-x | native | status `failed`, not measured |", text)
         self.assertNotIn("| arm-x | native | RF1", text)
         self.assertIn("| arm-x | merged-index | RF1 |", text)
+
+    def test_reader_counts_are_per_view_and_per_transaction(self) -> None:
+        def counts(requests: int, filtered: int) -> dict:
+            return {"requests": requests, "entries_filtered": filtered,
+                    "keys_kept": 2 * requests, "values_taken": 3 * requests}
+        views = {"V3": {"L-": counts(4, 0)}, "V12": {"O+": counts(2, 6)}}
+        path = self.write([run("merged-index", [
+            refresh(2, "rf1", [1.0, 1.0], reader_counts=views),
+            refresh(3, "rf1", [1.0, 1.0], reader_counts=views)])])
+        text = compare_arms.render([path], first_refresh=2)
+        self.assertIn("| arm-x | RF1 | V12 | O+ | 1.0 | 3.0 | 2.0 | 3.0 |", text)
+        self.assertIn("| arm-x | RF1 | V3 | L- | 2.0 | 0.0 | 4.0 | 6.0 |", text)
+        self.assertLess(text.index("| V12 | O+"), text.index("| V3 | L-"))
+
+    def test_runs_without_reader_counts_leave_the_table_out(self) -> None:
+        path = self.write([run("native", [refresh(2, "rf1", [1.0])])])
+        self.assertNotIn("Merged-index readers per view",
+                         compare_arms.render([path], first_refresh=2))
 
 
 if __name__ == "__main__":
