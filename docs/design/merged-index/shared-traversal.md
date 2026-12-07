@@ -14,7 +14,7 @@ This doc covers:
 - the algorithm as Chapters 2 and 3 state it;
 - how the write-up's concepts map onto Feldera code;
 - why Feldera's storage needs two changes before the write-up's decode claims hold;
-- the scan session and the readers that execute the algorithm, in summary;
+- the scan session and the readers that execute the algorithm, in summary, and one Q3 transaction end to end;
 - how today's prototype differs from the write-up;
 - design work the write-up leaves to the implementation.
 
@@ -129,6 +129,85 @@ Costs:
 - `ΔJ` is computed exactly, as a request set, and is never handed to the circuit.
 
 Ready pairs are Q3's hook (`q3.rs`), not derived from the spec: folded keys put a customer before its orders and each order before its lines, so `ΔJ` at `(c, o)` needs only `ΔO(c, o)` and `ΔC(c)`, both known before `(c, o)`'s lines. This is assumption (A3) for Q3 by trie order, not shown in general. The [Readers](#readers-step-5) section specifies the pieces.
+
+### One transaction, end to end (Q3)
+
+The figure follows one transaction through both modes of the Q3 experiment. Native and reconstructed share the base circuit and the net delta; they differ only in where the view's joins read their partners.
+
+```text
+            driver change (RF1/RF2 or a general delta)
+                              │
+                     ┌────────▼────────┐
+                     │  base circuit   │  base.sql: C, O, L with primary keys
+                     └────────┬────────┘
+                              │ net delta (upserts become −old/+new)
+            ┌─────────────────┴──────────────────┐
+     NATIVE │                                    │ RECONSTRUCTED
+            ▼                                    ▼
+  ┌──────────────────┐            owners::prepare: each line item gets its
+  │ q3-view-circuit  │              order's customer before/after; orphans
+  │ generated from   │              wait in OrphanLines
+  │ q3.sql; joins    │                           │
+  │ keep their own   │                           ▼
+  │ integral traces  │            ManualIndex.append → COL runs
+  └────────┬─────────┘              Old = snapshot before, Dlt = this delta
+           │                                     │ Q3State.publish(Old, Dlt)
+           │                                     ▼
+           │                      Q3State.collect(pass)  (merged-index reads)
+           │                       1. capture(Dlt): typed driving deltas ΔC, ΔO, ΔL,
+           │                          and each reader's requests (delta keys cut
+           │                          to its REQUEST_DEPTH)
+           │                       2. ScanSession: RunMerge over Old's runs only,
+           │                          touched customer groups (Seek past the rest)
+           │                       3. per touched group (close-up below):
+           │                          a. Routing.hook at every Old entry: Q3's steps
+           │                             (customer, order: J⁺, ΔJ), and it rebuilds
+           │                             R⁺ = Old ⊎ ΔR by hand (a pointer into the
+           │                             group's typed ΔC/ΔO rows, advanced to each
+           │                             key, flushed at the end)
+           │                          b. generic route copies requested entries
+           │                             into readers
+           │                       4. seal readers: C⁺, O⁻, J⁺, L⁻
+           │                                     │ DrivingDeltas → TrieInputs.set
+           │                                     ▼
+           │                      ┌─────────────────────────────────────┐
+           │                      │ q3-trie-view-circuit (hand-written) │
+           │                      │  J = join_orders_customers          │
+           │                      │      ΔO⋈C⁺ + O⁻⋈ΔC   (depth 1)      │
+           │                      │  V = join_lineitems_orders          │
+           │                      │      ΔL⋈J⁺ + L⁻⋈ΔJ   (depth 2)      │
+           │                      └──────────────────┬──────────────────┘
+           ▼                                         ▼
+        ΔV, V ──────── transcripts compared byte for byte ──────── ΔV, V
+                                                     │
+                                          Q3State.finish → SessionReads
+```
+
+`REQUEST_DEPTH` is the number of leading key fields that name the trie node where a join matches: depth 1 is the customer, `(custkey)`, and depth 2 is the order, `(custkey, orderkey)`. A reader's requests are its driving delta's keys cut to that depth.
+
+Step 3, close up (`Routing::scan` in `merged-index-col/src/q3.rs`), is a two-pointer merge of `Old`'s entries against the group's typed ΔC and ΔO rows. `orders_before` and `take_delta_orders` advance the pointer, and `end` flushes what remains:
+
+```text
+Routing::begin(group)        load this customer's ΔC rows and ΔO rows (typed, via DeltaCursor)
+for each Old entry of the group, in key order:
+  hook(entry)
+    C(c)       → customer step: customer after = Old + ΔC; ΔC's rows into C⁺
+    O(c,o)     → customer step if not yet done
+                 orders_before(o, exclusive): advance ΔO's pointer below o ─┐ each ΔO-only
+                 order step at o (take_delta_orders: ΔO rows of o)         │ order gets an order
+    L(c,o,l)   → customer step if not yet done                             │ step with old = None
+                 orders_before(o, inclusive): advance ΔO's pointer to o    ┘
+  route(entry)  generic: copy the entry into every reader that requests it
+Routing::end(group)
+  customer step if no C(c) entry; orders_before(MAX): flush the rest of ΔO
+
+order step at (c,o): J⁺ rows where ΔL requests (c,o); ΔJ = ΔO⋈C⁺ + O⁻⋈ΔC; if ΔJ ≠ 0, L⁻ requests (c,o)
+```
+
+Two properties of this design motivate the planned overlay ([Generic readers](deferred.md#generic-readers-before-and-after-state-and-declared-join-readers) in deferred.md):
+
+- **The hook runs at every entry of a touched group.** For a customer with 50 orders of 4 lines each, a transaction that adds one line to one order still calls the hook 252 times: 251 entries, plus `end`. None of these calls decodes a payload; each is cheap, but their number grows with the group, not with the delta.
+- **The after-state merge is hand-written, typed on Q3's rows.** ΔC's rows reach `C⁺` in `customer()`, and ΔO's reach `J⁺` through the pointer walk. Q14's `part()` step in `merged-index-p/src/q14.rs` repeats the customer step's pattern for `P⁺`, and each new after-state reader would repeat it again.
 
 ### Worked transaction
 
