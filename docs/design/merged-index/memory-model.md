@@ -1,6 +1,6 @@
 # The memory model: RSS pressure against budgets
 
-**Status:** designed 2026-11-23; built 2026-11-23 (`--memory-model rss|budgets`, measurement version 20; the charge sub-arm, version 21, with its cap and estimate decided 2026-11-23 as good enough for now; the compaction pool, `--compaction-memory pool|charge` and `--compaction-jobs`, version 22, the default sub-arm from 2026-11-23). Decision: [2026-11-23](decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets). The reading that motivates it is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md#memtable-at-512-mib-2026-11-20). The memtable itself is in [memtable.md](memtable.md).
+**Status:** designed 2026-11-23; built 2026-11-23 (`--memory-model rss|budgets`, measurement version 20; the charge sub-arm, version 21, with its cap and estimate decided 2026-11-23 as good enough for now; the compaction pool, `--compaction-memory pool|charge` and `--compaction-jobs`, version 22, the default sub-arm from 2026-11-23). Decision: [2026-11-23](decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets). The reading that motivates it is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#memtable-at-512-mib-2026-11-20). The memtable itself is in [memtable.md](memtable.md).
 
 **Goal.** One knob, `StorageOptions::memory_model`, chooses how DBSP decides where a new run goes:
 
@@ -135,7 +135,7 @@ Sources checked on 2026-11-23:
 ## The Q3 arm
 
 - `--memory-model rss|budgets`, `--compaction-memory pool|charge` and `--compaction-jobs N` in the driver and `measure.py`, recorded in `configuration` (`compaction_memory` and `compaction_jobs` are null under `rss`).
-- The pilots: `stock` (`rss`, memtable off) against `budgets` with the pool, in both modes, then `budgets`' steady state (a memtable sweep and six refresh pairs), then scattered and uuid. `rss` with the memtable is not run again, and the charge stays deferred (decided 2026-12-03, [Q3 decisions](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)).
+- The pilots: `stock` (`rss`, memtable off) against `budgets` with the pool, in both modes, then `budgets`' steady state (a memtable sweep and six refresh pairs), then scattered and uuid. `rss` with the memtable is not run again, and the charge stays deferred (decided 2026-12-03, [Q3 decisions](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)).
 - The change touches `spine_async.rs` and `storage/file/`, both image sources, so new images and a new measurement version.
 
 ## Tests

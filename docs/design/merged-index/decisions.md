@@ -1,8 +1,8 @@
 # Decisions
 
-This file records the user's confirmed decisions for the merged-index prototype that apply to any merged index or IVM harness: the key trie and spec syntax, the emitter, encodings and storage, the scan session and readers, the one runtime, the accounting rules, and the process and terminology. Each entry is dated. A "decision" that appears elsewhere in these docs without an entry in this file or in [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md) is unconfirmed.
+This file records the user's confirmed decisions for the merged-index prototype that apply to any merged index or IVM harness: the key trie and spec syntax, the emitter, encodings and storage, the scan session and readers, the one runtime, the accounting rules, and the process and terminology. Each entry is dated. A "decision" that appears elsewhere in these docs without an entry in this file or in [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md) is unconfirmed.
 
-Split rule (user decision of 2026-11-17): decisions are split by owner. Generic design and process decisions stay here. Decisions specific to the Q3 harness and its measurement (the Linux arms, the SSD and hard disk, images, inputs, counters as measured, the smoke defaults, the `measure.py` gates, the hand-written Q3 view circuit, `delta_ms`, and so on) are in [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md). When in doubt, an entry stays here, so that a rule that will bind a new index (MI_P) stays findable from the design directory.
+Split rule (user decision of 2026-11-17): decisions are split by owner. Generic design and process decisions stay here. Decisions specific to the Q3 harness and its measurement (the Linux arms, the SSD and hard disk, images, inputs, counters as measured, the smoke defaults, the `measure.py` gates, the hand-written Q3 view circuit, `delta_ms`, and so on) are in [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md). When in doubt, an entry stays here, so that a rule that will bind a new index (MI_P) stays findable from the design directory.
 
 Entries come from two sources:
 
@@ -56,7 +56,7 @@ These directions apply to the 2026-10-08 advisor deck; they do not set research 
 
 ### 2026-10-12: One DBSP worker
 
-Maintenance and initial loading both use one DBSP worker. No multiworker extension is planned. `main.rs` in `q3-ivm-baseline` rejects any other worker count in reconstructed mode and in R5 runs.
+Maintenance and initial loading both use one DBSP worker. No multiworker extension is planned. `main.rs` in `col-ivm` rejects any other worker count in reconstructed mode and in R5 runs.
 
 ### 2026-10-12: Secondary storage only
 
@@ -67,7 +67,7 @@ The merged index is secondary storage, maintained beside Feldera's own base-tabl
 Folded keys are unique because the base tables have primary keys:
 
 - **Keys.** `query.sql` declares the primary keys `c_custkey`, `o_orderkey`, and `(l_orderkey, l_linenumber)`. The folded keys are `C(c)`, `O(c, o)`, and `L(c, o, l)`. An order's customer never changes inside the workload.
-- **Harness condition.** The merged index is fed the harness's own signed rows, not the base tables' net delta after upserts. Uniqueness therefore holds only because `BaseState::validate` in `q3-ivm-baseline/src/workload.rs` admits just the changes that the base tables apply as given: no duplicate, replacement, or key-moving deltas. Superseded on 2026-10-23: the index is now fed the base circuit's net delta (see "Separate base-table maintenance from IVM"), so the condition no longer applies.
+- **Harness condition.** The merged index is fed the harness's own signed rows, not the base tables' net delta after upserts. Uniqueness therefore holds only because `BaseState::validate` in `col-ivm/src/workload.rs` admits just the changes that the base tables apply as given: no duplicate, replacement, or key-moving deltas. Superseded on 2026-10-23: the index is now fed the base circuit's net delta (see "Separate base-table maintenance from IVM"), so the condition no longer applies.
 - **Future workloads.** A workload with upserts must derive the merged-index rows from the base tables' net delta.
 
 This supersedes the 2026-09-28 requirement of a transaction-level uniqueness check (see [Superseded](#superseded-and-withdrawn)).
@@ -205,7 +205,7 @@ This supersedes the choice in "Separate base-table maintenance from IVM" that `M
 
 ### 2026-10-29: Shared-traversal IVM uses a hand-written view circuit
 
-For the scan session of [shared-traversal.md](shared-traversal.md), the IVM circuit is written by hand so that it fits the key trie: every join is keyed by a trie key (`J` by `(custkey)`, `V` by `(custkey, orderkey)`), which gives (A1). The author must show (A3) for the circuit before selective execution runs it; otherwise buffered execution applies. (Amended on 2026-11-09: selective execution is deferred, so buffered execution applies.) The compiler hook stays for the existing reconstructed mode. *Amended on 2026-11-10: the hand-written circuit replaces the generated reconstructed circuit (see [the entry](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-11-10-the-hand-written-view-circuit-replaces-the-generated-one)); the hook stays in Java, unused.* (Reworded on 2026-11-03 to the assumption names of the write-up's Chapter 3.)
+For the scan session of [shared-traversal.md](shared-traversal.md), the IVM circuit is written by hand so that it fits the key trie: every join is keyed by a trie key (`J` by `(custkey)`, `V` by `(custkey, orderkey)`), which gives (A1). The author must show (A3) for the circuit before selective execution runs it; otherwise buffered execution applies. (Amended on 2026-11-09: selective execution is deferred, so buffered execution applies.) The compiler hook stays for the existing reconstructed mode. *Amended on 2026-11-10: the hand-written circuit replaces the generated reconstructed circuit (see [the entry](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-11-10-the-hand-written-view-circuit-replaces-the-generated-one)); the hook stays in Java, unused.* (Reworded on 2026-11-03 to the assumption names of the write-up's Chapter 3.)
 
 ### 2026-10-29: Merged-index deltas come from the base transaction
 
@@ -311,9 +311,9 @@ The user's decision: "give each circuit its own module". The generated crate hol
 
 ### 2026-11-09: DBSP's default placement in both modes
 
-The harness's `runtime_config` (`q3-ivm-baseline/src/main.rs`) has set `min_storage_bytes: Some(0)` since commit `5ac3a8769` (2026-10-01, "Add native Q3 incremental join baseline experiment"). No decision recorded it. The setting is the merge threshold (`Runtime::min_merge_storage_bytes`; default 10 MiB at low memory pressure, 0 at Moderate and above), so every merge output went to a file, however small. Inserted runs follow `min_insert_storage_bytes` (memory at low pressure; `min_storage_bytes.unwrap_or(10 MiB)` at Moderate; 0 at High), so they stayed in memory at low pressure. No deployment would choose this combination.
+The harness's `runtime_config` (`col-ivm/src/main.rs`) has set `min_storage_bytes: Some(0)` since commit `5ac3a8769` (2026-10-01, "Add native Q3 incremental join baseline experiment"). No decision recorded it. The setting is the merge threshold (`Runtime::min_merge_storage_bytes`; default 10 MiB at low memory pressure, 0 at Moderate and above), so every merge output went to a file, however small. Inserted runs follow `min_insert_storage_bytes` (memory at low pressure; `min_storage_bytes.unwrap_or(10 MiB)` at Moderate; 0 at High), so they stayed in memory at low pressure. No deployment would choose this combination.
 
-The user decided to use DBSP's default placement in both modes. Memory pressure, from the cgroup and RSS targets, decides what reaches disk. The harness drops the override and reports the resolved defaults; the measurement version is bumped when the code changes. [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md#q3-instances-of-the-shared-rules) records the override and its planned removal.
+The user decided to use DBSP's default placement in both modes. Memory pressure, from the cgroup and RSS targets, decides what reaches disk. The harness drops the override and reports the resolved defaults; the measurement version is bumped when the code changes. [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md#q3-instances-of-the-shared-rules) records the override and its planned removal.
 
 ### 2026-11-09: Group reads use no exact probe
 
@@ -455,7 +455,7 @@ Confirmed in the second pass the same day:
 - **One enum names the components for reads and writes, with separate thread-locals for the current read and write owner.** The enum `WriteOwner` is renamed `Component`, in `storage/attribution.rs`; the functions keep "owner" for the role (`with_read_owner`, `with_write_owner`, `ReadOwnerCursor`).
 - **`ΔJ` is computed exactly:** `L⁻` is requested only where `ΔO ⋈ C⁺ + O⁻ ⋈ ΔC` has a row after consolidation.
 - **A join with a snapshot reader does not sample its partner:** the requested slice holds only requested rows, so the delta drives.
-- **Owner lookups read the base tables** (`BaseState` in the driver, `Reference` in tests, under `BaseRelation`), as [reconstruction.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md#general-deltas-reconstructed-mode) states.
+- **Owner lookups read the base tables** (`BaseState` in the driver, `Reference` in tests, under `BaseRelation`), as [reconstruction.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md#general-deltas-reconstructed-mode) states.
 - **The compiler hook is removed.** `--q3-merged-index`, `Q3MergedIndexBinding.java`, and its test are deleted; the hand-written circuit replaced it on 2026-11-10.
 - **The current hybrid is named "selective routing"** (the scan reads each touched group once and routes only requested entries to the readers). It replaces "selective decoding with whole-group positioning" and the working name "routing by requests".
 
@@ -487,15 +487,15 @@ The user decided on 2026-11-17 that superseded and completed material (retired p
 
 ### 2026-11-17: Decisions are split by owner, and rules for any index or harness sit one level up
 
-The user decided on 2026-11-17 to split this log by owner. Generic design and process decisions stay here. Q3-harness and measurement decisions moved, unchanged and dated, to [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md) in `q3-ivm-baseline/`. Rules that apply to any merged index or IVM harness sit one level up, in the root `CLAUDE.md` or `sql-to-dbsp-compiler/experiments/CLAUDE.md`, and are not restated in the Q3 directories, which hold only Q3-specific instances.
+The user decided on 2026-11-17 to split this log by owner. Generic design and process decisions stay here. Q3-harness and measurement decisions moved, unchanged and dated, to [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md) in `col-ivm/`. Rules that apply to any merged index or IVM harness sit one level up, in the root `CLAUDE.md` or `sql-to-dbsp-compiler/experiments/CLAUDE.md`, and are not restated in the Q3 directories, which hold only Q3-specific instances.
 
 ### 2026-11-19: Group reads skip runs by a prefix filter
 
-User direction, after the 512/512 pilot (group reads seek 11 to 19 runs per group). It is an A/B arm first, off by default; the default is set after the A/B (user, 2026-11-19). In the Q3 harness the arm is `--index-prefix-filter`; off, the index keeps DBSP's whole-key filter and its group seeks seek every run, as before. A spine's batch factories carry a `FilterSpec`: the whole-key filter, a prefix filter, or both (the spec chooses; user answer). A merged index takes the spec from its own trie, a prefix filter over its group prefix (`KeyTrie::root_prefix_spec`, `batch::index_factories`), and no whole-key filter, since it makes no exact probe. `RunMerge::seek_group` probes each run behind the group (`Batch::maybe_contains_prefix`: key bounds, then the prefix filter) and parks the runs that cannot hold it; `ScanSession` seeks groups with it. Native spines use the same probe through `SpineSnapshot::retain_prefix`, which keeps only the runs that may hold a prefix; `CursorList` is unchanged. A file of at most 120 prefixes stores their hashes inline in the filter's header and keeps them in memory; a larger one stores a partitioned Bloom filter sized by the exact prefix count, read through the buffer cache. Supersedes "A prefix filter is not worth building for this" (2026-11-04). The compiler emitting specs for native primary keys of several columns is not done; Q3's native view makes only exact probes, which its whole-key filters answer. Decided 2026-12-03: on by default, always passed by the Q3 runner ([Q3 decisions](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open)).
+User direction, after the 512/512 pilot (group reads seek 11 to 19 runs per group). It is an A/B arm first, off by default; the default is set after the A/B (user, 2026-11-19). In the Q3 harness the arm is `--index-prefix-filter`; off, the index keeps DBSP's whole-key filter and its group seeks seek every run, as before. A spine's batch factories carry a `FilterSpec`: the whole-key filter, a prefix filter, or both (the spec chooses; user answer). A merged index takes the spec from its own trie, a prefix filter over its group prefix (`KeyTrie::root_prefix_spec`, `batch::index_factories`), and no whole-key filter, since it makes no exact probe. `RunMerge::seek_group` probes each run behind the group (`Batch::maybe_contains_prefix`: key bounds, then the prefix filter) and parks the runs that cannot hold it; `ScanSession` seeks groups with it. Native spines use the same probe through `SpineSnapshot::retain_prefix`, which keeps only the runs that may hold a prefix; `CursorList` is unchanged. A file of at most 120 prefixes stores their hashes inline in the filter's header and keeps them in memory; a larger one stores a partitioned Bloom filter sized by the exact prefix count, read through the buffer cache. Supersedes "A prefix filter is not worth building for this" (2026-11-04). The compiler emitting specs for native primary keys of several columns is not done; Q3's native view makes only exact probes, which its whole-key filters answer. Decided 2026-12-03: on by default, always passed by the Q3 runner ([Q3 decisions](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-03-the-settled-arms-leave-the-runner-rss-against-budgets-stays-open)).
 
 ### 2026-11-17: The goal is CH-benCHmark
 
-The user's goal is to implement CH-benCHmark eventually (owner: a future harness beside `q3-ivm-baseline`): TPC-C's transactions against a combined schema, with TPC-H's analytical queries adapted to it, including a Q3 analog over Customer, New-Order, Orders, and Order-Line. Its hierarchical keys (warehouse > district > customer > order > order line) suit a merged index, and its New-Order transaction is small by design. Until then, the TPC-H schema stays, and its workloads borrow TPC-C's shape: small transactions, NURand Customers, and sessions.
+The user's goal is to implement CH-benCHmark eventually (owner: a future harness beside `col-ivm`): TPC-C's transactions against a combined schema, with TPC-H's analytical queries adapted to it, including a Q3 analog over Customer, New-Order, Orders, and Order-Line. Its hierarchical keys (warehouse > district > customer > order > order line) suit a merged index, and its New-Order transaction is small by design. Until then, the TPC-H schema stays, and its workloads borrow TPC-C's shape: small transactions, NURand Customers, and sessions.
 
 ### 2026-11-19: The memtable's seal copies its leaves
 
@@ -526,7 +526,7 @@ The user decided on 2026-11-23, after reading the v18 memtable arms, that the me
   - pressure places no run, and the cgroup limit is the backstop.
 - **A sub-arm of `budgets`: compaction memory charged or not.** Uncharged is RocksDB's default: a compaction's read and build buffers are a small constant per job and could run on another machine. Charged reserves those buffers in the buffer cache's budget, as RocksDB can for some cache entry roles (`cache_usage_options`). Compaction's CPU and device time are reported on their own axis either way. The uncharged arm was replaced the same day by a job-limited pool: see the next entry.
 
-The reason: with the memtable on, an integral insert never reaches pressure, but the memtable's bytes still raise RSS, and `critical` then writes step and accumulator runs as 2 KiB files. Two controls relieve the same memory, and a cache sized near the target reaches `critical` by construction. The reading behind it is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md#memtable-at-512-mib-2026-11-20).
+The reason: with the memtable on, an integral insert never reaches pressure, but the memtable's bytes still raise RSS, and `critical` then writes step and accumulator runs as 2 KiB files. Two controls relieve the same memory, and a cache sized near the target reaches `critical` by construction. The reading behind it is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#memtable-at-512-mib-2026-11-20).
 
 The design is in [memory-model.md](memory-model.md). Unconfirmed choices of the design: the names `rss` and `budgets`; whether a seal's output stays cached (RocksDB's `prepopulate_block_cache = kFlushOnly`); how a charge is held in DBSP's buffer cache (proposed 2026-11-23: a pinned dummy entry, as RocksDB's `CacheReservationManager` holds its handles; on 2026-11-23 the user decided that a reservation that does not fit waits; built the same day; the user then decided, as good enough for now, a cap of a quarter of the cache's capacity and a fixed estimate reserved once before each merge or seal and never resized; and a wait that is not first-come, first-served, accepting possible starvation rather than building a scheduler); no cap on step memory until a large-transaction run shows a need.
 
@@ -568,7 +568,7 @@ The user decided on 2026-12-03 that COL has a `schema.sql` of its own (as MI_P h
 Consequences:
 
 - **Q3's stored bytes change.** The payloads widen from 1, 2, and 3 columns to 7, 6, and 10, so the golden bytes and the layout pins are re-pinned, and the reader rows Q3 decodes are wider. Q3 stays correct (`verify.sh` compares both modes byte for byte); only the sizes change.
-- **Q3 stores real values.** Decided 2026-12-03: Q3's base tables carry COL's full columns, so native's base tables and the index store the same columns with real values, a fair comparison (Q3 measurement version 25, [Q3 decision](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-q3s-base-tables-carry-cols-full-columns)).
+- **Q3 stores real values.** Decided 2026-12-03: Q3's base tables carry COL's full columns, so native's base tables and the index store the same columns with real values, a fair comparison (Q3 measurement version 25, [Q3 decision](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-03-q3s-base-tables-carry-cols-full-columns)).
 - **Images are rebuilt.** The image digest covers `col.mi`, `schema.sql`, and `merged-index-col/src`, so every earlier image is invalid (Q3 measurement version 24). The version 18 numbers stay historical pilots on the narrow payload.
 - **The owner derivation is shared.** `prepare`, `OrphanLines`, and `lines_below` move from the Q3 harness into `merged-index-col` (`owners`), typed on COL's rows, so any COL query's experiment reuses them.
 - **Adding a query** adds its columns to `schema.sql` and `col.mi`, regenerates, and re-pins ([new-merged-index.md](new-merged-index.md#adding-a-query-to-an-existing-index)).
@@ -594,7 +594,7 @@ Q3's transcripts are byte-identical to those before the change; the counters cha
 
 The user decided on 2026-12-04, for Q12, which of a query's predicates a maintained view keeps. A predicate that uses no TPC-H substitution parameter, a constant filter included, stays in the view. A predicate that uses a parameter goes to the residual query, which runs over the view. Q12's view keeps `l_commitdate < l_receiptdate AND l_shipdate < l_commitdate`; `l_shipmode IN (…)` and the `l_receiptdate` range use parameters and go to the residual, so their columns are selected by the view. This sharpens the 2026-09-28 entry above, whose reason holds: unchanged rows are still needed when a parameter changes, so a parameterized filter cannot be applied while the view is maintained. Q3's predicates all use parameters, so its view `V3` keeps none.
 
-Consequences, which the Q3 harness's [2026-12-07 entry](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07) states for the harness:
+Consequences, which the Q3 harness's [2026-12-07 entry](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07) states for the harness:
 
 - **A reconstructed view applies the predicate in its circuit.** The index serves eleven queries with different predicates, so it keeps every line item, and a reader cannot drop rows: the hand-written circuit applies σ to `ΔL` and to the partner lines below its join, where the SQL compiler places the native filter.
 - **A reader may filter its requests by the driving row** (`ReaderDefinition::requests_row`, default: every row; [shared-traversal.md](shared-traversal.md#the-request-filter)). Native filters `ΔL` before probing, so a line that fails σ costs it no partner read; Q12's `O⁺` requests only the lines that pass.
@@ -602,7 +602,7 @@ Consequences, which the Q3 harness's [2026-12-07 entry](../../../sql-to-dbsp-com
 
 ## Superseded and withdrawn
 
-Rows that concern the Q3 harness are in the [owner log](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#superseded-and-withdrawn).
+Rows that concern the Q3 harness are in the [owner log](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#superseded-and-withdrawn).
 
 | Date | Earlier position | Replaced by |
 | --- | --- | --- |

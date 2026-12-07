@@ -1,6 +1,6 @@
 # q14-ivm-baseline: TPC-H Q14 over MI_P
 
-This harness maintains `V = Part ⋈ Lineitem` on `partkey` (Q14 without its predicates) in two modes, native and reconstructed from the MI_P merged index, and checks that they agree. It is step 5 of [new-merged-index.md](../../../docs/design/merged-index/new-merged-index.md), reduced to correctness; measurement is a later step (user decision of 2026-11-20). The index, its readers, and `Q14State` are in [merged-index-p](../merged-index-p/CLAUDE.md); the rules for any index and harness are in [experiments/CLAUDE.md](../CLAUDE.md). The Q3 counterpart, whose structure this follows, is [q3-ivm-baseline](../q3-ivm-baseline/CLAUDE.md).
+This harness maintains `V = Part ⋈ Lineitem` on `partkey` (Q14 without its predicates) in two modes, native and reconstructed from the MI_P merged index, and checks that they agree. It is step 5 of [new-merged-index.md](../../../docs/design/merged-index/new-merged-index.md), reduced to correctness; measurement is a later step (user decision of 2026-11-20). The index, its readers, and `Q14State` are in [merged-index-p](../merged-index-p/CLAUDE.md); the rules for any index and harness are in [experiments/CLAUDE.md](../CLAUDE.md). The Q3 counterpart, whose structure this follows, is [col-ivm](../col-ivm/CLAUDE.md).
 
 ## Files
 

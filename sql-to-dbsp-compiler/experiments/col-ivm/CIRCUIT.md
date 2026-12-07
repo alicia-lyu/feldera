@@ -318,7 +318,7 @@ the four accumulated join-read bindings above.
 **Validation status:** These are agent-authored algebraic illustrations, not
 executable test cases. They have not been executed as written or reviewed or
 validated by a human expert. R2 added no runtime code or executable tests.
-The native baseline has tests for related scenarios (`native_deltas_match_full_join_across_updates` and `simultaneous_three_source_changes_match_reference` in `sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/main.rs`),
+The native baseline has tests for related scenarios (`native_deltas_match_full_join_across_updates` and `simultaneous_three_source_changes_match_reference` in `sql-to-dbsp-compiler/experiments/col-ivm/src/main.rs`),
 but those do not establish validation of these exact examples. The examples
 illustrate the equations above; they are not correctness evidence for R3.
 

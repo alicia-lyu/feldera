@@ -1,6 +1,6 @@
 # DBSP background: traces, cursors, and native runs
 
-This file records the Feldera interfaces that a merged index reads through (traces, batches, snapshots, and cursors), how native DBSP builds, levels, and places runs, and how its snapshot, fetch, and join-wait behavior works. The examples come from the Customer–Orders–Lineitem (COL) index and the Q3 joins. For the stored format see [storage-layout.md](storage-layout.md). For how reads feed the join see [reconstruction.md](reconstruction.md); the Q3 bindings of the native joins are in [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md). Designs that are not implemented are in [deferred.md](deferred.md). Sources are listed in [references.md](references.md).
+This file records the Feldera interfaces that a merged index reads through (traces, batches, snapshots, and cursors), how native DBSP builds, levels, and places runs, and how its snapshot, fetch, and join-wait behavior works. The examples come from the Customer–Orders–Lineitem (COL) index and the Q3 joins. For the stored format see [storage-layout.md](storage-layout.md). For how reads feed the join see [reconstruction.md](reconstruction.md); the Q3 bindings of the native joins are in [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md). Designs that are not implemented are in [deferred.md](deferred.md). Sources are listed in [references.md](references.md).
 
 Source links point at Feldera revision `f3c06614f53b1c01e0f6b8745d690ad6a2bcac7c`, so their line fragments stay valid; the current code may differ.
 
@@ -235,7 +235,7 @@ A snapshot is a read handle, not a rollback point. A DBSP transaction is `start_
 
 ## Native run building, levels, placement, and memory pressure
 
-This part records how native DBSP creates runs, assigns them to levels, and decides whether each run lives in memory or in a file. It also records what memory pressure changes. The claims were checked against the code on 2026-10-12 and cite symbols, not line numbers. Paths are relative to `crates/dbsp/src/` unless stated otherwise. The slide deck in [slides-oct-8/](slides-oct-8/README.md) depends on these facts. The R5 harness's own placement override is described in [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md); decisions are in [decisions.md](decisions.md).
+This part records how native DBSP creates runs, assigns them to levels, and decides whether each run lives in memory or in a file. It also records what memory pressure changes. The claims were checked against the code on 2026-10-12 and cite symbols, not line numbers. Paths are relative to `crates/dbsp/src/` unless stated otherwise. The slide deck in [slides-oct-8/](slides-oct-8/README.md) depends on these facts. The R5 harness's own placement override is described in [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md); decisions are in [decisions.md](decisions.md).
 
 ### Building a run
 
@@ -435,7 +435,7 @@ under the thresholds above and uses process RSS to tighten placement.
 
 ## Existing snapshot, fetch, and cursor behavior
 
-The native Q3 joins ([CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md)) use one `JoinTrace` implementation, with their respective types and current or delayed trace.
+The native Q3 joins ([CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md)) use one `JoinTrace` implementation, with their respective types and current or delayed trace.
 
 ### Weird Feldera naming: flush
 

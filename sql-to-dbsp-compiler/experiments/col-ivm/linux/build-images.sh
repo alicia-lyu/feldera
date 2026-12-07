@@ -15,7 +15,7 @@ name="$1"; shift
 out="$R5_OUT/$name"
 [[ ! -e "$out" ]] || { echo "refusing: $out exists" >&2; exit 2; }
 base="${R5_BASE:-$DBGEN_OUT}"
-cd "$REPO/sql-to-dbsp-compiler/experiments/q3-ivm-baseline"
+cd "$REPO/sql-to-dbsp-compiler/experiments/col-ivm"
 [[ -z "$(git status --short)" ]] || { echo "refusing: the checkout is dirty" >&2; exit 2; }
 echo "$(date -u +%FT%TZ) images $name at $(git rev-parse --short HEAD)"
 python3 measure.py --build-images "$out" \

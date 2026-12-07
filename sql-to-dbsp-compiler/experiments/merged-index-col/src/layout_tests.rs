@@ -154,7 +154,7 @@ fn lineitem_row(id: i64) -> (Key, Payload) {
 }
 
 /// The native Lineitem join trace's value: line number, extended price,
-/// discount, and ship date (`q3-ivm-baseline`'s generated circuit).
+/// discount, and ship date (`col-ivm`'s generated circuit).
 type NativeLineitemValue = Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date>;
 
 fn native_lineitem_value(line: i32) -> NativeLineitemValue {

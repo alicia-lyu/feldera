@@ -18,7 +18,7 @@ Q9, Q14, Q16, Q17, Q19, and Q20.
 | Design | [general-definition.md](general-definition.md), [shared-traversal.md](shared-traversal.md), [reconstruction.md](reconstruction.md) | The spec language, the scan and the readers, how partner reads replace traces |
 | Decisions | [decisions.md](decisions.md) | Generic decisions that bind MI_P too |
 
-The Q3 directories (`merged-index-col/`, `q3-ivm-baseline/`) are worked examples, not rules.
+The Q3 directories (`merged-index-col/`, `col-ivm/`) are worked examples, not rules.
 
 ## What exists and is generic
 
@@ -40,7 +40,7 @@ MI_P needs its own versions of these. Use Q3's as models.
 | --- | --- | --- |
 | `col.mi`, `generate.sh`, `src/generated.rs` | [`merged-index-col/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | The index definition, generated and committed |
 | Q3 readers, `Q3State`, the routing hook | same | The four partner reads `C⁺`, `O⁻`, `J⁺`, `L⁻`. The hook computes `J` and `ΔJ`, since generic `route` has no notion of a join; the before and after state of a reader is generic since 2026-12-04 (`ReaderDefinition::STATE`), so an after reader needs no hook. [deferred.md](deferred.md) ("Generic readers") plans to replace what remains of the hook with declared join readers |
-| `q3-trie-view-circuit` | [`q3-ivm-baseline/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The hand-written view circuit, with `TrieInputs` input handles |
+| `q3-trie-view-circuit` | [`col-ivm/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The hand-written view circuit, with `TrieInputs` input handles |
 | `ManualIndex`, `reconstruction::prepare`, `OrphanLines` | same | Index upkeep on an auxiliary thread; completing `Dlt` with the before and after owners of each change; the side store for rows that have no owner |
 | `base.sql`, `q3.sql`, `verify.sh`, `measure.py` | same | The base and native view circuits, the transcript comparison, and R5 measurement |
 

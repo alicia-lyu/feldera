@@ -2,7 +2,7 @@
 
 > **Status (2026-11-19):** option 3, prefix filters, is built as an A/B arm, off by default ([decisions.md](decisions.md#2026-11-19-group-reads-skip-runs-by-a-prefix-filter)); a memtable that supersedes option 1 is designed in [memtable.md](memtable.md). The rest stays documentation only. The `sequence` order-key arm exposed cancelled rows piling up at the front of the key range; it is a watch item, below ([Watch for](#watch-for-cancelled-rows-at-the-front-of-the-key-range)).
 >
-> **Earlier status:** documentation only. The user deferred any compaction change on 2026-11-18 and asked for the options set against measurements, respecting the current spine design and aiming at a good layout for every spine, not only the merged index ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-11-18-compaction-is-deferred-its-options-are-documented-with-measurements)). Nothing here is decided. The figures are from the K = 10 pilots of 2026-11-18 (measurement version 14, one repetition, SF 10, about 12.5 rows per transaction), at DBSP's `critical` memory pressure throughout. The measurement version 15 counters (`run_counts`) will fill in the rows marked *pending*.
+> **Earlier status:** documentation only. The user deferred any compaction change on 2026-11-18 and asked for the options set against measurements, respecting the current spine design and aiming at a good layout for every spine, not only the merged index ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-11-18-compaction-is-deferred-its-options-are-documented-with-measurements)). Nothing here is decided. The figures are from the K = 10 pilots of 2026-11-18 (measurement version 14, one repetition, SF 10, about 12.5 rows per transaction), at DBSP's `critical` memory pressure throughout. The measurement version 15 counters (`run_counts`) will fill in the rows marked *pending*.
 
 ## The current policy, from the code
 
@@ -58,7 +58,7 @@ The measurement version 15 rerun (A-seek clustered first) gives, per refresh: ea
 
 ## Watch for: cancelled rows at the front of the key range
 
-Observed on 2026-11-19 in the `sequence` order-key arm; not fixed. The user decided to wait for the `uuid` arm before choosing a fix ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-11-19-the-sequence-arm-is-stopped-cancelled-rows-are-a-watch-item)).
+Observed on 2026-11-19 in the `sequence` order-key arm; not fixed. The user decided to wait for the `uuid` arm before choosing a fix ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-11-19-the-sequence-arm-is-stopped-cancelled-rows-are-a-watch-item)).
 
 ### The phenomenon
 

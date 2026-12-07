@@ -1,5 +1,5 @@
 [package]
-name = "q3-ivm-baseline"
+name = "col-ivm"
 version = "0.1.0"
 edition = "2021"
 publish = false

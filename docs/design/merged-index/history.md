@@ -24,7 +24,7 @@ storage design.
 
 ## 2026-10-06: R4 verification run
 
-Moved from the former `RESULTS.md` ("R4 shared RF1/RF2 verification"). The current description of the transcript tests is in [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md).
+Moved from the former `RESULTS.md` ("R4 shared RF1/RF2 verification"). The current description of the transcript tests is in [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md).
 
 Three transactions use explicit start/step/commit, submitting Orders and two Lineitem chunks in separate steps; one of these transactions is empty. Other transactions use the normal transaction call. Each run's JSON result file records the transaction names, actual emitted rows and materialized rows, sorted with their weights. It contains no timings or mode-specific fields.
 
@@ -522,7 +522,7 @@ The steps are ordered. Each has an exit check and updates its docs. They are not
 6. **Measurement, new version.** *macOS part done 2026-11-11; Linux pending.* The version stayed 10 (decision of 2026-11-11). Step 5b bumps it to 11 (read owners `requested_slice` and `partner_trace`; `delta_ms`; measurement.md); the macOS smoke at version 11 ran on 2026-11-12 (measurement.md); Linux pending.
    - Done: the driver's `--session-pass seek|step` selects `Pass` (`configuration.session_pass`); `measure.py` forwards it and checks `index_session_counts`, `index_upkeep_run_reads`, and `profiled_cpu_ms`; `summarize.py` reports them. Every run reads one set of inputs in place and starts cold (decision of 2026-11-11).
    - Done: the macOS smoke run, both modes, both passes, three repetitions (measurement.md). All state stayed in memory. The passes collected the same entries; Step reached about 400,000 more positions than Seek and took about 30 ms more `ivm_ms` over six refreshes.
-   - Pending: the Linux pilot and campaign, four arms (prefix truncation × pass; [WORKFLOW.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md#campaign)). Counts: the eight pilots are 16 runs on the SSD, the campaign is 48 runs on the SSD, and the hard disk gets the eight pilots again as a probe (16 runs; decision of 2026-11-16). Measurement version 12 adds `block_expansions` and `storage_device`.
+   - Pending: the Linux pilot and campaign, four arms (prefix truncation × pass; [WORKFLOW.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md#campaign)). Counts: the eight pilots are 16 runs on the SSD, the campaign is 48 runs on the SSD, and the hard disk gets the eight pilots again as a probe (16 runs; decision of 2026-11-16). Measurement version 12 adds `block_expansions` and `storage_device`.
    - *Exit:* raw artifacts under `target/`; measurement.md reports base and IVM side by side.
 7. **Beyond RF1/RF2.** *Done 2026-11-10, as part of step 4.* `prepare` supports customer updates, line items added to existing orders, orders that change customer, and orphan line items. *Exit:* `general_transcript` passes in both modes.
 8. **Deferred:**
@@ -675,7 +675,7 @@ The view worker's run reads, summed over the sequence and the owners, with the p
 
 - **What the remaining reads depend on.** The cache is nearly full at the start of the window: 31.9 MB of 33.6 MB (95 percent) in both modes and both workloads, and its occupancy hardly moves across the window. In the diagnostic run (clustered, `--cache-bytes 268435456`) the cache held 99.0 MB (native) and 96.8 MB (reconstructed), about 37 percent of capacity, and both modes made **0 backend reads** in every refresh, with run reads identical to the table above. So the remaining reads at 32 MiB depend on the cache's capacity; they are not the placement effect of version 5. The counters do not separate a first read of an uncached block from a re-read after an eviction, so which of the two the remaining reads are is not measured. The diagnostic ran for clustered only.
 
-The per-phase timings, summed over the six refreshes, in milliseconds (`ivm_ms` equals `q3_ms`; `index_ms` is inside `base_ms`; `profiled_cpu_ms` is the CPU profiler's step CPU time of each circuit, definitions under [Report fields](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md#report-fields)):
+The per-phase timings, summed over the six refreshes, in milliseconds (`ivm_ms` equals `q3_ms`; `index_ms` is inside `base_ms`; `profiled_cpu_ms` is the CPU profiler's step CPU time of each circuit, definitions under [Report fields](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields)):
 
 | Workload | Mode | `base_ms` | `index_ms` | `ivm_ms` | Profiled base | Profiled q3 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -954,7 +954,7 @@ Each cell is the median of three repetitions, with the minimum and maximum in br
 
 The earlier macOS smoke tables (version 1 and version 2) are in [history.md](../../../docs/design/merged-index/history.md). They were measured before POSIX flush fix `f7fec2391`, with byte-string values, no setup compaction, and no prefix truncation. They are not results for the current configuration.
 
-The Linux campaign is a separate pending milestone. Its plan is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md), and its commands are in the [Linux handoff](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md).
+The Linux campaign is a separate pending milestone. Its plan is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md), and its commands are in the [Linux handoff](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md).
 
 ## 2026-11-20: Memtable design history and alternatives
 

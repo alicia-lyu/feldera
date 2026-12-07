@@ -950,7 +950,7 @@ def build_executables(destination: Path) -> dict[str, Path]:
         if mode == "merged-index":
             build.extend(["--features", "merged-index"])
         subprocess.run(build, cwd=EXPERIMENT, check=True)
-        source = cargo_target / "release" / "q3-ivm-baseline"
+        source = cargo_target / "release" / "col-ivm"
         target = destination / f"q3-ivm-{mode}"
         shutil.copy2(source, target)
         binaries[mode] = target
@@ -1445,22 +1445,22 @@ IMAGE_SOURCE_PATHS = (
     "crates/dbsp/src/trace/spine_async.rs",
     "crates/dbsp/src/trace/spine_async",
     "crates/dbsp/src/circuit/checkpointer.rs",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/q3-base-circuit/src",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/q3-view-circuit/src",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/q3-trie-view-circuit/src",
+    "sql-to-dbsp-compiler/experiments/col-ivm/q3-base-circuit/src",
+    "sql-to-dbsp-compiler/experiments/col-ivm/q3-view-circuit/src",
+    "sql-to-dbsp-compiler/experiments/col-ivm/q3-trie-view-circuit/src",
     "sql-to-dbsp-compiler/experiments/merged-index-col/col.mi",
     "sql-to-dbsp-compiler/experiments/merged-index-col/schema.sql",
     "sql-to-dbsp-compiler/experiments/merged-index-col/src",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/data.rs",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/reconstruction.rs",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/workload.rs",
+    "sql-to-dbsp-compiler/experiments/col-ivm/src/data.rs",
+    "sql-to-dbsp-compiler/experiments/col-ivm/src/reconstruction.rs",
+    "sql-to-dbsp-compiler/experiments/col-ivm/src/workload.rs",
 )
 # What generates the two native circuit crates' untracked `lib.rs` (`generate.sh`): adopting a
 # digest for existing images checks that these did not change either.
 IMAGE_GENERATOR_PATHS = (
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/base.sql",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/q3.sql",
-    "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/generate.sh",
+    "sql-to-dbsp-compiler/experiments/col-ivm/base.sql",
+    "sql-to-dbsp-compiler/experiments/col-ivm/q3.sql",
+    "sql-to-dbsp-compiler/experiments/col-ivm/generate.sh",
     "sql-to-dbsp-compiler/SQL-compiler/src",
 )
 REPOSITORY = EXPERIMENT.parents[2]

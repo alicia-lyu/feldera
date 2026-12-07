@@ -31,7 +31,7 @@ produce RF1 files and RF2 keys only.
 Decisions are split by owner. Generic and process decisions, including the single-worker policy,
 secondary-storage scope, and why folded keys need no uniqueness validator, are in
 [decisions.md](decisions.md). Q3 harness and measurement decisions are in
-[q3-ivm-baseline/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md).
+[col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md).
 
 ## Status of R1–R5
 
@@ -41,11 +41,11 @@ git-ignored `target/` directories and are local only.
 
 | Stage | Meaning | Status | Evidence |
 | --- | --- | --- | --- |
-| R1 | Native baseline | Implemented. Correctness is checked against a full join; no measured result is recorded. | `q3-ivm-baseline` tests; [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md) |
-| R2 | COL library and state-read bindings | Implemented. The library and the native state-read contracts are documented. | `merged-index-col` tests; [merged_index/CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md); [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md); [dbsp-background.md](dbsp-background.md) |
-| R3 | Reconstruction | Implemented behind the `merged-index` Cargo feature, with a hand-written view circuit, for general deltas. | [reconstruction.md](reconstruction.md); `q3-trie-view-circuit`; `q3-ivm-baseline/src/reconstruction.rs` |
-| R4 | Verification | Complete. `verify.sh` compares native and reconstructed transcripts byte for byte, for RF1/RF2 and for general deltas. | [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md); [reconstruction.md](reconstruction.md) |
-| R5 | Maintenance measurement | Harness implemented through `measure.py` version 23. One-repetition pilots at versions 14 to 18 were measured on a Linux host that expired on 2026-11-21; only the tables in MEASUREMENT.md remain. No campaign has run, and versions 20 to 22 (the `budgets` memory model) were never measured. The next run waits for a Linux host. | [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md); [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md) |
+| R1 | Native baseline | Implemented. Correctness is checked against a full join; no measured result is recorded. | `col-ivm` tests; [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md) |
+| R2 | COL library and state-read bindings | Implemented. The library and the native state-read contracts are documented. | `merged-index-col` tests; [merged_index/CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md); [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md); [dbsp-background.md](dbsp-background.md) |
+| R3 | Reconstruction | Implemented behind the `merged-index` Cargo feature, with a hand-written view circuit, for general deltas. | [reconstruction.md](reconstruction.md); `q3-trie-view-circuit`; `col-ivm/src/reconstruction.rs` |
+| R4 | Verification | Complete. `verify.sh` compares native and reconstructed transcripts byte for byte, for RF1/RF2 and for general deltas. | [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md); [reconstruction.md](reconstruction.md) |
+| R5 | Maintenance measurement | Harness implemented through `measure.py` version 23. One-repetition pilots at versions 14 to 18 were measured on a Linux host that expired on 2026-11-21; only the tables in MEASUREMENT.md remain. No campaign has run, and versions 20 to 22 (the `budgets` memory model) were never measured. The next run waits for a Linux host. | [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md); [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md) |
 
 ### Acceptance criteria
 
@@ -55,11 +55,11 @@ column covers only what the repository shows.
 
 | Acceptance question | Required evidence | Status |
 | --- | --- | --- |
-| Are operator inputs and results identical? | Run the same join with retained and reconstructed state; compare requested tuples, weights, ordering, absence, and before/after reads; check retractions and insertions against an independent evaluation. | `verify.sh` in `q3-ivm-baseline` runs both modes over the same RF1/RF2 and general-delta transactions and compares emitted rows and materialized `V` with a full recomputed join. It covers one worker and the Q3 view only. |
+| Are operator inputs and results identical? | Run the same join with retained and reconstructed state; compare requested tuples, weights, ordering, absence, and before/after reads; check retractions and insertions against an independent evaluation. | `verify.sh` in `col-ivm` runs both modes over the same RF1/RF2 and general-delta transactions and compares emitted rows and materialized `V` with a full recomputed join. It covers one worker and the Q3 view only. |
 | Does the adapter preserve encoding and weighted updates? | Cross-type byte ordering, exact range bounds, type decoding, replacements at unchanged keys, signed multiplicities, before/after reads. | Covered by the tests listed in [storage-layout.md](storage-layout.md#tests). |
 | Does reading preserve lifecycle and memory bounds? | Overlapping request lifetimes, ranges larger than memory, abort and restart; borrowed-value validity; reference-only snapshots; each batch advanced exactly once. | Not shown. No hard memory bound is claimed, and abort and restart are not tested. |
 | Does storage replacement actually occur? | Inventory retained state, including aggregate output and delays; confirm intermediate snapshots are not accumulated again. | In reconstructed mode `dyn_join_generic_with_snapshot_readers` builds no integrate or delay traces for the two joins (confirmed by code review of `join.rs`). Remaining state is not inventoried here. |
-| Is total maintenance cheaper? | Datasets larger than memory, equal total memory, comparable durability, matched predicates and results. | Unmeasured. See [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md). Raw measurement artifacts are local-only, in git-ignored `target/` directories. |
+| Is total maintenance cheaper? | Datasets larger than memory, equal total memory, comparable durability, matched predicates and results. | Unmeasured. See [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md). Raw measurement artifacts are local-only, in git-ignored `target/` directories. |
 
 When measuring, count every read and write: RF1/RF2, workload-side discovery, operator access, staging, merging, checkpointing, and spills. Report persistent and peak storage, CPU and decoding, memory high-water, and complete-transaction latency for clustered and scattered updates. Fewer unique blocks or a resident scan speedup does not by itself show lower total I/O.
 
@@ -86,20 +86,20 @@ hold for any merged index or harness sit one level up; each tier links the tier 
 | [`sql-to-dbsp-compiler/SQL-compiler/`](../../../sql-to-dbsp-compiler/SQL-compiler/CLAUDE.md) | The `.mi` parser and validator, the Rust emitter and its flags, `SqlCircuit::build`, `GeneratedRustNames` |
 | [`sql-to-dbsp-compiler/experiments/`](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md) | Rules for any index and harness: accounting, transaction order, general deltas, run placement |
 | [`.../experiments/merged-index-col/`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | COL's key and payload table, `schema.sql` (the union of eleven queries' columns, [col-columns.md](col-columns.md)), the shared owner derivation (`owners`), the one COL scan (`col_transaction`), the Q3 readers and routing hook, the Q12 readers (a second view of the same scan, no hook), regeneration of `generated.rs` |
-| [`.../experiments/q3-ivm-baseline/`](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The Q3 harness: `reconstruction::prepare` (converts Q3's rows to COL's), `Pipeline`, `ManualIndex`, images, commands |
+| [`.../experiments/col-ivm/`](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 harness: `reconstruction::prepare` (converts Q3's rows to COL's), `Pipeline`, `ManualIndex`, images, commands |
 
-The Q3 harness directory has siblings: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md) (R5 definitions and
-the pending campaign), [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md), [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md)
-(harness and measurement decisions), and [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md) (the generated native
+The Q3 harness directory has siblings: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md) (R5 definitions and
+the pending campaign), [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md), [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md)
+(harness and measurement decisions), and [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md) (the generated native
 circuit and its state reads). Human landing pages:
-[q3-ivm-baseline/README.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/README.md) and
+[col-ivm/README.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/README.md) and
 [merged-index-col/README.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/README.md).
 
 ## Reading guide
 
 - [new-merged-index.md](new-merged-index.md): building a second merged index.
 - [decisions.md](decisions.md): generic and process decisions, withdrawn ideas, open questions.
-  Q3 harness and measurement decisions are in [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md).
+  Q3 harness and measurement decisions are in [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md).
 - [WORKFLOW.md](WORKFLOW.md): cross-directory commands (prerequisites, DBSP and Java test filters,
   regenerating an index module, inspecting the compiler). Other commands live with their directory.
 - [storage-layout.md](storage-layout.md): folded-key rules, batch and layer-file layout, prefix

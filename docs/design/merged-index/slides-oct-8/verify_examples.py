@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the weighted join examples used by the advisor presentation.
 
-Row fields follow q3-ivm-baseline/query.sql. Both the explanatory
+Row fields follow col-ivm/query.sql. Both the explanatory
 Orders--Lineitem-first and experimental Orders--Customer-first orders are checked.
 This is a small algebra checker, not a simulation of DBSP's storage or scheduling.
 """

@@ -1,4 +1,4 @@
-# CLAUDE.md: Q3 IVM harness
+# CLAUDE.md: the COL IVM harness (`col-ivm`, formerly `q3-ivm-baseline`; Q3 and Q12)
 
 This harness maintains `V3 = Customer ⋈ Orders ⋈ Lineitem` (TPC-H Q3 without its predicates) in two modes, native and reconstructed from the COL merged index. It is the one harness that implements the rules in [../CLAUDE.md](../CLAUDE.md), which holds the two-circuit, accounting, transaction, placement, and general-delta rules for any merged index; the research-wide rules are in the root `CLAUDE.md`. This file holds only the Q3 names. Landing page: [README.md](README.md). Siblings: [MEASUREMENT.md](MEASUREMENT.md), [LINUX-HANDOFF.md](LINUX-HANDOFF.md), [CIRCUIT.md](CIRCUIT.md), [DECISIONS.md](DECISIONS.md).
 
