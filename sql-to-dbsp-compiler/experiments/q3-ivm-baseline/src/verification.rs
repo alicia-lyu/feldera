@@ -11,7 +11,7 @@ use dbsp::{
     dynamic::DowncastTrait,
     trace::{BatchReader as DynamicBatchReader, Cursor, WithSnapshot},
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    utils::{Tup1, Tup2, Tup3, Tup4},
+    utils::{Tup1, Tup2, Tup3, Tup4, Tup5},
     DBData, OrdIndexedZSet,
 };
 #[cfg(feature = "merged-index")]
@@ -35,6 +35,9 @@ fn order(key: i64, customer_key: i64) -> Order {
     }
 }
 
+/// A line shipped on 1996-03-13. Q12's predicate (ship < commit < receipt) holds for the odd line
+/// numbers, which were committed on 03-20 and received on 03-27, and fails for the even ones,
+/// which were committed on 03-10. V3 reads neither date, so its transcript does not depend on them.
 fn line(order_key: i64, number: i32) -> Line {
     Line {
         order_key,
@@ -42,6 +45,14 @@ fn line(order_key: i64, number: i32) -> Line {
         price_cents: 100,
         discount_hundredths: 4,
         ship_date: "1996-03-13".into(),
+        commit_date: if number % 2 == 1 {
+            "1996-03-20"
+        } else {
+            "1996-03-10"
+        }
+        .into(),
+        receipt_date: "1996-03-27".into(),
+        ship_mode: "MAIL".into(),
         ..Line::sample()
     }
 }
@@ -64,6 +75,21 @@ fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
         combined.lines.extend(change.lines);
     }
     combined
+}
+
+/// Both views of a reference, as the independent full joins evaluate them.
+struct ViewStates {
+    v3: BTreeMap<Q3Row, i64>,
+    v12: BTreeMap<Q12Row, i64>,
+}
+
+impl ViewStates {
+    fn of(reference: &Reference) -> Self {
+        Self {
+            v3: reference.evaluate(),
+            v12: reference.evaluate_q12(),
+        }
+    }
 }
 
 fn apply_reference(state: &mut Reference, change: &Change) {
@@ -168,8 +194,8 @@ fn check_readers(
 #[cfg(feature = "merged-index")]
 struct IndexState {
     customers: BTreeMap<i64, String>,
-    /// `(custkey, orderkey)` to `(date, shippriority)`.
-    orders: BTreeMap<(i64, i64), (String, i32)>,
+    /// `(custkey, orderkey)` to the order.
+    orders: BTreeMap<(i64, i64), Order>,
     /// `(custkey, orderkey, linenumber)` to the line item.
     lines: BTreeMap<(i64, i64, i32), Line>,
 }
@@ -187,7 +213,7 @@ impl IndexState {
             orders: reference
                 .orders
                 .values()
-                .map(|o| ((o.customer_key, o.key), (o.date.clone(), o.ship_priority)))
+                .map(|o| ((o.customer_key, o.key), o.clone()))
                 .collect(),
             lines: reference
                 .lines
@@ -201,10 +227,16 @@ impl IndexState {
     fn joined(&self) -> BTreeSet<(i64, i64, String, String, i32)> {
         self.orders
             .iter()
-            .filter_map(|((c, o), (date, priority))| {
-                self.customers
-                    .get(c)
-                    .map(|segment| (*c, *o, segment.clone(), date.clone(), *priority))
+            .filter_map(|((c, o), order)| {
+                self.customers.get(c).map(|segment| {
+                    (
+                        *c,
+                        *o,
+                        segment.clone(),
+                        order.date.clone(),
+                        order.ship_priority,
+                    )
+                })
             })
             .collect()
     }
@@ -315,9 +347,13 @@ fn check_collected_readers(
 
     // O⁻: the orders of the customers of `ΔC`, before the change.
     let mut expected_orders = Vec::new();
-    for ((c, o), (day, priority)) in &old.orders {
+    for ((c, o), order) in &old.orders {
         if customers_of_delta_customers.contains(c) {
-            expected_orders.push((Tup1(*c), Tup3(*o, date(day)?, *priority), 1));
+            expected_orders.push((
+                Tup1(*c),
+                Tup3(*o, date(&order.date)?, order.ship_priority),
+                1,
+            ));
         }
     }
     expected_orders.sort();
@@ -374,31 +410,142 @@ fn check_collected_readers(
         ),
         expected_lines
     );
+    check_q12_readers(q3, &old, &new)
+}
+
+/// Q12's two readers against brute force over the two index states. `O⁺` is read at the nodes
+/// of the lines of `ΔL` that pass σ in the entry's old or new row (a line that fails it in both
+/// makes no request), and `L⁻` at the nodes of `ΔO`, whatever σ says of the lines.
+#[cfg(feature = "merged-index")]
+fn check_q12_readers(q3: &Q3State, old: &IndexState, new: &IndexState) -> Result<()> {
+    let passes =
+        |line: &Line| line.commit_date < line.receipt_date && line.ship_date < line.commit_date;
+    let nodes_of_passing_delta_lines: BTreeSet<(i64, i64)> = old
+        .lines
+        .keys()
+        .chain(new.lines.keys())
+        .filter(|key| old.lines.get(*key) != new.lines.get(*key))
+        .filter(|key| {
+            old.lines.get(*key).is_some_and(passes) || new.lines.get(*key).is_some_and(passes)
+        })
+        .map(|(c, o, _)| (*c, *o))
+        .collect();
+    let nodes_of_delta_orders = differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o));
+
+    let passing_lines_delta = snapshot(
+        nodes_of_passing_delta_lines
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    Tup5(
+                        0,
+                        Date::from_days(0),
+                        Date::from_days(0),
+                        Date::from_days(0),
+                        SqlString::from("request"),
+                    ),
+                    1,
+                )
+            })
+            .collect(),
+    );
+    let orders_delta = snapshot(
+        nodes_of_delta_orders
+            .iter()
+            .map(|(c, o)| (Tup2(*c, *o), Tup1(SqlString::from("request")), 1))
+            .collect(),
+    );
+
+    // O⁺: the orders after the change, at the nodes of the passing lines of `ΔL`.
+    let mut expected_orders = Vec::new();
+    for ((c, o), order) in &new.orders {
+        if nodes_of_passing_delta_lines.contains(&(*c, *o)) {
+            expected_orders.push((
+                Tup2(*c, *o),
+                Tup1(SqlString::from(order.priority.as_str())),
+                1,
+            ));
+        }
+    }
+    expected_orders.sort();
+    assert_eq!(
+        tuples(
+            &q3.q12_orders_after(&passing_lines_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_orders
+    );
+
+    // L⁻: the lines before the change, at the nodes of `ΔO`, each at its order's customer then.
+    let mut expected_lines = Vec::new();
+    for ((c, o, _), row) in &old.lines {
+        if nodes_of_delta_orders.contains(&(*c, *o)) {
+            expected_lines.push((
+                Tup2(*c, *o),
+                Tup5(
+                    row.number,
+                    date(&row.ship_date)?,
+                    date(&row.commit_date)?,
+                    date(&row.receipt_date)?,
+                    SqlString::from(row.ship_mode.as_str()),
+                ),
+                1,
+            ));
+        }
+    }
+    expected_lines.sort();
+    assert_eq!(
+        tuples(
+            &q3.q12_lineitems_before(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_lines
+    );
     Ok(())
 }
 
-fn verify_output(
+/// Checks one view's emitted delta and materialized state against the independent join, and
+/// returns the view's part of a transcript entry: its delta and its state.
+fn verify_view<R: ViewRow + serde::Serialize>(
     catalog: &impl CircuitCatalog,
-    before: &BTreeMap<Q3Row, i64>,
-    after: &BTreeMap<Q3Row, i64>,
+    view: &str,
+    before: &BTreeMap<R, i64>,
+    after: &BTreeMap<R, i64>,
     name: &str,
 ) -> Result<Value> {
     let output = catalog
-        .output_handles(&SqlIdentifier::from("V3"))
-        .context("missing V3 output")?;
-    let actual_delta = read_output(&*output.delta_handle)?;
+        .output_handles(&SqlIdentifier::from(view))
+        .with_context(|| format!("missing {view} output"))?;
+    let actual_delta = read_output::<R>(&*output.delta_handle)?;
     let expected_delta = difference(before, after);
-    assert_eq!(actual_delta, expected_delta, "{name}: delta");
+    assert_eq!(actual_delta, expected_delta, "{name}: {view} delta");
     let snapshot = output
         .integrate_handle
         .as_ref()
-        .context("V3 has no materialized snapshot")?;
-    let actual_view = read_output(&**snapshot)?;
-    assert_eq!(&actual_view, after, "{name}: materialized V3");
+        .with_context(|| format!("{view} has no materialized snapshot"))?;
+    let actual_view = read_output::<R>(&**snapshot)?;
+    assert_eq!(&actual_view, after, "{name}: materialized {view}");
     Ok(json!({
-        "transaction": name,
         "delta": actual_delta.into_iter().collect::<Vec<_>>(),
         "view": actual_view.into_iter().collect::<Vec<_>>(),
+    }))
+}
+
+/// One transcript entry: the transaction's name and, for each view, its delta and its state. The
+/// layout (one object per view, keyed by the view's name) was confirmed by the user on 2026-12-07;
+/// a view's object holds exactly what a one-view entry held before `V12`, so the `V3` objects of
+/// the old entries are these entries' `V3` fields.
+fn verify_output(
+    catalog: &impl CircuitCatalog,
+    before: &ViewStates,
+    after: &ViewStates,
+    name: &str,
+) -> Result<Value> {
+    Ok(json!({
+        "transaction": name,
+        "V3": verify_view(catalog, "V3", &before.v3, &after.v3, name)?,
+        "V12": verify_view(catalog, "V12", &before.v12, &after.v12, name)?,
     }))
 }
 
@@ -420,7 +567,8 @@ fn publish(
 type Fixture = (&'static str, Change, bool);
 
 /// Runs the fixtures in order through a fresh pipeline, checking each against the references
-/// and the base relations, and returns the V3 transcript: each fixture's delta and view.
+/// and the base relations, and returns the transcript: each fixture's delta and state of each
+/// view.
 /// `session_pass` is the reconstructed build's scan-session pass; the native build has no
 /// session.
 fn replay(fixtures: Vec<Fixture>, session_pass: Pass) -> Result<Vec<Value>> {
@@ -526,10 +674,10 @@ fn replay_with_image(
             assert!(base.matches(&state)?, "{name}: the reopened base relations");
         }
         let before = state.clone();
-        let before_view = before.evaluate();
+        let before_view = ViewStates::of(&before);
         let mut expected_after = before.clone();
         apply_reference(&mut expected_after, &change);
-        let after_view = expected_after.evaluate();
+        let after_view = ViewStates::of(&expected_after);
 
         let net_delta = run_base(&mut pipeline, &mut state, change.clone(), multi_step)?;
         assert_eq!(
@@ -553,7 +701,9 @@ fn replay_with_image(
         publish(&mut pipeline, &net_delta, &before, &expected_after)?;
         run_view(&mut pipeline, net_delta, multi_step)?;
 
-        assert_eq!(state.evaluate(), after_view, "{name}: fixture state");
+        let reached = ViewStates::of(&state);
+        assert_eq!(reached.v3, after_view.v3, "{name}: fixture state of V3");
+        assert_eq!(reached.v12, after_view.v12, "{name}: fixture state of V12");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -853,6 +1003,15 @@ fn repriced(order_key: i64, number: i32, price_cents: i64) -> Line {
     }
 }
 
+/// `line` committed and received on other dates, which only Q12 reads.
+fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str) -> Line {
+    Line {
+        commit_date: commit_date.into(),
+        receipt_date: receipt_date.into(),
+        ..line(order_key, number)
+    }
+}
+
 /// The same comparison for changes beyond RF1/RF2 (roadmap step 7): orphan line items, an
 /// order that arrives for them, line items added to and updated in an existing order, a
 /// customer replaced and deleted, an order that moves to another customer with and without
@@ -861,8 +1020,81 @@ fn repriced(order_key: i64, number: i32, price_cents: i64) -> Line {
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 13);
+    assert_eq!(transcript.len(), 16);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
+}
+
+/// The rows of a view's part of a transcript entry, `delta` or `view`, as `(row, weight)` pairs.
+fn transcript_rows<'a>(transcript: &'a [Value], name: &str, view: &str, part: &str) -> &'a [Value] {
+    transcript
+        .iter()
+        .find(|entry| entry["transaction"] == name)
+        .unwrap_or_else(|| panic!("no transaction {name}"))[view][part]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name}: {view}.{part} is not an array"))
+}
+
+/// `V12` is not empty, in either set of fixtures, and follows Q12's predicate: a line that fails
+/// it (the even line numbers, and a line whose dates are changed to fail) is in `V3` and not in
+/// `V12`, a change of a column only Q12 reads leaves `V3`'s delta empty, and an order that only
+/// changes customer leaves `V12`'s delta empty (it has no customer column) and not `V3`'s.
+#[test]
+fn v12_is_populated_follows_its_predicate_and_ignores_the_customer() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V12"]["view"].as_array().unwrap().is_empty()),
+            "V12 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+
+    // Order 100 arrives with line 1, which passes the predicate, and line 2, which fails it.
+    assert_eq!(
+        transcript_rows(&transcript, "sigma-order-arrives", "V3", "delta").len(),
+        2
+    );
+    let arrived = transcript_rows(&transcript, "sigma-order-arrives", "V12", "delta");
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0][0]["line_number"], 1);
+    assert_eq!(arrived[0][1], 1);
+
+    // The two lines swap places in the predicate: the dates are not columns of V3.
+    assert!(transcript_rows(&transcript, "sigma-flips", "V3", "delta").is_empty());
+    let flipped = transcript_rows(&transcript, "sigma-flips", "V12", "delta");
+    assert_eq!(flipped.len(), 2);
+    assert_eq!(
+        (flipped[0][0]["line_number"].clone(), flipped[0][1].clone()),
+        (json!(1), json!(-1))
+    );
+    assert_eq!(
+        (flipped[1][0]["line_number"].clone(), flipped[1][1].clone()),
+        (json!(2), json!(1))
+    );
+
+    // A priority and a receipt date that only V12 reads change.
+    assert!(transcript_rows(&transcript, "q12-only-columns-change", "V3", "delta").is_empty());
+    let replaced = transcript_rows(&transcript, "q12-only-columns-change", "V12", "delta");
+    assert_eq!(replaced.len(), 2);
+    let added = replaced
+        .iter()
+        .find(|row| row[1] == 1)
+        .expect("the new row");
+    let removed = replaced
+        .iter()
+        .find(|row| row[1] == -1)
+        .expect("the old row");
+    assert_eq!(added[0]["order_priority"], "1-URGENT");
+    assert_eq!(added[0]["receipt_date"], "1996-03-30");
+    assert_eq!(removed[0]["order_priority"], "5-LOW");
+
+    // Order 20 moves to another customer with its lines: V3 changes, V12 does not.
+    assert!(!transcript_rows(&transcript, "order-moves", "V3", "delta").is_empty());
+    assert!(transcript_rows(&transcript, "order-moves", "V12", "delta").is_empty());
+    assert!(!transcript_rows(&transcript, "order-moves", "V12", "view").is_empty());
+    Ok(())
 }
 
 fn general_fixtures() -> Vec<Fixture> {
@@ -1004,5 +1236,62 @@ fn general_fixtures() -> Vec<Fixture> {
             true,
         ),
         ("empty", Change::default(), false),
+        // Q12's predicate (ship < commit < receipt): order 100 arrives with line 1, which passes
+        // it, and line 2, which fails it.
+        (
+            "sigma-order-arrives",
+            Change {
+                orders: vec![(order(100, 2), true)],
+                lines: vec![(line(100, 1), true), (line(100, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The dates change so that line 1 fails the predicate and line 2 passes it.
+        (
+            "sigma-flips",
+            Change {
+                lines: vec![
+                    (line(100, 1), false),
+                    (with_dates(100, 1, "1996-03-10", "1996-03-27"), true),
+                    (line(100, 2), false),
+                    (with_dates(100, 2, "1996-03-20", "1996-03-27"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Columns that only Q12 reads change: the order's priority, the receipt date of line 2
+        // (which passes the predicate), and the ship mode of line 1 (which fails it). V3 does not
+        // change.
+        (
+            "q12-only-columns-change",
+            Change {
+                orders: vec![
+                    (order(100, 2), false),
+                    (
+                        Order {
+                            priority: "1-URGENT".into(),
+                            ..order(100, 2)
+                        },
+                        true,
+                    ),
+                ],
+                lines: vec![
+                    (with_dates(100, 2, "1996-03-20", "1996-03-27"), false),
+                    (with_dates(100, 2, "1996-03-20", "1996-03-30"), true),
+                    (with_dates(100, 1, "1996-03-10", "1996-03-27"), false),
+                    (
+                        Line {
+                            ship_mode: "AIR".into(),
+                            ..with_dates(100, 1, "1996-03-10", "1996-03-27")
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
     ]
 }

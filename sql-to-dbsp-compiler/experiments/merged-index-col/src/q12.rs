@@ -245,9 +245,12 @@ impl Q3State {
         &self,
         delta: &SpineSnapshot<Q12LineitemVector>,
     ) -> Result<SpineSnapshot<OrderPriorityByNodeVector>, String> {
-        self.transaction
-            .views()
-            .partner(|readers| &readers.q12.orders, delta, order_request, "Q12 O⁺")
+        self.transaction.views().partner(
+            |readers| &readers.q12.orders,
+            delta,
+            order_request,
+            "Q12 O⁺",
+        )
     }
 
     /// Q12's `L⁻`: the line items before the transaction at the nodes of `ΔO`.
@@ -255,9 +258,12 @@ impl Q3State {
         &self,
         delta: &SpineSnapshot<OrderPriorityByNodeVector>,
     ) -> Result<SpineSnapshot<Q12LineitemVector>, String> {
-        self.transaction
-            .views()
-            .partner(|readers| &readers.q12.lines, delta, order_request, "Q12 L⁻")
+        self.transaction.views().partner(
+            |readers| &readers.q12.lines,
+            delta,
+            order_request,
+            "Q12 L⁻",
+        )
     }
 }
 

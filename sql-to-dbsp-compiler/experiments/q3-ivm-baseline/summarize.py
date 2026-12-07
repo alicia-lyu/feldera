@@ -11,8 +11,8 @@ reports, over the repetitions:
   `base_ms` (the base circuit plus the merged index's upkeep), `index_ms` (that upkeep, a
   sub-phase of `base_ms` that is never added to it again), `forward_ms` (reading the base net
   delta), `delta_ms` (preparing the view circuit's transaction delta, measurement version 11),
-  `q3_ms` (the view circuit's transaction, with the scan session's collection in reconstructed
-  mode) and `ivm_ms` (`delta_ms + q3_ms`, the IVM figure; the two modes' `delta_ms` are not
+  `views_ms` (the view circuit's transaction, with the scan session's collection in reconstructed
+  mode) and `ivm_ms` (`delta_ms + views_ms`, the IVM figure; the two modes' `delta_ms` are not
   identical operations, so compare with and without it). Base and IVM are always reported side
   by side;
 - per-transaction latency (measurement version 14): over all transactions of each phase,
@@ -20,8 +20,8 @@ reports, over the repetitions:
   foreground wall time), `base_ms` and `ivm_ms`, as `rf1_total_ms_p50` and so on, and each
   phase's transaction count (`rf1_transactions`);
 - the sums over the refreshes of the CPU profiler's step CPU time per circuit,
-  `refresh_profiled_cpu_base_ms` and `refresh_profiled_cpu_q3_ms` (`profiled_cpu_ms.base` and
-  `.q3`): a cross-check of `base_ms` and `q3_ms`, not a phase;
+  `refresh_profiled_cpu_base_ms` and `refresh_profiled_cpu_views_ms` (`profiled_cpu_ms.base` and
+  `.views`): a cross-check of `base_ms` and `views_ms`, not a phase;
 - `sequence.resources.backend_write_by_owner`: write operations and bytes of
   `query`, `base_relation`, `merged_index` and `requested_slice` (a read owner, so always zero),
   plus the totals
@@ -93,7 +93,7 @@ from measure import (BLOCK_EXPANSION_FIELDS, EXPANSION_THREADS, INDEX_READERS,
 # their partner traces (native mode).
 REQUESTED_SLICE = "requested_slice"
 PARTNER_TRACE = "partner_trace"
-REFRESH_SUMS = ("foreground_ms", "base_ms", "index_ms", "forward_ms", "delta_ms", "q3_ms", "ivm_ms")
+REFRESH_SUMS = ("foreground_ms", "base_ms", "index_ms", "forward_ms", "delta_ms", "views_ms", "ivm_ms")
 STATISTICS = ("median", "min", "max")
 # `memory.stat` counters and `memory.events` entries reported as `cgroup_delta_*` metrics when
 # the window's cgroup delta has them.
@@ -126,7 +126,7 @@ def run_metrics(run: dict[str, Any], where: str) -> dict[str, float]:
     if not isinstance(driver, dict):
         raise SummaryError(f"{where}: no driver report")
     if driver.get("measurement_version") != MEASUREMENT_VERSION:
-        # Version 2 timed base-table maintenance inside q3_ms, and version 3 booked the merged
+        # Version 2 timed base-table maintenance inside views_ms, and version 3 booked the merged
         # index in combined_maintenance_ms instead of base_ms, so their sums are not comparable.
         # Version 4 has no merged-index run reads.
         raise SummaryError(f"{where}: measurement_version is "
@@ -155,7 +155,7 @@ def run_metrics(run: dict[str, Any], where: str) -> dict[str, float]:
         metrics[f"refresh_{field}"] = sum(
             number(refresh, (field,), f"{where} refresh {index}")
             for index, refresh in enumerate(refreshes, start=1))
-    for circuit in ("base", "q3"):
+    for circuit in ("base", "views"):
         metrics[f"refresh_profiled_cpu_{circuit}_ms"] = sum(
             number(refresh, ("profiled_cpu_ms", circuit), f"{where} refresh {index}")
             for index, refresh in enumerate(refreshes, start=1))

@@ -125,14 +125,14 @@ def driver_report(mode: str, scale: float, writes: tuple[int, int, int] = (1, 2,
                   "transaction_latency": transaction_latency(scale * number),
                   "foreground_ms": 10.0 * scale * number,
                   "base_ms": 4.0 * scale * number, "forward_ms": 0.5 * scale * number,
-                  "index_ms": 1.0 * scale * number, "delta_ms": 0.25 * scale * number, "q3_ms": 1.75 * scale * number,
+                  "index_ms": 1.0 * scale * number, "delta_ms": 0.25 * scale * number, "views_ms": 1.75 * scale * number,
                   "ivm_ms": 2.0 * scale * number,
                   "index_run_reads": None if native else index_reads(int(number * scale)),
                   "index_layout": None if native else LAYOUT,
                   "index_session_counts": None if native else session_counts(number),
                   "index_upkeep_run_reads": None if native else upkeep_reads(number),
                   "profiled_cpu_ms": {"base": 3.0 * scale * number,
-                                      "q3": 1.5 * scale * number}}
+                                      "views": 1.5 * scale * number}}
                  for number in (1, 2)]
     for refresh in refreshes:
         refresh["view_run_reads"] = view_reads(
@@ -142,7 +142,7 @@ def driver_report(mode: str, scale: float, writes: tuple[int, int, int] = (1, 2,
         refresh["block_expansions"] = block_expansions(mode, refresh["refresh"])
     return {
         "status": "complete", "mode": "native" if mode == "native" else "reconstructed",
-        "measurement_version": 26, "os": "linux",
+        "measurement_version": 27, "os": "linux",
         "configuration": {"front_code_byte_keys": True, "elide_value_headers": True},
         "front_coding": {"blocks": 5, "layout_fallbacks": 0, "size_fallbacks": 1},
         "value_header_elision": {"blocks": 6, "layout_fallbacks": 0, "size_fallbacks": 0},
@@ -237,10 +237,10 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(native["metrics"]["refresh_forward_ms"]["median"], 3.0)
         # delta_ms (0.25 * scale * 3) is a part of ivm_ms (2 * scale * 3) and beside forward_ms.
         self.assertEqual(native["metrics"]["refresh_delta_ms"]["median"], 1.5)
-        self.assertEqual(native["metrics"]["refresh_q3_ms"]["median"], 10.5)
+        self.assertEqual(native["metrics"]["refresh_views_ms"]["median"], 10.5)
         # The CPU profiler's times are summed per circuit in both modes: 3 and 1.5 * scale * 3.
         self.assertEqual(native["metrics"]["refresh_profiled_cpu_base_ms"]["median"], 18.0)
-        self.assertEqual(native["metrics"]["refresh_profiled_cpu_q3_ms"]["max"], 13.5)
+        self.assertEqual(native["metrics"]["refresh_profiled_cpu_views_ms"]["max"], 13.5)
         self.assertEqual(native["metrics"]["write_operations_base_relation"]["median"], 2)
         self.assertEqual(native["metrics"]["write_bytes_total"]["median"], 300)
         self.assertEqual(native["metrics"]["observed_storage_bytes"]["max"], 1003)
@@ -345,8 +345,8 @@ class SummarizeTest(unittest.TestCase):
             del holder[path[-1]]
             self.failing(content, f"merged-index run 2: {pattern}")
         content = copy.deepcopy(base)
-        del content["runs"][0]["driver"]["refreshes"][1]["q3_ms"]
-        self.failing(content, "native run 1 refresh 2: missing field q3_ms")
+        del content["runs"][0]["driver"]["refreshes"][1]["views_ms"]
+        self.failing(content, "native run 1 refresh 2: missing field views_ms")
         content = copy.deepcopy(base)
         del content["runs"][0]["driver"]["refreshes"][1]["delta_ms"]
         self.failing(content, "native run 1: inconsistent counters: refresh 2: delta_ms is None")
@@ -439,21 +439,21 @@ class SummarizeTest(unittest.TestCase):
         self.failing(content, "different sets of metrics")
 
     def test_older_measurement_versions_are_an_error(self) -> None:
-        # Version 2 timed the base tables' maintenance inside q3_ms; version 3 booked the merged
+        # Version 2 timed the base tables' maintenance inside views_ms; version 3 booked the merged
         # index in combined_maintenance_ms and not in base_ms.
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][0]["driver"]["measurement_version"] = 2
-        self.failing(content, "native run 1: measurement_version is 2, not 26")
+        self.failing(content, "native run 1: measurement_version is 2, not 27")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][0]["driver"]["measurement_version"] = 3
-        self.failing(content, "native run 1: measurement_version is 3, not 26")
+        self.failing(content, "native run 1: measurement_version is 3, not 27")
         # Version 4 has no merged-index run reads.
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][1]["driver"]["measurement_version"] = 4
-        self.failing(content, "merged-index run 1: measurement_version is 4, not 26")
+        self.failing(content, "merged-index run 1: measurement_version is 4, not 27")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         del content["runs"][1]["driver"]["measurement_version"]
-        self.failing(content, "merged-index run 1: measurement_version is None, not 26")
+        self.failing(content, "merged-index run 1: measurement_version is None, not 27")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         del content["runs"][0]["driver"]["refreshes"][0]["base_ms"]
         self.failing(content, "native run 1 refresh 1: missing field base_ms")

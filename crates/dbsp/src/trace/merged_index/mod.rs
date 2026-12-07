@@ -23,8 +23,8 @@ pub use ordered::OrderedKey;
 pub use packed::{PackedField, PayloadDecoder, PayloadEncoder};
 pub use reader::{
     Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, PartnerState, Position, Reader,
-    ReaderCounts, ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader,
-    build_deltas, capture, route,
+    ReaderCounts, ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas,
+    capture, route,
 };
 pub use run_merge::{DecodedEntry, RunMerge, Taken};
 pub use session::{Decoded, Pass, ScanSession, SessionCounts};

@@ -66,8 +66,13 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # modes store them and the index's payloads carry no placeholders: new images. 26 moves the
 # merge of `Old` with `Dlt` for the after-state readers from Q3's hook into the scan (`Dlt` is a
 # source of the scan's `RunMerge`); `delta_ms` times the capture of `Dlt` plus the build of the
-# driving deltas after the scan, and the merged-index sources change: new images.
-MEASUREMENT_VERSION = 26
+# driving deltas after the scan, and the merged-index sources change: new images. 27 adds Q12's
+# view `V12` beside Q3's (decided 2026-12-04): one view circuit, one scan and one transaction
+# maintain both, so `q3_ms` becomes `views_ms` (the combined view phase) and the profiler's
+# `profiled_cpu_ms.q3` becomes `.views`; each refresh gains `reader_counts` (per view and
+# reader: requests, filtered entries, keys kept, values taken). The view circuit's tables widen
+# and its native checkpoint gains V12's traces, and COL gains Q12's readers: new images.
+MEASUREMENT_VERSION = 27
 # The pool's limit on the merges open at once under `budgets`, DBSP's default
 # (`--compaction-jobs`). Compaction memory is the pool alone: the runner does not offer the
 # driver's `--compaction-memory charge`, which is deferred until `budgets` has been measured.
@@ -250,14 +255,14 @@ def counter_problems(report: dict[str, Any], key: str, fields: tuple[str, ...]) 
 
 
 def profiled_cpu_problems(report: dict[str, Any]) -> list[str]:
-    """List the refreshes whose CPU-profiler times (`profiled_cpu_ms.base` and `.q3`, both
+    """List the refreshes whose CPU-profiler times (`profiled_cpu_ms.base` and `.views`, both
     modes, measurement version 6) are missing or not finite non-negative numbers."""
     if report.get("mode") not in ("native", "reconstructed"):
         return []
     problems: list[str] = []
     for item in report.get("refreshes", []):
         cpu = item.get("profiled_cpu_ms")
-        for circuit in ("base", "q3"):
+        for circuit in ("base", "views"):
             value = cpu.get(circuit) if isinstance(cpu, dict) else None
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value) or value < 0:

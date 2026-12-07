@@ -4,9 +4,9 @@ use std::sync::Arc;
 use super::*;
 use crate::{
     build_batch, col_transaction::ColTransaction, prefix_custkey_orderkey, q3::Q3Query,
-    CustomerByCustkeyKey, CustomerByCustkeyPayload,
-    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    CustomerByCustkeyKey, CustomerByCustkeyPayload, LineitemByCustkeyOrderkeyLinenumberKey,
+    LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
+    OrdersByCustkeyOrderkeyPayload, StoredPayload,
 };
 use dbsp::{
     dynamic::{DowncastTrait, DynData},
@@ -139,9 +139,7 @@ fn priority(text: &str) -> Tup1<SqlString> {
     Tup1(SqlString::from(text))
 }
 
-fn requests_of<R: ReaderDefinition>(
-    reader: &SealedReader<R>,
-) -> Vec<Vec<u8>> {
+fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
     reader.requests().iter().map(<[u8]>::to_vec).collect()
 }
 
@@ -158,10 +156,7 @@ type V12Row = (i64, Q12LineValue, Tup1<SqlString>);
 
 /// `ΔV12 = ΔO ⋈ σ(L⁻) + O⁺ ⋈ σ(ΔL)`, evaluated over the collected readers and the driving
 /// deltas, as the circuit's join does, with zero sums dropped.
-fn delta_v12(
-    state: &Q3State,
-    driving: Q12DrivingDeltas,
-) -> Result<BTreeMap<V12Row, i64>, String> {
+fn delta_v12(state: &Q3State, driving: Q12DrivingDeltas) -> Result<BTreeMap<V12Row, i64>, String> {
     let orders_delta = tuples(&driving.orders);
     // The circuit filters `ΔL` before its join, so `O⁺` is read for the passing lines only.
     let lines_delta: Vec<_> = tuples(&driving.lines)
@@ -227,9 +222,7 @@ fn worked_old_and_dlt() -> (Vec<SourceRow>, Vec<SourceRow>) {
 fn a_worked_transaction_reads_the_after_orders_and_the_before_lines() {
     let (old, dlt) = worked_old_and_dlt();
     let state = checked_state();
-    state
-        .publish(source(vec![old]), run(dlt))
-        .unwrap();
+    state.publish(source(vec![old]), run(dlt)).unwrap();
     let collection = state.collect(Pass::Seek).unwrap();
 
     {
@@ -396,9 +389,7 @@ fn a_deleted_order_takes_its_view_rows_and_an_arriving_order_restores_them() {
     // The order arrives for orphan lines: `Dlt` inserts both under the new customer, and `Old`
     // holds neither.
     let arriving = vec![order(5, 20, "B", 1), line(5, 20, 1, PASSES, 1)];
-    state
-        .publish(source(vec![]), run(arriving))
-        .unwrap();
+    state.publish(source(vec![]), run(arriving)).unwrap();
     let collection = state.collect(Pass::Seek).unwrap();
     assert_eq!(
         delta_v12(&state, collection.q12)
@@ -549,10 +540,7 @@ fn check_q12(
             .into_iter()
             .filter(|(node, ..)| passing_line_nodes.contains(&(node.0, node.1)))
             .collect();
-        prop_assert_eq!(
-            tuples(&readers.orders.partner()),
-            wanted(requested_orders)
-        );
+        prop_assert_eq!(tuples(&readers.orders.partner()), wanted(requested_orders));
         let requested_lines: Vec<_> = lines_of(&before)
             .into_iter()
             .filter(|(node, ..)| order_nodes.contains(&(node.0, node.1)))
@@ -744,7 +732,8 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
         // The scan reads and decodes each entry of `Old` once for the queries that keep it, so it
         // decodes fewer payloads than the two separate scans together, and no more than either
         // alone would decode if the other kept nothing new.
-        let separate = q3_outcome.counts.payload_decodes_old + q12_outcome.counts.payload_decodes_old;
+        let separate =
+            q3_outcome.counts.payload_decodes_old + q12_outcome.counts.payload_decodes_old;
         assert!(
             together_reads.counts.payload_decodes_old < separate,
             "{pass:?}: {} shared against {} + {} apart",

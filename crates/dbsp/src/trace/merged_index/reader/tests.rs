@@ -679,7 +679,13 @@ fn a_request_filter_drops_the_entries_whose_rows_all_fail_it() {
     );
     assert_eq!(
         requests_of(&unfiltered),
-        [path_of(1, 1), path_of(1, 2), path_of(1, 3), path_of(1, 4), path_of(2, 1)]
+        [
+            path_of(1, 1),
+            path_of(1, 2),
+            path_of(1, 3),
+            path_of(1, 4),
+            path_of(2, 1)
+        ]
     );
     assert_eq!(unfiltered.counts().entries_filtered, 0);
 

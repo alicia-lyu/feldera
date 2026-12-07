@@ -701,7 +701,8 @@ impl<R: ReaderDefinition> DeltaReader<R::Index> for Reader<R> {
             .get(..self.delta_width)
             .ok_or_else(|| format!("delta key {folded:?} is shorter than its request prefix"))?;
         if R::FILTERS_REQUESTS {
-            let (key, values) = entry.ok_or("a reader that filters its requests needs the entry")?;
+            let (key, values) =
+                entry.ok_or("a reader that filters its requests needs the entry")?;
             let mut passes = false;
             for (payload, _) in values {
                 let (delta_key, delta_value) = R::unfold_delta(key, payload)?;

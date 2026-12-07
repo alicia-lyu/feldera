@@ -38,9 +38,7 @@ use dbsp_adapters::Catalog;
 use feldera_sqllib::{Date, SqlDecimal, SqlString, Variant};
 use feldera_types::{deserialize_table_record, serialize_table_record};
 use merged_index_col::{
-    q12::{
-        self, OrderPriorityByNodeVector, Q12DrivingDeltas, Q12LineitemVector,
-    },
+    q12::{self, OrderPriorityByNodeVector, Q12DrivingDeltas, Q12LineitemVector},
     q3::{
         join_lineitems_orders, join_orders_customers, CustomerByCustkeyVector, DrivingDeltas,
         LineitemByCustkeyOrderkeyVector, OrdersByCustkeyVector, Q3State,
@@ -111,13 +109,7 @@ pub fn view(circuit: &mut RootCircuit, state: Q3State) -> (TrieInputs, Views) {
         &q12_orders_by_node,
         state.clone(),
         |node, line, order| -> ViewTuple12 {
-            Tup5::new(
-                node.1,
-                line.0,
-                order.0.clone(),
-                line.4.clone(),
-                line.3,
-            )
+            Tup5::new(node.1, line.0, order.0.clone(), line.4.clone(), line.3)
         },
     );
     let v3 = join_lineitems_orders(

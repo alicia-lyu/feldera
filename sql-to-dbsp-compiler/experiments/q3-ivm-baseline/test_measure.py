@@ -1018,9 +1018,9 @@ class MeasureTest(unittest.TestCase):
     def test_profiled_cpu_times_are_required_in_both_modes(self) -> None:
         for mode in ("native", "reconstructed"):
             report = {"mode": mode, "refreshes": [
-                {"refresh": 1, "profiled_cpu_ms": {"base": 0.5, "q3": 0}}]}
+                {"refresh": 1, "profiled_cpu_ms": {"base": 0.5, "views": 0}}]}
             self.assertEqual(measure.profiled_cpu_problems(report), [])
-            report["refreshes"][0]["profiled_cpu_ms"] = {"base": float("nan"), "q3": -1}
+            report["refreshes"][0]["profiled_cpu_ms"] = {"base": float("nan"), "views": -1}
             self.assertEqual(len(measure.profiled_cpu_problems(report)), 2)
             report["refreshes"][0]["profiled_cpu_ms"] = None
             self.assertIn("profiled_cpu_ms.base is None",
@@ -1029,7 +1029,7 @@ class MeasureTest(unittest.TestCase):
     def test_delta_phase_is_required_and_within_ivm_in_both_modes(self) -> None:
         for mode in ("native", "reconstructed"):
             report = {"mode": mode, "refreshes": [
-                {"refresh": 1, "delta_ms": 0.5, "q3_ms": 1.0, "ivm_ms": 1.5}]}
+                {"refresh": 1, "delta_ms": 0.5, "views_ms": 1.0, "ivm_ms": 1.5}]}
             self.assertEqual(measure.delta_phase_problems(report), [])
             report["refreshes"][0]["delta_ms"] = 0
             self.assertEqual(measure.delta_phase_problems(report), [])
@@ -1465,7 +1465,7 @@ class MeasureTest(unittest.TestCase):
             driver = {**zero, "merged_index": self.expansion_count(number, number)}
             return {"view_worker": view, "driver": driver,
                     "index_upkeep": self.expansion_count(number, 0)}
-        return {"mode": mode, "measurement_version": 26,
+        return {"mode": mode, "measurement_version": 27,
                 "configuration": {"front_code_byte_keys": truncation,
                                   "elide_value_headers": elision},
                 "sequence": {"block_expansions": block_expansions(3)},
@@ -1572,7 +1572,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.measurement_version_problems(report), [])
         report["measurement_version"] = 13
         self.assertEqual(measure.measurement_version_problems(report),
-                         ["measurement_version is 13, expected 26"])
+                         ["measurement_version is 13, expected 27"])
         del report["measurement_version"]
         self.assertIn("is None", measure.measurement_version_problems(report)[0])
         self.assertEqual(measure.measurement_version_problems({"mode": "other"}), [])
