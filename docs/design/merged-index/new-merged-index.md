@@ -102,6 +102,18 @@ A second query on an index that already exists (Q12 on COL, Q19 on MI_P) changes
 7. **Rebuild the images.** The image digest covers the spec, the schema, and the index crate, so every image of an earlier query on this index is invalid. Bump the affected harness's measurement version if its rules ask for one. Say what changed in the image sources and whether it changes stored bytes in both modes (then it is not orthogonal to size and I/O measurements), and that results from before the change are pilots on the narrow payload.
 8. **Record the decision** in [decisions.md](decisions.md), with the columns added and which queries' bytes changed.
 
+## Adding a second view to a harness
+
+A second view over the same index (Q12 beside Q3, 2026-12-07) shares the scan, the publication, and the view transaction, and adds only what is its own. Q12's [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs) is the model:
+
+1. **One reader per delta term.** For `ΔV = ΔR ⋈ S⁺ + R⁻ ⋈ ΔS`, a reader of `S` after the transaction (driven by `ΔR`) and a reader of `R` before it (driven by `ΔS`); `ΔR` and `ΔS` are the `Dlt` rows of the two streams. A view with no join of derived rows needs no hook: `visit` is `route` of its readers.
+2. **A `ColQuery` in the one scan.** The query holds its readers and the `Delta` of each driving stream; the state's `collect` scans every query together, so a position's payloads of `Old` are decoded once for all keepers, and the sealed readers join the state's collected readers (`CollectedReaders`).
+3. **A predicate without a substitution parameter** ([decisions.md](decisions.md#2026-12-04-a-predicate-without-a-substitution-parameter-stays-in-the-maintained-view)) goes in the circuit, below the join, for both inputs, and in the driving-side reader's `requests_row` ([the request filter](shared-traversal.md#the-request-filter)), so it requests no partner for a row the predicate drops. The partner side cannot be gated.
+4. **The circuit.** One more join on the view circuit's input handles (`TrieInputs` gains the two driving deltas), registered in the catalog beside the first view.
+5. **Native.** One more `CREATE MATERIALIZED VIEW` in the native view circuit's SQL, whose tables widen to the union of the views' columns, not to all of the index's. Regenerate (`generate.sh`).
+6. **The driver.** A row type and a reference evaluator per view; the checks, `republish`, and the transcripts name each view (a transcript entry is one object per view).
+7. **Measurement.** The views run in one transaction, so the view phase is one number, and the splittable counters are the readers' (requests, filtered entries, keys kept, values taken). Bump the measurement version and say what changed in the image sources.
+
 ## Open questions
 
 These are not decided. Record each answer in [decisions.md](decisions.md), or in the harness's

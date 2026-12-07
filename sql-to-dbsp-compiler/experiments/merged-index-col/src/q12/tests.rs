@@ -167,7 +167,7 @@ fn delta_v12(state: &Q3State, driving: Q12DrivingDeltas) -> Result<BTreeMap<V12R
         (),
         lines_delta
             .iter()
-            .map(|(node, line, weight)| Tup2(Tup2(node.clone(), line.clone()), *weight))
+            .map(|(node, line, weight)| Tup2(Tup2(*node, line.clone()), *weight))
             .collect(),
     );
     let orders_after = state.q12_orders_after(&snap(passing_lines))?;
@@ -637,9 +637,16 @@ proptest! {
 // ---- One scan for both queries ----
 
 /// The nodes and values a reader ended with: its requests and its partner rows.
-fn reader_state<R: ReaderDefinition>(
-    reader: &SealedReader<R>,
-) -> (Vec<Vec<u8>>, Vec<(R::Key, R::Val, i64)>) {
+type ReaderState<R> = (
+    Vec<Vec<u8>>,
+    Vec<(
+        <R as ReaderDefinition>::Key,
+        <R as ReaderDefinition>::Val,
+        i64,
+    )>,
+);
+
+fn reader_state<R: ReaderDefinition>(reader: &SealedReader<R>) -> ReaderState<R> {
     (requests_of(reader), tuples(&reader.partner()))
 }
 

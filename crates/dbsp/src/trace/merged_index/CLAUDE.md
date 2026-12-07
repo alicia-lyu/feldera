@@ -126,7 +126,7 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 
 | Symbol | Role |
 | --- | --- |
-| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta` |
+| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07) |
 | `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or the output of a join evaluated at routing |
 | `Delta<R>` | The driving delta; owned by the caller of `build_deltas`; `into_batch` moves it out |
 | `capture` | Reads `Dlt` once: touched groups, requests (through `DeltaReader`, implemented by `Reader`), and one decode per payload of each stream that some reader drives or reads in the after state; returns the decoded entries in `Captured` |
@@ -134,8 +134,11 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 | `route` / `Position` | Offers each position (a key of `Old`, of `Dlt`, or both) to the stored readers by folded key alone; reads and decodes `Old`'s payloads once, unfolds the key once, and gives each keeper its state's values (a before reader never keeps a key `Old` lacks). `Position::dlt` shows `Dlt`'s values without reading `Old` |
 | `RowBuilder` | Pushes rows straight into DBSP's builder an entry at a time (at most three rows of one folded key; reorders and consolidates within an entry, errors on entries out of order; no general sort; user decision of 2026-11-12) |
 | `Reader::into_sealed`, `SealedReader` | The finished requests and partner batch, `Sync`, so joins read with no lock |
+| `ReaderCounts` | Per reader and transaction: requests, driving entries the request filter dropped, entries kept, values taken (a decode shared by several readers counts for each that took it). `Reader::counts`, `SealedReader::counts` |
 
 A partner read errors on a delta key outside its reader's requests.
+
+The request filter (`requests_row`) runs in `capture`, which unfolds the entry's key and calls `unfold_delta` on each decoded value only for a reader that sets `FILTERS_REQUESTS`; an entry makes a request if any value passes. It drops requests, not driving-delta rows ([shared-traversal.md](../../../../../docs/design/merged-index/shared-traversal.md#the-request-filter)). A position's payloads are decoded once whole, whatever the number of keepers, not as the union of their requested columns ([decoding once](../../../../../docs/design/merged-index/shared-traversal.md#decoding-once-for-several-readers)). Tests: `reader::tests::a_request_filter_drops_the_entries_whose_rows_all_fail_it` and `a_reader_counts_the_keys_it_kept_and_the_values_it_took`.
 
 A reader's value must start with the trie's path fields below its request node, in trie order: its builder requires rows in ascending value order within a key, and the index delivers them in path order. MI_P's Lineitem value under `partkey` therefore starts with `l_suppkey` (the proptest of `merged-index-p/src/q14/tests.rs` found the bug without it).
 
@@ -144,7 +147,7 @@ before and after state is generic since measurement version 26 (decision of 2026
 reader needs no hook, since `route` gives it `Old`'s values and `Dlt`'s. An index-specific hook is
 needed only where rows are combined by a join rather than copied. Q3's hook (`Q3Query::visit` in
 `merged-index-col/src/q3.rs`) computes `J` (the customer after times the order after, and `ΔJ`);
-MI_P's Q14 needs none. Declaring join readers is still deferred:
+MI_P's Q14 and COL's Q12 need none. Declaring join readers is still deferred:
 [deferred.md](../../../../../docs/design/merged-index/deferred.md#generic-readers-before-and-after-state-and-declared-join-readers).
 
 ## Test filters

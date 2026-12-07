@@ -5,9 +5,10 @@ incremental circuit, and optionally with the reconstructed circuit that reads th
 Customer–Orders–Lineitem (COL) merged index instead of four integrator traces. `V3` carries the
 identities and payloads Q3 needs before its residual filters, revenue aggregation, ranking, limit,
 and projection. [query.sql](query.sql) has one predicate-free materialized view and no intermediate
-view or join hint. The native view circuit also maintains `V12`, Q12's view (Orders ⋈ Lineitem
-with its parameter-free predicate), from the same tables, which hold the union of Q3's and Q12's
-columns. Its reconstructed side is pending.
+view or join hint. The view circuit also maintains `V12`, Q12's view (Orders ⋈ Lineitem with its
+parameter-free predicate), from the same tables, which hold the union of Q3's and Q12's columns.
+Both modes maintain both views in one transaction from one scan, and a transcript entry has one
+object per view.
 
 ## Two chained circuits
 
@@ -20,11 +21,12 @@ cache (`Runtime::init_circuits`, measurement version 6):
   delta stream that the catalog registers for each input map, is exactly the change to the base
   relations, with complete rows for deletions.
 - **View circuit** ([q3.sql](q3.sql), crate `q3-view-circuit`). The same tables without keys (Z-set
-  inputs) and `V3`. The driver feeds it the net delta, so it maintains `V3` and nothing else.
+  inputs), `V3`, and `V12`. The driver feeds it the net delta, so it maintains these two views and
+  nothing else.
   This is the native view circuit. The reconstructed build replaces it with the hand-written
   `q3-trie-view-circuit`, whose inputs are keyed by their full trie paths and come from `Dlt`.
 
-[query.sql](query.sql) remains the logical definition: keyed tables plus `V3`. The merged-index
+[query.sql](query.sql) remains the logical definition: keyed tables plus `V3` (`V12`'s definition is in [q3.sql](q3.sql)). The merged-index
 module is generated from its schema.
 
 In reconstructed mode the harness also maintains the merged index (`ManualIndex`) on an auxiliary

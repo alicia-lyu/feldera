@@ -17,7 +17,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
   replaces a row is a `-1` of the old row and a `+1` of the new one, and a deletion
   carries the complete old row.
 - **View circuit** (`q3-view-circuit/`, from [q3.sql](q3.sql)). It has the same tables
-  without keys, so they are Z-set inputs (`add_input_zset`), and it has `V3`. The
+  without keys, so they are Z-set inputs (`add_input_zset`), and it has `V3` and, since measurement version 27, `V12` (Q12's view). The rest of this note describes `V3`'s joins; its captures and tally were made before `V12` joined the circuit. The
   driver feeds it the base circuit's net delta, with complete rows for deletions.
   This forwarding is harness overhead: a single DBSP circuit passes deltas between
   views as in-memory streams, so the JSON hop has no counterpart in a deployed
@@ -25,7 +25,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
   The reconstructed view circuit is hand-written (`q3-trie-view-circuit`). Everything below, from the
   compiler-expanded graph to the generated joins, describes the generated (native) view circuit.
 
-The driver times the two circuits separately, so `q3_ms` is the view circuit's transaction
+The driver times the two circuits separately, so `views_ms` is the view circuit's transaction, for both views
 (`ivm_ms` adds `delta_ms`, the preparation of its input delta) and `base_ms` is the base circuit plus, in reconstructed mode, the merged index's upkeep;
 [MEASUREMENT.md](MEASUREMENT.md) defines the phases.
 The runtime graphs captured before the split (under `target/q3-circuit-exports/`) show

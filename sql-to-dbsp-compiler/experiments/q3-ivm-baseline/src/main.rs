@@ -3896,10 +3896,13 @@ mod reconstructed_tests {
         )?;
         assert_eq!(stats.view_rows, Some(1));
         assert_eq!(stats.transactions, 5);
-        // The view circuit has no historical join traces, and the base circuit has no joins.
+        // The view circuit has no historical join traces (the check covers `V12`'s join too, which
+        // is in the same graph), and the base circuit has no joins.
         let graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!graph.contains("shard_accumulate_trace"));
         assert!(graph.contains("JoinTrace"));
+        // The three joins read their partners from readers: `J`, `V3`'s and `V12`'s.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 3);
         let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!base_graph.contains("JoinTrace"));
         Ok(())

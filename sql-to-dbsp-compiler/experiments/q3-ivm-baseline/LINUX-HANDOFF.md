@@ -357,7 +357,7 @@ python3 measure.py \
 - **Pressure, two ways.** `refreshes[].memory_pressure` is DBSP's level, and `cgroup.delta` (`pgscan`, `pgsteal`, `workingset_refault_*`, `memory.events max`) is the kernel's. Report them apart.
 - **The version and fallbacks.** `measurement_version` is 23, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
 - **The arm.** `configuration.index_prefix_filter` is on, and `configuration.memtable_mib`, `memory_model`, `compaction_memory` and `compaction_jobs` are as asked. The runner checks this too.
-- **The phases.** `delta_ms`, `q3_ms`, `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
+- **The phases.** `delta_ms`, `views_ms`, `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
 - **Reads and spines.**
   - the run reads per owner;
   - `filtered_probes` and `filtered_prefix_probes`;
@@ -406,7 +406,7 @@ python3 summarize.py "$R5_OUT"/campaign-*/manifest.json --out "$R5_OUT/summary"
   - `manifest.revision`;
   - `git_status_short`, which must be empty: don't edit the checkout during a campaign, and use a separate worktree for edits;
   - `measurement_version`, `storage_device`, and the arm's `configuration`.
-- **Timing.** Per refresh: `delta_ms`, `q3_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized.
+- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized.
 - **Reads, writes and spines.** The run reads as `summarize.py` prints them, `block_expansions`, the per-phase and spine tables of `compare_arms.py`, and for diagnostics runs the `spill_kinds.py` table.
 - **Pressure** per refresh, in both modes.
 - **Paths** of the manifests and of `summary.md`. The raw artifacts stay on the machine.

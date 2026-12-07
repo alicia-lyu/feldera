@@ -1,6 +1,6 @@
 # Maintenance measurement (R5)
 
-R5 compares two ways of maintaining `V = Customer ⋈ Orders ⋈ Lineitem` under the same refreshes, with file-backed state:
+R5 compares two ways of maintaining `V3 = Customer ⋈ Orders ⋈ Lineitem` (Q3's view) and, since version 27, `V12 = Orders ⋈ σ(Lineitem)` (Q12's view, [below](#the-view-circuit-holds-two-views)) under the same refreshes, with file-backed state:
 
 - **Native:** Feldera's own traces.
 - **Merged-index** (reconstructed mode): the joins read the Customer–Orders–Lineitem (COL) merged index instead of four traces ([reconstruction.md](../../../docs/design/merged-index/reconstruction.md)).
@@ -171,7 +171,7 @@ Both runs qualify, and `memory.events max` is 0. Refreshes 2 to 6, per transacti
 - **Base (amortized).** `base_ms` p50 was 3.4 (RF1) and 8.0 (RF2) native, and 3.8 and 15.5 merged-index. The eviction took 5.5 to 6 ms per transaction, which is in `total_ms` but in neither phase.
 
 **What spills at `critical` pressure** (`circuit/runtime.rs`):
-- **An inserted run.** From `high`, `min_insert_storage_bytes` is 0. This covers the base tables, native's traces and `V`, and merged-index's `Dlt` run and `V`.
+- **An inserted run.** From `high`, `min_insert_storage_bytes` is 0. This covers the base tables, native's traces and its views, and merged-index's `Dlt` run and its views (`V3`; `V12` too from version 27).
 - **A merge output.** From `moderate`, `min_merge_storage_bytes` is 0.
 - **A run passed between operators within a step.** At `critical`, `min_step_storage_bytes` is 0. The run is built straight into a file, and that file is dropped at the end of the step.
 
@@ -590,6 +590,17 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-{scattered-k10-v23,clustered-k10-v23-uu
 - The `.tbl` inputs are read with `BufReader` over `File`, so they use the page cache. The runner evicts them inside the run's cgroup, so their reads are charged to it.
 - `FBuf::ALIGNMENT` is 512 (`crates/storage/src/fbuf.rs`). A 4Kn disk, tmpfs or an overlay filesystem may fail. Use local ext4 or xfs.
 
+## The view circuit holds two views
+
+From version 27 the view circuit maintains Q3's `V3` and Q12's `V12` in one transaction (user decisions of 2026-12-04 and 2026-12-07, [DECISIONS.md](DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07)). What that changes in what the report means:
+
+- **The view phase is one number.** `views_ms` times both views, and `ivm_ms = delta_ms + views_ms`. Reads cannot be split per view either: the native operators' reads are under `query` and `partner_trace`, and the reconstructed session's under `merged_index`, whichever view's join made them. The scan's positions and seeks are shared by the two views. Per-reader counters can be split, and `reader_counts` reports them per view.
+- **The `shard_accumulate_trace` check covers `V12`.** The reconstructed circuit has no historical join traces, and the driver refuses a run whose view circuit's graph holds `shard_accumulate_trace` (`q3_graph.contains(...)` in `run`); both views' joins are in that one graph, and the worked-transaction test asserts the graph holds three snapshot-reader joins (`J`, `V3`, `V12`) and no `shard_accumulate_trace`.
+- **Which native indexes `ShareIndexes` merged.** None between the views. The generated native circuit (`q3-view-circuit/src/lib.rs`, from `q3.sql`, optimization level 2) holds five index operators: `Customer` by `c_custkey`; `Orders` by `o_custkey` (for `J`); `Lineitem` by `l_orderkey` with `V3`'s columns; `Orders` by `o_orderkey` with `o_orderpriority`; and `Lineitem` by `l_orderkey` with `V12`'s columns, below Q12's filter (`flat_map_index`). `V3`'s and `V12`'s indexes differ in key or in value columns, so no two were shared. `V12`'s join therefore has traces of its own, which the native checkpoint now saves.
+- **σ is applied as the compiler places it.** Native filters `Lineitem` below the `V12` join, so its `Lineitem` index holds only the lines that pass. Reconstructed applies σ to `ΔL` before the join and to each line of the partner `L⁻` inside it; the index holds every line, and `L⁻` decodes every line of a changed order to test σ (a caveat of an index shared by eleven queries). `O⁺` requests only the `ΔL` lines that pass σ, as native probes only those.
+- **New images.** The native checkpoint gains `V12`'s traces and the view circuit's tables widen to the union of Q3's and Q12's columns (`o_orderpriority`, `l_commitdate`, `l_receiptdate`, `l_shipmode`), and the reconstructed side changes `merged-index-col/src` and `q3-trie-view-circuit/src`: the image sources digest differs, so version 26 images are invalid. This change is under test (the views' costs are what the runs measure), so [the image-reuse rule](../../../docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test) does not apply.
+- **`V3`'s results are not comparable with version 26's.** Both modes now also maintain `V12`, so `views_ms`, the view reads and the sizes include it. Compare modes at version 27 only.
+
 ## Definitions
 
 - **The window.** Loading is setup and is excluded (it is a separate program since version 13). The measured window is the refreshes, from the first to the last refresh's cleanup.
@@ -659,7 +670,8 @@ The driver's JSON report (`src/main.rs`). `measure.py` rejects a report that fai
   - **In `summarize.py`:** `dbsp_operator_*` (every owner but the last two), `partner_trace_*` and `requested_slice_*`.
 - `index_session_counts`: the scan session's groups, cursor opens, logical seeks and steps, positions, payload decodes from `Old` and `Dlt`, and cancelled values.
 - `index_layout`: the runs and bytes, in file and memory, of the before view (`Old`) and the after view (`Old` + `Dlt`).
-- `profiled_cpu_ms`: the CPU profiler's step time of the base and view circuits. It cross-checks `base_ms` and `q3_ms`, and is not a phase. It leaves out the index upkeep and the scan session.
+- `profiled_cpu_ms`: the CPU profiler's step time of the base and view circuits (`base` and `views`; `q3` until version 26). It cross-checks `base_ms` and `views_ms`, and is not a phase. It leaves out the index upkeep and the scan session.
+- `reader_counts` (version 27; merged-index only, `null` in native): what each reader did, by view and reader (`V3`: `C+`, `O-`, `J+`, `L-`; `V12`: `O+`, `L-`): `requests` (distinct request prefixes at the end), `entries_filtered` (driving entries whose rows all failed the reader's request filter, so they made no request), `keys_kept` (entries kept), and `values_taken` (values taken from decoded payloads; a decode shared by several readers counts for each that took it, so the sum over readers can exceed the session's `payload_decodes_old`). It is also in `sequence`, summed. The scan's positions, seeks and run reads are shared by the views and cannot be split; these counters can.
 - `block_expansions`: storage-level rebuilds of encoded data blocks on cache misses, per thread (`view_worker`, `driver`, `index_upkeep`) and owner. They are not item decodes ([storage-layout.md](../../../docs/design/merged-index/storage-layout.md#prefix-truncation-on-the-read-path)).
 - `run_counts`, from `dbsp::storage::diagnostics::spine_run_counts`:
   - **Per spine:** runs after each transaction (minimum, median, maximum), runs at the start and the end, runs per level, and merges with their real and CPU time.
@@ -705,8 +717,8 @@ These are current since version 11. The history of each phase is in the [appendi
 | `index_ms` | A part of `base_ms`, never added again: completing and appending `Dlt` to the merged index, and taking its snapshot, on the index's thread. Zero in native mode. |
 | `forward_ms` | Reading the base circuit's net delta (`workload::net_delta`), the same in both modes. This is harness overhead, since one deployed circuit passes deltas as streams; it is in neither phase. |
 | `delta_ms` | A part of `ivm_ms`: preparing the view circuit's transaction delta. Native converts the net delta into input rows; merged-index builds `ΔC`, `ΔO` and `ΔL` from `Dlt` and hands them over. The two operations are not identical, so compare with and without it. |
-| `q3_ms` | The view circuit's transaction, plus the scan session's collection in merged-index mode. |
-| `ivm_ms` | `delta_ms + q3_ms`. A transaction's latency figure. |
+| `views_ms` | The view circuit's transaction, which maintains `V3` and `V12` together, plus the scan session's one collection in merged-index mode. The two views run in one transaction, so their time cannot be split (it was `q3_ms` until version 26, when the circuit held `V3` alone). |
+| `ivm_ms` | `delta_ms + views_ms`. A transaction's latency figure. |
 | `base_eviction_ms` | Evicting the base tables' blocks after the base transaction: in `total_ms`, in neither phase. |
 | `publication_cleanup_ms` | Snapshot publication and release, and driver cleanup. |
 | Foreground ms | Sum of the refreshes' wall times, every phase above included. |
@@ -857,4 +869,5 @@ Each version changed what the report means. `measure.py` and `summarize.py` acce
 - **23** (2026-12-03). The settled arms leave the runner: it always passes prefix truncation, value-header elision and the index prefix filter, and under `budgets` offers only the compaction pool (no `--compaction-memory`). The driver drops `--session-pass` and `configuration.session_pass` and always seeks. No image source changed, so version 22 images are reused.
 - **24** (2026-12-03). COL's payloads widen to the union of the eleven COL queries' columns (`merged-index-col/schema.sql`); the columns Q3's tables lacked were placeholders until version 25. `col.mi`, `schema.sql`, `merged-index-col/src` and `reconstruction.rs` changed, and `ImageManifest::FORMAT` is 2 (the side store of orphan lines is packed bytes), so new images. Results of version 23 and earlier are on the narrow payload.
 - **25** (2026-12-03). Q3's base tables carry COL's full columns (`base.sql` copies the three tables of `merged-index-col/schema.sql`, which a test enforces), with real dbgen values; the placeholders are gone. The image sources change in both modes: `base.sql`, `src/data.rs` (now in `IMAGE_SOURCE_PATHS`, since the load parses the new columns), `workload.rs`, `base_state.rs` and `reconstruction.rs`. Stored bytes change in both modes, so the change is not orthogonal to size and I/O measurements: new images. The view circuit (`q3.sql`), `query.sql` and the transcripts are unchanged.
+- **27** (2026-12-07). Q12's view `V12` joins `V3` in the view circuit and in the one scan (decisions of 2026-12-04 and 2026-12-07). `q3_ms` is renamed `views_ms` and the profiler's `q3` is `views`, since the two views run in one transaction; each refresh and the sequence gain `reader_counts`; transcripts nest one object per view. The view circuit's tables, the native checkpoint, `merged-index-col/src` and `q3-trie-view-circuit/src` change, so new images; not run yet. See [the view circuit holds two views](#the-view-circuit-holds-two-views).
 - **26** (2026-12-07). The merge of `Old` with `Dlt` for the after-state readers moves into the scan (decision of 2026-12-04): the session's `cursor_opens` is two, `positions` and `logical_steps` include the keys that only `Dlt` holds, the routing reads no driving delta (the collecting thread's `requested_slice` reads are zero), and `delta_ms` times the capture of `Dlt` plus the build of the driving deltas after the scan. The merged-index sources are image sources, so version 25 images are not reusable for size or device-byte claims; the transcripts are unchanged.
