@@ -29,7 +29,7 @@ cache (`Runtime::init_circuits`, measurement version 6):
 [query.sql](query.sql) remains the logical definition: keyed tables plus `V3` (`V12`'s definition is in [q3.sql](q3.sql)). The merged-index
 module is generated from its schema.
 
-In reconstructed mode the harness also maintains the merged index (`ManualIndex`) on an auxiliary
+In reconstructed mode the driver also maintains the merged index (`ManualIndex`) on an auxiliary
 thread of the same runtime. Its upkeep is base maintenance, so base and IVM are always reported side
 by side. The phase fields, the transaction order, and the contracts that the code enforces are in
 [CLAUDE.md](CLAUDE.md). The prototype makes no performance-gain or hard-memory-cap claim.
@@ -38,12 +38,12 @@ by side. The phase fields, the transaction order, and the contracts that the cod
 
 | Topic | File |
 | --- | --- |
-| Harness map, contracts, commands, verification | [CLAUDE.md](CLAUDE.md) |
+| Driver map, contracts, commands, verification | [CLAUDE.md](CLAUDE.md) |
 | What R5 measures, report fields, the pending Linux campaign | [MEASUREMENT.md](MEASUREMENT.md) |
 | Running the pilot and campaign on a fresh Linux machine | [LINUX-HANDOFF.md](LINUX-HANDOFF.md) |
 | The generated native circuit and its state reads | [CIRCUIT.md](CIRCUIT.md) |
-| Harness and measurement decisions, dated | [DECISIONS.md](DECISIONS.md) |
-| Rules for any merged index and harness | [../CLAUDE.md](../CLAUDE.md) |
+| Driver and measurement decisions, dated | [DECISIONS.md](DECISIONS.md) |
+| Rules for any merged index and its driver | [../CLAUDE.md](../CLAUDE.md) |
 | Design, R1–R5 status, dated smoke results | [design README](../../../docs/design/merged-index/README.md), [history.md](../../../docs/design/merged-index/history.md) |
 | The COL library | [merged-index-col](../merged-index-col/README.md) |
 

@@ -8,7 +8,7 @@ R5 compares two ways of maintaining `V3 = Customer ⋈ Orders ⋈ Lineitem` (Q3'
 This file says what is measured, which dimensions are decided and which are still measured, and what the results are.
 
 - **The commands** are in [LINUX-HANDOFF.md](LINUX-HANDOFF.md).
-- **Harness details** are in [CLAUDE.md](CLAUDE.md).
+- **Driver details** are in [CLAUDE.md](CLAUDE.md).
 - **Decisions** are in [DECISIONS.md](DECISIONS.md), with generic ones in [decisions.md](../../../docs/design/merged-index/decisions.md).
 - **History.** macOS smoke results (versions 2 to 11) and the record-size investigation are in [history.md](../../../docs/design/merged-index/history.md).
 - **Raw artifacts** stay on the machine that ran them.
@@ -565,6 +565,8 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-{scattered-k10-v23,clustered-k10-v23-uu
 
 **The first Linux host expired on 2026-11-21.** Every `/mnt/ssd/...` artifact path in this file is gone with it; the tables here are the record. A new host starts from [LINUX-HANDOFF.md](LINUX-HANDOFF.md#quick-start-for-an-agent), with new inputs and images.
 
+**The Linux campaign runs version 27:** the K = 10 cross below on `images-v27` and `images-v27-uuid`, both views maintained, not run yet ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)). Its arm files in `linux/arms/` keep their version 23 tags by the user's choice; the Linux agent retags them locally. Version 23 results on this page are the narrow-payload record and do not compare with it.
+
 **Settings of every run.** These are the decided settings above, on the SSD:
 - arm A-seek, with prefix truncation, value-header elision and the index prefix filter on, and the seek pass;
 - cgroup `memory.max` 1 GiB with swap 0;
@@ -715,7 +717,7 @@ These are current since version 11. The history of each phase is in the [appendi
 | `checks_input_preparation_ms` | Operational checks, workload statistics, logical-row conversion, and circuit input serialization. |
 | `base_ms` | Base maintenance: the base circuit's transaction plus, in merged-index mode, `index_ms`. |
 | `index_ms` | A part of `base_ms`, never added again: completing and appending `Dlt` to the merged index, and taking its snapshot, on the index's thread. Zero in native mode. |
-| `forward_ms` | Reading the base circuit's net delta (`workload::net_delta`), the same in both modes. This is harness overhead, since one deployed circuit passes deltas as streams; it is in neither phase. |
+| `forward_ms` | Reading the base circuit's net delta (`workload::net_delta`), the same in both modes. This is driver overhead, since one deployed circuit passes deltas as streams; it is in neither phase. |
 | `delta_ms` | A part of `ivm_ms`: preparing the view circuit's transaction delta. Native converts the net delta into input rows; merged-index builds `ΔC`, `ΔO` and `ΔL` from `Dlt` and hands them over. The two operations are not identical, so compare with and without it. |
 | `views_ms` | The view circuit's transaction, which maintains `V3` and `V12` together, plus the scan session's one collection in merged-index mode. The two views run in one transaction, so their time cannot be split (it was `q3_ms` until version 26, when the circuit held `V3` alone). |
 | `ivm_ms` | `delta_ms + views_ms`. A transaction's latency figure. |
