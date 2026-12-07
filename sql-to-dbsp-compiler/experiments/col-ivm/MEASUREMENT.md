@@ -27,6 +27,9 @@ Nothing here infers an unmeasured quantity.
 ## Current state
 
 - **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. It has run on Linux since 2026-12-07, and no results are recorded yet.
+  - **The host** is the second CloudLab node (Ubuntu, kernel 6.8.0, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD and Toshiba AL14SEB120N hard disk, both with 512-byte sectors). It expires at **2026-12-08 13:10** (local time), and its raw artifacts go with it. Each result is recorded here as it lands.
+  - **Order.** The runs come from revision `909bf06cd`: release builds, `images-v27`, then `images-v27-uuid`. Then all 8 timed pilots run (dbgen clustered, dbgen scattered, uuid clustered, uuid scattered; stock, then budgets-m64, in each), and only then the 8 `--diagnostics` reruns in the same order. A driver script outside the checkout runs it all (`/mnt/ssd/r5-arms/cross-v27.sh`), with the arms files retagged locally to `v27-*`.
+  - **If the host expires first,** the cells still marked pending below need a new Linux host. That host rebuilds the inputs and both image sets ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)) and runs only the missing pilots.
 - **Its baseline** is the version 23 K = 10 cross in [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05). The two do not compare: the payloads are wide and two views are maintained.
 - **Undecided:** K = 100 and 1,000 (the user, 2026-12-07).
 - **Not run:** the hard-disk probe.
