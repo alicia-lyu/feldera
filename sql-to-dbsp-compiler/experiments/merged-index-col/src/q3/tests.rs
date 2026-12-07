@@ -11,7 +11,7 @@ use dbsp::{
     dynamic::{DowncastTrait, DynData, Erase},
     storage::attribution::Component,
     trace::{
-        merged_index::{Pass, ScanSession, SessionCounts},
+        merged_index::{DecodedEntry, MergedIndexDefinition, Pass, ScanSession, SessionCounts},
         with_read_owner, Batch, BatchLocation, BatchReader as DynamicBatchReader,
         BatchReaderFactories, Builder, Cursor, OrdIndexedWSetFactories, RunReads, WithSnapshot,
     },
@@ -1197,19 +1197,11 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
         state.publish(old, Arc::new(dlt)).unwrap();
 
         let (driving, collecting, collecting_other) = collect_reads_of(&state, Pass::Seek);
-        // The routing's reads of the driving deltas `ΔC` and `ΔO`, which it merges forward
-        // alongside the scan, are the requested-slice owner's: each cursor lands on its first
-        // key (2 key reads), and customer 5's rows are read (`ΔC`'s two and `ΔO`'s one, 3 value
-        // and 3 weight reads). No seek, and nothing is left to the default owner.
-        assert_eq!(
-            collecting_other,
-            RunReads {
-                memory_key_reads: 2,
-                memory_value_reads: 3,
-                memory_weight_reads: 3,
-                ..RunReads::default()
-            }
-        );
+        // The routing no longer reads the driving deltas `ΔC` and `ΔO`: it takes `Dlt`'s values
+        // from the scan, where the capture decoded them once, so the requested-slice owner and
+        // every owner but the index's read nothing here (they read 2 keys, 3 values and 3
+        // weights of `ΔC` and `ΔO` before the overlay moved into the scan).
+        assert_eq!(collecting_other, RunReads::default());
 
         let DrivingDeltas {
             customers: customers_delta,
@@ -1268,15 +1260,22 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
         // One group, c5, and every entry of it is kept: `ΔO` requests c5 (so
         // `C⁺` keeps c5), `ΔC` requests c5 (so `O⁻` keeps o3 and o4), and
         // `ΔJ` has a row at (5, 3), (5, 4), and (5, 5) (so `L⁻` keeps l7, l8,
-        // and l9). Six payloads are decoded, as when the group was buffered
-        // whole; five of `Dlt` (`ΔC` two, `ΔO` one, `ΔL` two), now in the
-        // capture. One cursor is opened, over `Old`: the session does not read
-        // `Dlt`.
+        // and l9). Six payloads of `Old` are decoded, as when the group was
+        // buffered whole; five of `Dlt` (`ΔC` two, `ΔO` one, `ΔL` two), in the
+        // capture, and never again.
         //
-        // Index reads: seven key decodes (the positions c5, o3, l7, l8, o4,
-        // l9, c6), six value and six weight decodes for the kept entries;
-        // memory: the memory run's first key (c7), and `Dlt`'s four keys, five
-        // values, and five weights, read by the capture.
+        // Two cursors are opened, over `Old`'s runs and over `Dlt`'s decoded
+        // entries (version 26; it was one before the overlay moved into the
+        // scan). The scan merges them in key order, so the keys that only `Dlt`
+        // holds are positions: o5, l10, and l11 join the seven of `Old` (c5, o3,
+        // l7, l8, o4, l9, c6), which makes ten positions and nine steps where
+        // there were seven and six. They are memory reads of the decoded
+        // entries: no key decode, no value or weight read.
+        //
+        // Index reads: seven key decodes (the positions of `Old`), six value and
+        // six weight decodes for the kept entries of `Old`; memory: the memory
+        // run's first key (c7), and `Dlt`'s four keys, five values, and five
+        // weights, read by the capture.
         let report = state.finish().unwrap();
         assert_eq!(report.run_reads, collecting);
         // The collecting thread's reads, per owner: the index's, the routing's under the
@@ -1296,10 +1295,10 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
             report.counts,
             SessionCounts {
                 groups: 1,
-                cursor_opens: 1,
+                cursor_opens: 2,
                 logical_seeks: 0,
-                logical_steps: 6,
-                positions: 7,
+                logical_steps: 9,
+                positions: 10,
                 payload_decodes_old: 6,
                 payload_decodes_dlt: 5,
                 cancelled: 0,
@@ -1348,7 +1347,7 @@ fn finish_returns_each_transactions_session_reads() {
 }
 
 /// Collecting leaves no read to the default owner on the collecting thread: the capture of
-/// `Dlt` is the index's, and the routing's merge of the driving deltas is the requested slice's.
+/// `Dlt` is the index's, and no other owner reads.
 #[test]
 fn collect_leaves_zero_query_reads_on_the_collecting_thread() {
     let state = published_state(
@@ -1375,32 +1374,45 @@ fn collect_leaves_zero_query_reads_on_the_collecting_thread() {
         RunReads::default()
     );
     assert!(reads.driver_reads[Component::MergedIndex as usize].memory_key_reads > 0);
-    // The routing merged `ΔC` and `ΔO` forward: reads, and no seek.
-    let slice = reads.driver_reads[Component::RequestedSlice as usize];
-    assert!(slice.memory_key_reads > 0);
-    assert_eq!(slice.seeks, 0);
+    // The routing no longer merges `ΔC` and `ΔO` forward: `Dlt`'s values come from the scan,
+    // so the requested-slice owner reads nothing while collecting.
+    assert_eq!(
+        reads.driver_reads[Component::RequestedSlice as usize],
+        RunReads::default()
+    );
 }
 
 /// What a scan of the touched groups saw: per group, the positions and the
-/// payloads decoded.
+/// payloads of `Old` decoded.
 type Scanned = Vec<(Vec<u8>, usize, usize)>;
 
-/// Scans the touched groups, reading every entry, with the run reads of the
-/// merged index and of every other owner.
+/// A row as the decoded entry of `Dlt` that the capture makes of it: one value.
+fn decoded_entry((key, payload, weight): SourceRow) -> DecodedEntry<Payload> {
+    DecodedEntry {
+        folded: CustomerOrdersLineitemDefinition::fold(&key)
+            .as_bytes()
+            .to_vec(),
+        values: vec![(payload, weight)],
+    }
+}
+
+/// Scans the touched groups of `old` and the decoded entries of `Dlt`, reading
+/// every entry, with the run reads of the merged index and of every other owner.
 fn scan_col(
     old: &SourceSnapshot,
+    dlt: &[DecodedEntry<Payload>],
     touched: &[Vec<u8>],
     pass: Pass,
 ) -> ((Scanned, SessionCounts), RunReads, RunReads) {
     run_reads_of(|| {
         with_read_owner(Component::MergedIndex, || {
             let mut session =
-                ScanSession::<CustomerOrdersLineitemDefinition>::new(old, touched, pass);
+                ScanSession::<CustomerOrdersLineitemDefinition>::new(old, dlt, touched, pass);
             let mut scanned = Vec::new();
             while let Some(group) = session.next_group() {
                 let (mut positions, mut payloads) = (0, 0);
                 while session.key().is_some() {
-                    payloads += session.take_and_decode().unwrap().len();
+                    payloads += session.take_and_decode().unwrap().old.len();
                     positions += 1;
                     session.step();
                 }
@@ -1465,18 +1477,25 @@ fn the_passes_pass_untouched_groups_in_different_ways() {
         );
         let touched = [5, 8, 10].map(prefix_custkey).to_vec();
 
-        let ((seek_scanned, seek), seek_reads, seek_other) = scan_col(&old, &touched, Pass::Seek);
-        let ((step_scanned, step), step_reads, step_other) = scan_col(&old, &touched, Pass::Step);
+        // `Dlt` inserts customer c10, whom `Old` lacks: the one key of a group that only `Dlt`
+        // holds.
+        let dlt = [decoded_entry(customer(10, "NEW", 1))];
+
+        let ((seek_scanned, seek), seek_reads, seek_other) =
+            scan_col(&old, &dlt, &touched, Pass::Seek);
+        let ((step_scanned, step), step_reads, step_other) =
+            scan_col(&old, &dlt, &touched, Pass::Step);
 
         // The outputs are equal: the six entries of c5, the three of c8, and
-        // nothing of c10, which has no entry in `Old`.
+        // the one position of c10, which `Old` lacks and `Dlt` holds (no
+        // payload of `Old` is decoded there).
         assert_eq!(step_scanned, seek_scanned);
         assert_eq!(
             seek_scanned,
             vec![
                 (prefix_custkey(5), 6, 6),
                 (prefix_custkey(8), 3, 3),
-                (prefix_custkey(10), 0, 0),
+                (prefix_custkey(10), 1, 0),
             ]
         );
         for other in [seek_other, step_other] {
@@ -1484,7 +1503,7 @@ fn the_passes_pass_untouched_groups_in_different_ways() {
         }
         for counts in [seek, step] {
             assert_eq!(counts.groups, 3);
-            assert_eq!(counts.cursor_opens, 1);
+            assert_eq!(counts.cursor_opens, 2);
             assert_eq!(counts.payload_decodes_old, 9);
             assert_eq!(counts.cancelled, 0);
         }
@@ -1499,24 +1518,30 @@ fn the_passes_pass_untouched_groups_in_different_ways() {
         // - c8: the seek moves F from c6 and M from c7 (run seeks 2 and 3),
         //   landing on c8 (9); M is exhausted. The scan steps through o8 and
         //   l13 (10, 11) to c9 (12): 3 steps. Nothing is skipped.
-        // - c10: the seek moves F from c9 (run seek 4) past the end.
-        // 3 logical seeks, 4 run seeks, 9 steps, 12 positions; F decodes a key
-        // for each of them (the memory run decodes nothing, and the seek past
-        // the end lands on no key). The one memory key read is M's opening
-        // key; `Dlt` is not read.
+        // - c10: the seek moves F from c9 (run seek 4) past the end, and the
+        //   position is `Dlt`'s c10 (13), a key that no run holds. The scan takes
+        //   it and steps past it (1 step) to the end.
+        // 3 logical seeks, 4 run seeks, 10 steps, 13 positions; F decodes a key
+        // for each position but the last (the memory run decodes nothing, and
+        // `Dlt`'s c10 is a read of a decoded entry, not a key decode). The one
+        // memory key read is M's opening key; the decoded `Dlt` is not a run.
+        // Before version 26 `Dlt` was not in the scan: the seek past the end
+        // landed on no key, so there were 9 steps and 12 positions.
         assert_eq!(
             (seek.logical_seeks, seek.logical_steps, seek.positions),
-            (3, 9, 12)
+            (3, 10, 13)
         );
         assert_eq!(seek_reads, with_memory(reads(4, 0, 12, 9, 9), 1, 0, 0));
 
         // Step. Every key up to c9 and o9 is a position, 18 in all, and every
         // one is stepped past once: 18 steps and, F having 17 of the keys,
-        // 17 key decodes (c7 is in memory). No seek. The memory read is again
-        // M's opening key.
+        // 17 key decodes (c7 is in memory). The 18th step lands on `Dlt`'s c10,
+        // the 19th position, which the scan takes and steps past (the 19th
+        // step; before version 26 the 18th step ended the walk). No seek. The
+        // memory read is again M's opening key.
         assert_eq!(
             (step.logical_seeks, step.logical_steps, step.positions),
-            (0, 18, 18)
+            (0, 19, 19)
         );
         assert_eq!(step_reads, with_memory(reads(0, 0, 17, 9, 9), 1, 0, 0));
     });

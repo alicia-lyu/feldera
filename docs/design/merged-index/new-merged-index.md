@@ -39,7 +39,7 @@ MI_P needs its own versions of these. Use Q3's as models.
 | Q3 piece | Where | What it does |
 | --- | --- | --- |
 | `col.mi`, `generate.sh`, `src/generated.rs` | [`merged-index-col/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | The index definition, generated and committed |
-| Q3 readers, `Q3State`, the routing hook | same | The four partner reads `C⁺`, `O⁻`, `J⁺`, `L⁻`. The hook computes `J` and `ΔJ`, since generic `route` copies entries and has no notion of a join. [deferred.md](deferred.md) ("Generic readers") plans to replace the hook with declared join readers |
+| Q3 readers, `Q3State`, the routing hook | same | The four partner reads `C⁺`, `O⁻`, `J⁺`, `L⁻`. The hook computes `J` and `ΔJ`, since generic `route` has no notion of a join; the before and after state of a reader is generic since 2026-12-04 (`ReaderDefinition::STATE`), so an after reader needs no hook. [deferred.md](deferred.md) ("Generic readers") plans to replace what remains of the hook with declared join readers |
 | `q3-trie-view-circuit` | [`q3-ivm-baseline/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The hand-written view circuit, with `TrieInputs` input handles |
 | `ManualIndex`, `reconstruction::prepare`, `OrphanLines` | same | Index upkeep on an auxiliary thread; completing `Dlt` with the before and after owners of each change; the side store for rows that have no owner |
 | `base.sql`, `q3.sql`, `verify.sh`, `measure.py` | same | The base and native view circuits, the transcript comparison, and R5 measurement |

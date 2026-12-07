@@ -63,8 +63,11 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # always seeks (`configuration.session_pass` is gone); no storage file changes. 24 widens COL's
 # payloads to the union of the eleven COL queries' columns (decided 2026-12-03): new images. 25
 # widens Q3's base tables to the same columns with real values (decided 2026-12-03), so both
-# modes store them and the index's payloads carry no placeholders: new images.
-MEASUREMENT_VERSION = 25
+# modes store them and the index's payloads carry no placeholders: new images. 26 moves the
+# merge of `Old` with `Dlt` for the after-state readers from Q3's hook into the scan (`Dlt` is a
+# source of the scan's `RunMerge`); `delta_ms` times the capture of `Dlt` plus the build of the
+# driving deltas after the scan, and the merged-index sources change: new images.
+MEASUREMENT_VERSION = 26
 # The pool's limit on the merges open at once under `budgets`, DBSP's default
 # (`--compaction-jobs`). Compaction memory is the pool alone: the runner does not offer the
 # driver's `--compaction-memory charge`, which is deferred until `budgets` has been measured.

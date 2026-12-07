@@ -120,6 +120,7 @@ impl ReaderDefinition for BByA {
     type DeltaKey = u8;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(B);
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(A);
 
@@ -138,7 +139,8 @@ impl ReaderDefinition for BByA {
     }
 }
 
-/// Like `C⁺`: the `A` rows of the groups that `B` entries of `Dlt` touch, `(a, p)`.
+/// Like `C⁺`: the `A` rows of the groups that `B` entries of `Dlt` touch, `(a, p)`, after
+/// the transaction: `Old`'s rows and `Dlt`'s.
 struct AFromB;
 
 impl ReaderDefinition for AFromB {
@@ -148,6 +150,7 @@ impl ReaderDefinition for AFromB {
     type DeltaKey = u8;
     type DeltaVal = Tup2<u8, u8>;
     const PARTNER_STREAM: Option<u8> = Some(A);
+    const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(B);
 
@@ -176,6 +179,7 @@ impl ReaderDefinition for BAtPath {
     type DeltaKey = Tup2<u8, u8>;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(B);
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
 
@@ -197,6 +201,7 @@ impl ReaderDefinition for DerivedAtPath {
     type DeltaKey = Tup2<u8, u8>;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = None;
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(B);
 
@@ -218,6 +223,7 @@ impl ReaderDefinition for Reversing {
     type DeltaKey = u8;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(A);
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(A);
 
@@ -257,13 +263,14 @@ struct Collected {
     delta_b_by_a: Delta<BByA>,
     delta_a_from_b: Delta<AFromB>,
     delta_derived: Delta<DerivedAtPath>,
-    captured: Captured,
+    touched: Vec<Vec<u8>>,
     counts: SessionCounts,
 }
 
-/// Captures `dlt`, scans the touched groups of `old` once, and routes each
-/// position to the three stored readers. `b_at_path` has no driving stream, so
-/// the test asks for the `(a, b)` nodes that `requested_paths` lists.
+/// Captures `dlt`, scans the touched groups of `old` and `dlt` once, routes each
+/// position to the three stored readers, and then builds the driving deltas from the
+/// decoded entries. `b_at_path` has no driving stream, so the test asks for the
+/// `(a, b)` nodes that `requested_paths` lists.
 fn collect_all(
     old: &[Vec<Row>],
     dlt: &[Row],
@@ -287,16 +294,12 @@ fn collect_all(
     let mut delta_b_by_a = Delta::<BByA>::new()?;
     let mut delta_a_from_b = Delta::<AFromB>::new()?;
     let mut delta_derived = Delta::<DerivedAtPath>::new()?;
-    // `b_at_path` is driven by a join: requests only, and no delta to capture.
+    // `b_at_path` is driven by a join: requests only, and no delta to build.
     let captured = capture(
         &dlt,
-        &mut [
-            &mut Capture::new(&mut b_by_a, &mut delta_b_by_a),
-            &mut Capture::new(&mut a_from_b, &mut delta_a_from_b),
-            &mut Capture::new(&mut derived, &mut delta_derived),
-        ],
+        &mut [&mut b_by_a, &mut a_from_b, &mut b_at_path, &mut derived],
     )?;
-    let mut session = ScanSession::<Pairs>::new(&old, &captured.touched, pass);
+    let mut session = ScanSession::<Pairs>::new(&old, &captured.decoded, &captured.touched, pass);
     while session.next_group().is_some() {
         while session.key().is_some() {
             {
@@ -312,6 +315,10 @@ fn collect_all(
     let mut counts = session.counts();
     drop(session);
     counts.payload_decodes_dlt = captured.payload_decodes_dlt;
+    build_deltas(
+        captured.decoded,
+        &mut [&mut delta_b_by_a, &mut delta_a_from_b, &mut delta_derived],
+    )?;
     b_by_a.seal_partner()?;
     a_from_b.seal_partner()?;
     b_at_path.seal_partner()?;
@@ -324,7 +331,7 @@ fn collect_all(
         delta_b_by_a,
         delta_a_from_b,
         delta_derived,
-        captured,
+        touched: captured.touched,
         counts,
     })
 }
@@ -464,6 +471,7 @@ fn a_reader_checks_its_definition_against_the_trie() {
         type DeltaKey = u8;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(A);
+        const STATE: PartnerState = PartnerState::Before;
         const REQUEST_DEPTH: usize = 2;
         const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
     }
@@ -483,6 +491,7 @@ fn a_reader_checks_its_definition_against_the_trie() {
         type DeltaKey = u8;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(9);
+        const STATE: PartnerState = PartnerState::Before;
         const REQUEST_DEPTH: usize = 1;
         const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
     }
@@ -512,7 +521,7 @@ fn stream_driven_readers_take_their_driving_deltas_and_requests_from_dlt() {
     ];
     let collected = collect_all(&old, &dlt, &[], Pass::Seek).unwrap();
 
-    assert_eq!(collected.captured.touched, [group_of(1), group_of(3)]);
+    assert_eq!(collected.touched, [group_of(1), group_of(3)]);
     // `BByA` is driven by the `A` entries: group 1. `AFromB` by the `B` entries: group 3.
     assert_eq!(requests_of(&collected.b_by_a), [group_of(1)]);
     assert_eq!(requests_of(&collected.a_from_b), [group_of(3)]);
@@ -581,7 +590,7 @@ fn no_driving_change_means_no_rows_and_no_payload_read() {
     let old = vec![vec![row(Key::A(1), 10, 1), row(Key::B(1, 1), 20, 1)]];
     for pass in [Pass::Seek, Pass::Step] {
         let collected = collect_all(&old, &[], &[], pass).unwrap();
-        assert!(collected.captured.touched.is_empty());
+        assert!(collected.touched.is_empty());
         assert!(partner_rows(&collected.b_by_a).is_empty());
         assert!(partner_rows(&collected.a_from_b).is_empty());
         assert!(requests_of(&collected.b_by_a).is_empty());
@@ -608,7 +617,9 @@ fn a_delta_row_conversion_that_goes_back_is_an_error() {
     let dlt: MergedIndexBatch = memory_run(&[row(Key::A(1), 1, 1), row(Key::A(2), 1, 1)]);
     let mut reversing = Reader::<Reversing>::new().unwrap();
     let mut delta = Delta::<Reversing>::new().unwrap();
-    let error = capture(&dlt, &mut [&mut Capture::new(&mut reversing, &mut delta)]).unwrap_err();
+    // The capture only decodes and notes requests; the delta is built after the scan.
+    let captured = capture(&dlt, &mut [&mut reversing]).unwrap();
+    let error = build_deltas(captured.decoded, &mut [&mut delta]).unwrap_err();
     assert!(error.contains("ascending order"), "{error}");
 }
 
@@ -623,6 +634,7 @@ fn a_conversion_error_stops_the_collection() {
         type DeltaKey = Tup2<u8, u8>;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(A);
+        const STATE: PartnerState = PartnerState::Before;
         const REQUEST_DEPTH: usize = 1;
         const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(A);
 
@@ -637,7 +649,8 @@ fn a_conversion_error_stops_the_collection() {
     let dlt: MergedIndexBatch = memory_run(&[row(Key::A(1), 1, 1)]);
     let mut wrong = Reader::<Wrong>::new().unwrap();
     let mut delta = Delta::<Wrong>::new().unwrap();
-    let error = capture(&dlt, &mut [&mut Capture::new(&mut wrong, &mut delta)]).unwrap_err();
+    let captured = capture(&dlt, &mut [&mut wrong]).unwrap();
+    let error = build_deltas(captured.decoded, &mut [&mut delta]).unwrap_err();
     assert!(error.contains("expected a B key"), "{error}");
 }
 
@@ -695,6 +708,69 @@ fn a_sealed_reader_keeps_its_requests_and_partner_and_is_sync() {
         sealed_rows(&already.into_sealed().unwrap()),
         vec![(Tup2(1, 2), 5, 3)]
     );
+}
+
+// ---- Before and after readers ----
+
+/// `Old` has `A(1)`, `A(2)`, and `B(1, 1)`. `Dlt` replaces `A(1)`, inserts `A(3)` and
+/// the `B` rows that request groups 1 to 3 of `AFromB`, and an `A` entry that
+/// drives `BByA` at groups 1 and 3. The after reader `AFromB` holds `Old`'s rows
+/// and `Dlt`'s (a replaced row consolidates to the new one, and a key only `Dlt`
+/// holds is a position of its own). The before reader `BByA` holds `Old`'s `B`
+/// rows only: it never sees a row of `Dlt`.
+#[test]
+fn an_after_reader_holds_olds_rows_and_dlts_and_a_before_reader_olds_alone() {
+    let old = vec![vec![
+        row(Key::A(1), 10, 1),
+        row(Key::B(1, 1), 11, 1),
+        row(Key::A(2), 20, 1),
+    ]];
+    let dlt = vec![
+        row(Key::A(1), 10, -1),
+        row(Key::A(1), 12, 1),
+        row(Key::B(1, 2), 14, 1),
+        row(Key::B(2, 1), 21, 1),
+        row(Key::A(3), 30, 1),
+        row(Key::B(3, 1), 31, 1),
+    ];
+    for pass in [Pass::Seek, Pass::Step] {
+        let collected = collect_all(&old, &dlt, &[], pass).unwrap();
+        assert_eq!(
+            requests_of(&collected.a_from_b),
+            [group_of(1), group_of(2), group_of(3)]
+        );
+        assert_eq!(
+            partner_rows(&collected.a_from_b),
+            vec![(1, 12, 1), (2, 20, 1), (3, 30, 1)],
+            "{pass:?}"
+        );
+        // Groups 1 and 3 have `A` entries in `Dlt`; group 1 alone has a `B` row in `Old`.
+        assert_eq!(requests_of(&collected.b_by_a), [group_of(1), group_of(3)]);
+        assert_eq!(
+            partner_rows(&collected.b_by_a),
+            vec![(1, Tup2(1, 11), 1)],
+            "{pass:?}"
+        );
+        // `Old`'s payloads decoded: A(1), A(2) for the after reader and B(1,1) for the
+        // before reader. `Dlt`'s: every entry here is driven or read after, once each.
+        assert_eq!(collected.counts.payload_decodes_old, 3, "{pass:?}");
+        assert_eq!(collected.counts.payload_decodes_dlt, 6, "{pass:?}");
+    }
+}
+
+/// An after reader keeps a key that only `Dlt` holds, and a `Dlt` weight that
+/// cancels `Old`'s leaves no row.
+#[test]
+fn an_after_row_that_dlt_cancels_leaves_nothing_and_a_dlt_only_row_is_kept() {
+    let old = vec![vec![row(Key::A(1), 10, 1)]];
+    let dlt = vec![
+        row(Key::A(1), 10, -1),
+        row(Key::B(1, 1), 5, 1),
+        row(Key::B(2, 1), 6, 1),
+        row(Key::A(2), 20, 2),
+    ];
+    let collected = collect_all(&old, &dlt, &[], Pass::Seek).unwrap();
+    assert_eq!(partner_rows(&collected.a_from_b), vec![(2, 20, 2)]);
 }
 
 // ---- Against a brute force ----
@@ -778,7 +854,7 @@ proptest! {
 
         let touched: BTreeSet<u8> = dlt_entries.keys().map(|(key, _)| group_value(key)).collect();
         prop_assert_eq!(
-            collected.captured.touched.clone(),
+            collected.touched.clone(),
             touched.iter().map(|a| group_of(*a)).collect::<Vec<_>>()
         );
 
@@ -822,8 +898,10 @@ proptest! {
             requests_of(&collected.a_from_b),
             b_groups.iter().map(|a| group_of(*a)).collect::<Vec<_>>()
         );
+        // `AFromB` reads the after state: `Old`'s rows and `Dlt`'s, summed.
         let expected_a_from_b: Vec<_> = old_entries
             .iter()
+            .chain(dlt_entries.iter())
             .filter_map(|((key, payload), weight)| match key {
                 Key::A(a) if b_groups.contains(a) => Some((*a, *payload, *weight)),
                 _ => None,
