@@ -565,7 +565,7 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-{scattered-k10-v23,clustered-k10-v23-uu
 
 **The first Linux host expired on 2026-11-21.** Every `/mnt/ssd/...` artifact path in this file is gone with it; the tables here are the record. A new host starts from [LINUX-HANDOFF.md](LINUX-HANDOFF.md#quick-start-for-an-agent), with new inputs and images.
 
-**The Linux campaign runs version 27:** the K = 10 cross below on `images-v27` and `images-v27-uuid`, both views maintained, not run yet ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)). Its arm files in `linux/arms/` keep their version 23 tags by the user's choice; the Linux agent retags them locally. Version 23 results on this page are the narrow-payload record and do not compare with it.
+**The Linux campaign runs version 27:** the K = 10 cross below on `images-v27` and `images-v27-uuid`, both views maintained, running since 2026-12-07 with no results recorded yet ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)). Its arm files in `linux/arms/` keep their version 23 tags by the user's choice; the Linux agent retags them locally. Version 23 results on this page are the narrow-payload record and do not compare with it.
 
 **Settings of every run.** These are the decided settings above, on the SSD:
 - arm A-seek, with prefix truncation, value-header elision and the index prefix filter on, and the seek pass;
