@@ -79,9 +79,15 @@ pub struct Placement {
 
 ## `RunMerge`
 
-A merging cursor over the runs of one index snapshot. `step` and `seek` read no value or weight;
-`key` is the merged key, already read. `take` sums weights per value and counts the values that
-cancelled. Untouched positions therefore cost a key decode and nothing else.
+A merging cursor over the runs of one index snapshot and, optionally, the decoded entries of `Dlt`
+(`RunMerge::with_delta`; `RunMerge<'a, P>` is generic over the decoded payload type, `()` with no
+delta). `step` and `seek` read no value or weight; `key` is the smallest key of both sources,
+already read. A key that only `Dlt` holds is a position like any other (`holds_old`, `holds_delta`,
+`delta_values` say which source holds it and read nothing). `take` is tagged (`Taken::Old`,
+`Taken::Dlt`): it sums the runs' weights per value, counts the values that cancelled, and hands
+over `Dlt`'s decoded values apart and unsummed with `Old`'s, since the after state is the
+unconsolidated sum (`prop:overlay`). Untouched positions therefore cost a key decode and nothing
+else, and a position that only `Dlt` holds costs no run read.
 
 `seek_group(prefix)` (with `RunMerge::with_group_prefix`) asks each run behind the group whether it
 can hold it (`Batch::maybe_contains_prefix`) and parks those that cannot; `key` then ends at the
@@ -92,22 +98,26 @@ the snapshot's `filter_spec`; a spine without one is sought run by run, as befor
 
 ## `ScanSession<D: MergedIndexDefinition>`
 
-One session per transaction: a cursor over the touched groups of `Old`, schema-independent and bound
-to its definition (`D::TRIE`, `D::decode_payload`). It buffers nothing and calls nothing back. It
-never sees `Dlt`: `ScanSession::new(old, touched, pass)` takes the sorted touched group prefixes
-that `reader::capture` built.
+One session per transaction: a cursor over the touched groups of `Old` and of `Dlt`'s decoded
+entries, schema-independent and bound to its definition (`D::TRIE`, `D::decode_payload`). It
+buffers nothing and calls nothing back. It decodes nothing of `Dlt`:
+`ScanSession::new(old, dlt_decoded, touched, pass)` takes the decoded entries and the sorted
+touched group prefixes that `reader::capture` built.
 
 | Operation | Effect |
 | --- | --- |
 | `next_group` | Positions at the next touched group, once per group |
 | `key` | The merged key if it starts with the group, else nothing; no value or weight read |
-| `take_and_decode` | Sums weights and decodes the payload; the caller calls it only for a kept entry |
+| `in_old`, `in_dlt`, `dlt_values` | Which sources hold the key, and `Dlt`'s decoded values there; no read |
+| `take_and_decode` | Sums `Old`'s weights and decodes its payloads (`Decoded.old`); hands over `Dlt`'s decoded values apart (`Decoded.dlt`). The caller calls it only for a kept entry |
 | `step` | Next entry; the range is scanned contiguously, with no skips |
 
 - `Pass::{Seek, Step}` is the one knob: pass the untouched groups between two touched ones by one
   logical seek, or by stepping through their entries. A group read has no exact-key probe.
-- `SessionCounts`: `groups`, `cursor_opens`, `logical_seeks`, `logical_steps`, `positions`,
-  `payload_decodes_old` (kept entries), `payload_decodes_dlt` (filled in by `capture`), `cancelled`.
+- `SessionCounts`: `groups`, `cursor_opens` (two: `Old`'s runs and `Dlt`'s decoded entries),
+  `logical_seeks`, `logical_steps`, `positions` (keys of either source; one that only `Dlt` holds is a
+  memory read, no key decode), `payload_decodes_old` (kept entries of `Old`), `payload_decodes_dlt`
+  (filled in by `capture`), `cancelled`.
 
 ## Generic readers (`reader.rs`)
 
@@ -116,11 +126,12 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 
 | Symbol | Role |
 | --- | --- |
-| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta` |
+| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta` |
 | `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or the output of a join evaluated at routing |
-| `Delta<R>` | The driving delta; owned by the caller of `capture`; `into_batch` moves it out, `rows_at` borrows it |
-| `capture` | Reads `Dlt` once: touched groups, driving deltas, requests, one decode per entry |
-| `route` / `Position` | Offers each `Old` position to the stored readers by folded key alone; reads, decodes, and unfolds a kept entry once |
+| `Delta<R>` | The driving delta; owned by the caller of `build_deltas`; `into_batch` moves it out |
+| `capture` | Reads `Dlt` once: touched groups, requests (through `DeltaReader`, implemented by `Reader`), and one decode per payload of each stream that some reader drives or reads in the after state; returns the decoded entries in `Captured` |
+| `build_deltas` | After the scan: consumes the decoded entries one at a time into the driving deltas (`DeltaSink`, implemented by `Delta`) |
+| `route` / `Position` | Offers each position (a key of `Old`, of `Dlt`, or both) to the stored readers by folded key alone; reads and decodes `Old`'s payloads once, unfolds the key once, and gives each keeper its state's values (a before reader never keeps a key `Old` lacks). `Position::dlt` shows `Dlt`'s values without reading `Old` |
 | `RowBuilder` | Pushes rows straight into DBSP's builder an entry at a time (at most three rows of one folded key; reorders and consolidates within an entry, errors on entries out of order; no general sort; user decision of 2026-11-12) |
 | `Reader::into_sealed`, `SealedReader` | The finished requests and partner batch, `Sync`, so joins read with no lock |
 
@@ -128,13 +139,13 @@ A partner read errors on a delta key outside its reader's requests.
 
 A reader's value must start with the trie's path fields below its request node, in trie order: its builder requires rows in ascending value order within a key, and the index delivers them in path order. MI_P's Lineitem value under `partkey` therefore starts with `l_suppkey` (the proptest of `merged-index-p/src/q14/tests.rs` found the bug without it).
 
-Reused as is: `ReaderDefinition`, `Requests`, `capture`, `route`, `RowBuilder`, sealing. An
-index-specific hook is needed wherever rows are combined rather than copied: the generic `route`
-copies entries and has no notion of a join or of the state before or after the transaction. Q3's
-hook (`Routing::hook` in `merged-index-col/src/q3.rs`) computes `J` (the customer after times the
-order after, and `ΔJ`) and steps the orders only `ΔO` mentions. MI_P needs its own hook until the
-planned replacement: [deferred.md](../../../../../docs/design/merged-index/deferred.md#generic-readers-before-and-after-state-and-declared-join-readers)
-("Generic readers") moves the partner's state into `ReaderDefinition` so join readers are declared.
+Reused as is: `ReaderDefinition`, `Requests`, `capture`, `route`, `RowBuilder`, sealing. The
+before and after state is generic since measurement version 26 (decision of 2026-12-04): an after
+reader needs no hook, since `route` gives it `Old`'s values and `Dlt`'s. An index-specific hook is
+needed only where rows are combined by a join rather than copied. Q3's hook (`Q3Query::visit` in
+`merged-index-col/src/q3.rs`) computes `J` (the customer after times the order after, and `ΔJ`);
+MI_P's Q14 needs none. Declaring join readers is still deferred:
+[deferred.md](../../../../../docs/design/merged-index/deferred.md#generic-readers-before-and-after-state-and-declared-join-readers).
 
 ## Test filters
 

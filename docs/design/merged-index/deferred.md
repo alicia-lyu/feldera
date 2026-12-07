@@ -323,7 +323,7 @@ Deferred on 2026-11-12. The scan session visits every position of each touched c
 These items lie outside the roadmap in [general-definition.md](general-definition.md).
 
 - **Variable-width keys,** such as VARCHAR. They need an escaped, terminated encoding, and the unique-parsing argument has to change to match.
-- **Declared readers and joins,** replacing Q3's hook with definitions; the circuits stay hand-written (user, 2026-11-16; the exact-shape matching of `Q3MergedIndexBinding` was removed on 2026-11-13). See [Generic readers](#generic-readers-before-and-after-state-and-declared-join-readers).
+- **Declared readers and joins,** replacing what remains of Q3's hook (the customer and order steps) with definitions; the circuits stay hand-written (user, 2026-11-16; the exact-shape matching of `Q3MergedIndexBinding` was removed on 2026-11-13). See [Generic readers](#generic-readers-before-and-after-state-and-declared-join-readers).
 - **Inferring the trie** from foreign-key and primary-key metadata.
 - **Nullable key columns.** There are two candidate encodings: a marker byte before the value (one extra byte per field), or two consecutive tags per nullable domain, the lower meaning NULL (no extra bytes).
 - **Placements on views.** The validator rejects them because views have no primary key (decision of 2026-10-20). Allowing them needs a way to declare or infer a view's unique key, for example in the spec or from the view's query.
@@ -332,15 +332,13 @@ These items lie outside the roadmap in [general-definition.md](general-definitio
 
 ## Generic readers: before and after state, and declared join readers
 
-Next work, on Mac, in parallel with the Linux campaign (user, 2026-11-16). The campaign runs with Q3's hook.
+Next work, on Mac, in parallel with the Linux campaign (user, 2026-11-16). The campaign runs with Q3's hook. The work has two parts.
 
-- **Today.** `reader::route` offers each `Old` position to the stored readers, which keep it when its stream is their `PARTNER_STREAM` and its prefix is among their requests. It copies entries; it cannot combine them, and it has no notion of a state before or after the transaction. Q3's hook (`Routing::hook` in `merged-index-col/src/q3.rs`) adds the rest, reader by reader:
-  - `O⁻` needs nothing.
-  - `C⁺` gets `ΔC`'s rows, because an after read is `Old` plus `Dlt`.
+- **Before and after state: done on 2026-12-04** ([decisions.md](decisions.md), measurement version 26). `ReaderDefinition::STATE` is `Before` (`Old`'s values) or `After` (`Old`'s and `Dlt`'s, unconsolidated). `Dlt` is a source of the scan's `RunMerge`, and the generic `route` gives each keeper its state's values, so `C⁺` needs no `ΔC` pushes, no hand-closed entry, and no walk of `ΔO`. Q3's hook lost `begin`'s delta loading, `orders_before`, `take_delta_orders`, `customer_if_absent`, and `end`, and fires only where its steps have something to do.
+- **Declared join readers: still deferred.** What is left of Q3's hook (`Q3Query` in `merged-index-col/src/q3.rs`) is the computation that the generic machinery has no notion of:
   - `J⁺` gets all its rows: the customer after times the order after, where `ΔL` has lines (`PARTNER_STREAM = None`).
   - `L⁻` gets all its requests, from `ΔJ`.
-  - The hook also steps the orders that only `ΔO` has, which have no `Old` position.
-- **Initial thought.** The partner's state (before or after) belongs in `ReaderDefinition`, since DBSP's join fixes which input it reads before and which after. Join readers (`J⁺`, `ΔJ`) could then be declared rather than hand-written, and `q3.rs` would hold only definitions. The view circuit stays hand-written, and so do the definitions: they state which partner each join reads and in which state, which the `.mi` spec does not hold. A test pairs each definition with its join, so a definition whose state disagrees with the circuit fails directly.
+  - **Initial thought.** Join readers (`J⁺`, `ΔJ`) could be declared rather than hand-written, and `q3.rs` would hold only definitions. The view circuit stays hand-written, and so do the definitions: they state which partner each join reads and in which state, which the `.mi` spec does not hold. A test pairs each definition with its join, so a definition whose state disagrees with the circuit fails directly.
 
 ## `ERROR_VIEW` in the hand-written circuit (open)
 

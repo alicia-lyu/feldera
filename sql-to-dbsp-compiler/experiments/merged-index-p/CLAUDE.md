@@ -46,11 +46,11 @@ cargo +1.96.1 test --offline --locked     # this directory
 
 | Reader | Requests of | Keeps |
 | --- | --- | --- |
-| `PartsAfter` (`P⁺`) | `ΔL` | the parts of `ΔL`, after: `Old`'s row and `ΔP`'s rows |
+| `PartsAfter` (`P⁺`, `STATE = After`) | `ΔL` | the parts of `ΔL`, after: `Old`'s row and `ΔP`'s rows |
 | `LineitemsBefore` (`L⁻`) | `ΔP` | the line items of each part in `ΔP`, before |
 
 - `Q14State` wraps DBSP's `TransactionViews` (publish, `collect(Pass)`, the partner reads `parts_after` and `lineitems_before`, `finish`), as `Q3State` does. `collect` returns `DrivingDeltas { parts, lines }`.
-- The hook is the part step only: `route` copies `Old`'s rows, and the step adds `ΔP`'s rows to `P⁺` in the part's entry, or in an entry of their own if `Old` has no part row. Nothing is computed at routing.
+- There is no hook (since measurement version 26 of the Q3 harness, the generic overlay of 2026-12-04): `P⁺` is an after reader, so the generic `route` gives it `Old`'s row and `ΔP`'s rows in the part's entry, or in an entry of their own if `Old` has no part row (a part inserted in this transaction); `L⁻` is a before reader. Nothing is computed at routing. The part step and its hand-written merge of `ΔP` into `P⁺` are gone, and `Q14State::collect` builds `ΔP` and `ΔL` after the scan (`build_deltas`).
 - The types: `PartByPartkeyVector` (`Tup1<i64>` → `Tup1<p_type>`), `LineitemByPartkeyVector` (`Tup1<i64>` → `LineValue`, `Tup6<l_suppkey, l_orderkey, l_linenumber, l_extendedprice, l_discount, l_shipdate>`). `LineValue` starts with `l_suppkey` so a part's lines arrive in value order (rule in the merged-index CLAUDE.md).
 - `join_lineitems_parts` is the join for the view circuit (`join_with_snapshot_readers`).
 - A Partsupp-only change touches its part's group; the scan visits it and keeps nothing.

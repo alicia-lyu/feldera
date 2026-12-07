@@ -6,7 +6,7 @@ Rules here apply to any merged index and any IVM harness in this directory. The 
 
 | Directory | What it is |
 | --- | --- |
-| `merged-index-col/` | The index library for Customer–Orders–Lineitem (COL): its spec `col.mi`, its schema `schema.sql` (the union of the eleven COL queries' columns), the generated definition, storage tests, the shared owner derivation (`owners`), and the Q3 readers. |
+| `merged-index-col/` | The index library for Customer–Orders–Lineitem (COL): its spec `col.mi`, its schema `schema.sql` (the union of the eleven COL queries' columns), the generated definition, storage tests, the shared owner derivation (`owners`), the one scan of a COL transaction (`col_transaction`), and the Q3 readers. |
 | `merged-index-p/` | The index library for Part–Partsupp–Lineitem (MI_P): its spec `mi_p.mi`, the schema `schema.sql`, the generated definition, encoding and storage tests, and the Q14 readers. Payloads serve Q14 for now. |
 | `q14-ivm-baseline/` | The Q14 correctness harness over MI_P: the circuits (base, native view, hand-written reconstructed view `q14-trie-view-circuit`), the index upkeep thread, and the transcript comparison. No measurement yet. |
 | `q3-ivm-baseline/` | The Q3 harness: loading, RF1/RF2 refreshes, the index upkeep thread, measurement, and the circuits (base, native view, hand-written reconstructed view). |
