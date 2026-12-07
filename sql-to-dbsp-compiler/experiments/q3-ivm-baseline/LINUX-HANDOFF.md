@@ -5,6 +5,11 @@ The commands for running R5 on a Linux machine, in the order they are run. It is
 - **What is measured and why**, which dimensions are decided, and the results: [MEASUREMENT.md](MEASUREMENT.md).
 - **Decisions:** [DECISIONS.md](DECISIONS.md).
 
+**Two views (measurement version 27 on).** Every run maintains Q3's `V3` and Q12's `V12` together, in one view circuit and, in merged-index mode, from one scan of COL. There is no switch and no per-query arm. Each run therefore measures both queries:
+- **Time** is one figure for both views, `views_ms` (it was `q3_ms`); the two views run in one transaction, so their time cannot be split.
+- **Reads** of the scan (positions, seeks, run reads) are shared by the two views. Only the per-reader counters, `reader_counts`, split by view ([MEASUREMENT.md](MEASUREMENT.md#the-view-circuit-holds-two-views)).
+- **Images** of version 26 and earlier are refused: build `images-v27`.
+
 **Markers.**
 - **"Verified"** means checked on the first Linux host.
 - **"Unverified"** means it could not be checked there or from the repository.
@@ -23,7 +28,7 @@ The scripts in [`linux/`](linux/) are what ran on the first host, set to the dec
 3. **Toolchain:** about 1 h cold. `cp linux/r5-env.sh.example ~/r5-env.sh` and edit the paths. A fresh agent shell has no `cargo` on `PATH`, so every command starts with `. ~/r5-env.sh`.
 4. **Inputs:** dbgen takes about 10 min, then `prepare_inputs.py` per transaction size ("Generate TPC-H inputs", "Prepare the workloads").
 5. **The cgroup tree:** `linux/setup-cgroup.sh` (`sudo`). Rerun it after every reboot.
-6. **Images:** `linux/build-images.sh images-v<version>`, about 1.5 h and 35 GB.
+6. **Images:** `linux/build-images.sh images-v27` (the current version), about 1.5 h and 35 GB as of version 24; `V12`'s native traces add to `native-A`, unmeasured.
 7. **Arms:** list them in a file like [`linux/arms/memtable-2026-11-20.txt`](linux/arms/memtable-2026-11-20.txt), then run `linux/run-arms.sh "$R5_OUT/<images>" <arms file>`. Three arms with their diagnostics reruns took about 6 h. One pilot alone is `linux/run-pilot.sh clustered 10`, with `R5_IMAGES` set.
 8. **Analysis:**
    - `python3 compare_arms.py <manifest.json>...` gives the view-first tables: latency per phase, reads, index seeks and skips, base, pressure, merges, runs, the memtable and RSS.
@@ -230,7 +235,7 @@ How each active dimension is selected, and whether it needs its own images. The 
 | Repetitions | `--runs` (1 for a pilot, 3 for the campaign) | no |
 
 **Images**, which [Build the images](#build-the-images) describes:
-- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v24` or `images-v24-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
+- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v27` or `images-v27-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
 - **When to rebuild.** A campaign refuses an image whose sources changed (`IMAGE_SOURCE_PATHS` in `measure.py`), so a measurement version that touches them needs new sets.
 
 **Decided settings** apply to every run and are not options here: prefix truncation, value-header elision and the index prefix filter on (`measure.py` always passes them to the driver), the seek pass (the driver has no other), compaction memory as the pool, no setup compaction, base eviction, and storage-resident filters ([MEASUREMENT.md](MEASUREMENT.md#decided)).
@@ -243,7 +248,7 @@ Loading is not measured. It runs once per image set, with no cgroup limit and no
 
 ```bash
 # in sql-to-dbsp-compiler/experiments/q3-ivm-baseline; a new directory on the SSD
-python3 measure.py --build-images "$R5_OUT/images-v24" \
+python3 measure.py --build-images "$R5_OUT/images-v27" \
   --customer "$DBGEN_OUT/customer.tbl" --orders "$DBGEN_OUT/orders.tbl" \
   --lineitem "$DBGEN_OUT/lineitem.tbl" \
   --device-label ssd
@@ -318,7 +323,7 @@ By hand: run from `sql-to-dbsp-compiler/experiments/q3-ivm-baseline`, inside the
 
 ```bash
 python3 measure.py \
-  --images "$R5_OUT/images-v24" \
+  --images "$R5_OUT/images-v27" \
   --refresh-list "$R5_INPUTS/k10/clustered/refreshes.json" \
   --report "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/manifest.json" \
   --storage-path "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/runs" \
@@ -331,7 +336,7 @@ python3 measure.py \
   --device-label ssd
 ```
 
-- **`<tag>`** names the arm, for example `v24-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
+- **`<tag>`** names the arm, for example `v27-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
 - **`--images`:** the image set of the arm. It must have been built by `measure.py --build-images` at a version that has the prefix filter (17 or later, built with `--index-prefix-filter`); the driver refuses an image with other storage settings.
 - **`--refresh-list`:** the dimension's inputs, `k<K>/<workload>` or `<keys>-k<K>/<workload>`.
 - **`--total-memory-bytes`:** a 1 GiB `memory.max`, with no swap. Use 2 GiB with `--diagnostics`, whose logs are held in memory (a 1 GiB diagnostics run was OOM-killed).
@@ -355,9 +360,10 @@ python3 measure.py \
 - **`sequence.cgroup`.** It is not `null`. If `peak.window_peak_supported` is false, which it always is on 6.8, use `max_sampled_memory_current_bytes`, a lower bound.
 - **Input eviction.** `inputs_evicted.evicted` is true.
 - **Pressure, two ways.** `refreshes[].memory_pressure` is DBSP's level, and `cgroup.delta` (`pgscan`, `pgsteal`, `workingset_refault_*`, `memory.events max`) is the kernel's. Report them apart.
-- **The version and fallbacks.** `measurement_version` is 23, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
+- **The version and fallbacks.** `measurement_version` is 27, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
 - **The arm.** `configuration.index_prefix_filter` is on, and `configuration.memtable_mib`, `memory_model`, `compaction_memory` and `compaction_jobs` are as asked. The runner checks this too.
-- **The phases.** `delta_ms`, `views_ms`, `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
+- **The phases.** `delta_ms`, `views_ms` (both views), `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
+- **Both views, merged-index runs.** `refreshes[].reader_counts` and `sequence.reader_counts` list, per view and reader (`V3`: `C+`, `O-`, `J+`, `L-`; `V12`: `O+`, `L-`), `requests`, `entries_filtered`, `keys_kept` and `values_taken`. `V12.O+` should show `entries_filtered` above 0, the ΔL lines that failed Q12's predicate. Neither `compare_arms.py` nor `summarize.py` prints these yet, so read them from `driver.json`.
 - **Reads and spines.**
   - the run reads per owner;
   - `filtered_probes` and `filtered_prefix_probes`;
@@ -406,8 +412,9 @@ python3 summarize.py "$R5_OUT"/campaign-*/manifest.json --out "$R5_OUT/summary"
   - `manifest.revision`;
   - `git_status_short`, which must be empty: don't edit the checkout during a campaign, and use a separate worktree for edits;
   - `measurement_version`, `storage_device`, and the arm's `configuration`.
-- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized.
-- **Reads, writes and spines.** The run reads as `summarize.py` prints them, `block_expansions`, the per-phase and spine tables of `compare_arms.py`, and for diagnostics runs the `spill_kinds.py` table.
+- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized. Say that `views_ms` covers `V3` and `V12` together.
+- **Per view.** `reader_counts` for `V3` and `V12`, merged-index runs only; native has no per-view counters.
+- **Reads, writes and spines.** The run reads as `summarize.py` prints them (shared by both views), `block_expansions`, the per-phase and spine tables of `compare_arms.py`, and for diagnostics runs the `spill_kinds.py` table.
 - **Pressure** per refresh, in both modes.
 - **Paths** of the manifests and of `summary.md`. The raw artifacts stay on the machine.
 
@@ -420,7 +427,9 @@ Then record the results in a dated section of [MEASUREMENT.md](MEASUREMENT.md) a
 - **`memory.peak`, `memory.events` and `io.stat` are read once, after the run exits.** They cover the whole refresh process: eviction, restore, republish, warm-up and the refreshes. Loading ran elsewhere. `/proc/self/io` is per interval but process-wide.
 - **DBSP's pressure follows process RSS only**, while `memory.max` also charges page cache ([two pressure signals](MEASUREMENT.md#two-pressure-signals)). In every pilot so far DBSP's target bound (`critical`) and the kernel's limit did not (`memory.events max` 0).
 - **The jemalloc allocator** and its `malloc_conf` (`prof:true,prof_active:true,lg_prof_sample:19`) are defined once, in `src/main.rs`. Whether the symbol takes effect from the driver on Linux is unverified.
-- **The campaign runs with Q3's routing hook** (`Q3Query` in `merged-index-col/src/q3.rs`; before measurement version 26, `Routing::hook`). Generic-reader work ([deferred.md](../../../docs/design/merged-index/deferred.md#generic-readers-before-and-after-state-and-declared-join-readers)) must not land on a campaign's revision while it runs.
+- **The campaign runs one COL scan for both views:** Q3's routing hook (`Q3Query` in `merged-index-col/src/q3.rs`; before measurement version 26, `Routing::hook`) and Q12's two readers (`merged-index-col/src/q12.rs`), which have no hook. Reader or scan changes must not land on a campaign's revision while it runs.
+- **No per-view time or read split.** `views_ms` and the run reads cover both views; results of version 26 and earlier measured `V3` alone and do not compare directly with version 27's.
+- **Q12's line-item partners are decoded before its predicate is tested.** The index keeps every line, so `V12`'s `L⁻` decodes all of a changed order's lines, while native's trace for `V12` holds only the lines that pass. This is a caveat of the index, not a fault of the run ([DECISIONS.md](DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07)).
 - **A seek expands at most one encoded block, in full, on a cache miss**, and the cache holds the expanded bytes ([storage-layout.md](../../../docs/design/merged-index/storage-layout.md#prefix-truncation-on-the-read-path)).
 - **`FelderaCache` needs whole 512-byte sectors.** Under `O_DIRECT` every read and write must be whole sectors. The fix (verified, 2026-11-17): whole-file metadata (the checkpoint catalog, operator state) goes through the page cache (`PosixBackend::read` and `write`), and batch files keep `O_DIRECT`.
 - **`summarize.py` pools percentiles over every refresh** and prints no memtable, spine or skipped-run fields. For arm comparisons over refreshes 2 to 6, use `compare_arms.py`.
