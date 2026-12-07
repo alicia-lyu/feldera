@@ -14,7 +14,7 @@ This doc covers:
 - the algorithm as Chapters 2 and 3 state it;
 - how the write-up's concepts map onto Feldera code;
 - why Feldera's storage needs two changes before the write-up's decode claims hold;
-- the scan session and the readers that execute the algorithm, in summary, and one Q3 transaction end to end;
+- the scan session and the readers that execute the algorithm, in summary, and one transaction end to end (Q3 and Q12);
 - how today's prototype differs from the write-up;
 - design work the write-up leaves to the implementation.
 
@@ -38,7 +38,7 @@ Each join applies DBSP's bilinear rule, `Δ(R ⋈ S) = ΔR ⋈ S⁺ + R⁻ ⋈ �
 | `J⁺` | after | `ΔL` | path | Customer and Orders on the path to `(a, b)` | `joined_orders_after` |
 | `L⁻` | before | `ΔJ` | range | Lineitem below `((custkey, orderkey) = (a, b))` | `lineitems_before` |
 
-A *path read* takes the entries on the root-to-node path of the instance tree. A *range read* takes the node's subtree, restricted to the read's own streams (Lemma `lem:partner`). `J⁺` is an intermediate join result, but it is a path read of stored entries, so `J` is never stored.
+A *path read* takes the entries on the root-to-node path of the instance tree. A *range read* takes the node's subtree, restricted to the read's own streams (Lemma `lem:partner`). `J⁺` is an intermediate join result, but it is a path read of stored entries, so `J` is never stored. The table is Q3's. Q12's view `V12 = Orders ⋈ σ(Lineitem)` needs two more reads, `O⁺` (after, driven by `ΔL`, a path read of the order) and `L⁻` (before, driven by `ΔO`, a range read of the order's lines) ([Readers](#readers-step-5)).
 
 Index maintenance runs before view maintenance and supplies two inputs:
 
@@ -105,43 +105,64 @@ Under (A1) and (A2), this computes the view change exactly, and it reads each co
 
 ### The implementation: selective routing
 
-The implementation follows buffered execution's guarantees (each kept old entry is read once, groups no delta touches are passed) but replaces its buffers with requests (decisions of 2026-11-12). It restores selective execution's requests, kept path, and ready pairs inside one touched group, and not its `Visit` ([deferred.md](deferred.md#status-on-2026-11-12-requests-apply-at-routing-skipping-stays-deferred)).
+The implementation follows buffered execution's guarantees (each kept old entry is read once, groups no delta touches are passed) but replaces its buffers with requests (decisions of 2026-11-12). It restores selective execution's requests, kept path, and ready pairs inside one touched group, and not its `Visit` ([deferred.md](deferred.md#status-on-2026-11-12-requests-apply-at-routing-skipping-stays-deferred)). One scan serves every query of the COL index. A query (`ColQuery`) contributes its readers, its driving deltas, and its steps at a position (`enter_group`, `visit`), and `ColTransaction::scan` runs the three phases once for all of them. Today the queries are Q3 (`Q3Query`, view `V3`) and Q12 (`Q12Query`, view `V12`).
 
 ```text
-Phase A  capture(Dlt)             one pass over Dlt, in folded-key order
-  touched groups; request prefixes of C⁺ (from ΔO), O⁻ (from ΔC), J⁺ (from ΔL), cut at each
-  reader's request node; each payload of Dlt decoded once, into dlt_decoded (only for streams
-  that some reader drives or reads in the after state)
+Phase A  capture(Dlt, readers of all queries)       one pass over Dlt, in folded-key order
+  for each entry d of Dlt:
+    touched += group(d.key)
+    if some reader drives d.stream, or reads it in the After state:
+      decode d's payloads once                       → dlt_decoded
+      for each reader R with DRIVING_DELTA = Stream(d.stream):
+        if R keeps every row, or some row of d passes R.requests_row:
+          R.requests += prefix(d.key, R.REQUEST_DEPTH)       sorted, since Dlt is sorted
+        else: R.entries_filtered += 1
 
-Phase B  for each touched group, one forward scan over Old's runs and dlt_decoded together
-  every key k of the group, in key order, from Old, from Dlt, or from both (a key only Dlt holds
-  is a position like any other):
-    hook, only where Q3's steps have something to do (no payload decoded for the test):
-      at a customer: customer after = Old's rows + Dlt's rows at k  (once per group)
-      at an order:   if J⁺ requests it, or Dlt holds it, or ΔC is in the group:
-                     J⁺'s row where ΔL is; ΔJ = ΔO ⋈ C⁺ + O⁻ ⋈ ΔC, so L⁻ requests the lines of
-                     each order where ΔJ has a row
-      at a line:     nothing
-    route: which readers request k? (from the folded key alone)
-      none: a key read and a step, nothing more
-      some: read, weight-sum, and decode Old's payloads once (Dlt's are decoded already);
-            a before reader unfolds Old's rows into its builder, an after reader Old's and Dlt's
+Phase B  scan: one RunMerge over Old's runs and dlt_decoded      a key that only Dlt holds is a position
+  for g in touched:                                  untouched groups are passed, not read
+    each query Q: Q.enter_group(g)
+    for each position k of g, in key order (k in Old, in Dlt, or in both):
+      each query Q: Q.visit(k)
+        Q3Query:   hook, then route(k, [C⁺, O⁻, L⁻])
+                     k a customer: form the customer after (Old's rows + Dlt's) if ΔO or ΔL is in g
+                     k an order:   only if J⁺ requests k, or Dlt holds k, or ΔC is in g:
+                                     J⁺'s rows where ΔL is, pushed straight into J⁺'s builder;
+                                     ΔJ = ΔO ⋈ C⁺ + O⁻ ⋈ ΔC; L⁻.request(k) if ΔJ has a row at k
+                     k a line:     nothing
+        Q12Query:  route(k, [O⁺, L⁻])                no hook
+      route(k, readers): from the folded key alone, no payload read
+        keepers = { R : R.keeps(k) and (R.STATE = After or Old holds k) }
+        none: a key read and a step, nothing more
+        some: read, weight-sum, and decode Old's payloads once (Position::decoded caches the
+              decode, so a second query's route reuses it); the whole payload, whatever
+              columns the keepers read
+              each keeper unfolds into its partner builder: Before, Old's rows; After, Old's, then Dlt's
 
-Phase C  build_deltas             ΔC, ΔO, ΔL built by consuming dlt_decoded, one entry at a time
+Phase C  build_deltas(dlt_decoded)                  after the scan
+  for each entry, consumed in order: for each driving delta of its stream: push the unfolded rows
+  seal every driving delta
 ```
+
+What the pseudocode adds to the write-up's buffered execution:
+
+- **`Dlt` is a source of the scan.** `RunMerge` merges `Old`'s runs with the decoded entries of `Dlt`, and reports each value tagged by source (`RunMerge::take`), never adding a `Dlt` weight to an `Old` weight. `Position::in_old`, `in_dlt`, and `dlt` show which sources hold the key and `Dlt`'s decoded values, without reading `Old`.
+- **`STATE` replaces the hook's delta loading.** A reader declares `Before` (`Old`'s values) or `After` (`Old`'s and `Dlt`'s, unconsolidated), and `route` gives each keeper its state's values. A query writes no merge of `Old` with a delta (decision of 2026-12-04).
+- **Six readers over two views.** `V3`: `C⁺`, `O⁻`, `J⁺`, `L⁻`. `V12`: `O⁺`, `L⁻`. The two `L⁻` are different readers (`q3::LineitemsBefore`, `q12::LineitemsBefore`): they request different orders and keep different columns, and a line that both keep is decoded once.
+- **The request filter.** A reader may refuse a driving row in phase A, by `requests_row` ([the request filter](#the-request-filter)). Only Q12's `O⁺` does.
+- **One decode per position, whole payload.** See [Decoding once for several readers](#decoding-once-for-several-readers).
 
 Costs:
 
 - Phase A decodes each `Dlt` entry once (`payload_decodes_dlt`). Phase C builds each driving delta once, from the decoded entries, which it consumes entry by entry: one decoded form is alive at a time, and nothing is cloned (decisions of 2026-11-12, kept). The deltas move into the circuit's input handles, with no clone.
-- Phase B reads a key at every position of a touched group (the over-read of [deferred.md](deferred.md#whole-group-over-read-for-narrow-requests)) and decodes only kept entries of `Old` (`payload_decodes_old`). A position that only `Dlt` holds is a read of a decoded entry in memory, not a key decode.
+- Phase B reads a key at every position of a touched group (the over-read of [deferred.md](deferred.md#whole-group-over-read-for-narrow-requests)) and decodes only kept entries of `Old` (`payload_decodes_old`). A position that only `Dlt` holds is a read of a decoded entry in memory, not a key decode. A second query adds keepers at positions the scan visits anyway, and no seek.
 - The joins read only the requested slices, under the `requested_slice` read owner. The routing itself reads no driving delta.
 - `ΔJ` is computed exactly, as a request set, and is never handed to the circuit.
 
-Ready pairs are Q3's hook (`q3.rs`), not derived from the spec: folded keys put a customer before its orders and each order before its lines, so `ΔJ` at `(c, o)` needs only `ΔO(c, o)` and `ΔC(c)`, both `Dlt`'s values at keys the scan has passed before `(c, o)`'s lines. This is assumption (A3) for Q3 by trie order, not shown in general. The [Readers](#readers-step-5) section specifies the pieces.
+**The hook is the design for terms over intermediate results.** `route` knows partner reads of stored streams. A term over an intermediate result of a join stays in the query's hook (`ColQuery::visit`, before `route`): Q3's `J⁺` (the customer after times the order after) and `ΔJ`, from which `L⁻` takes its requests (decided 2026-12-07, [decisions.md](decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook)). `ReaderDefinition` states only that such a reader is join-shaped: `PARTNER_STREAM = None` (the hook builds its rows) and `DrivingDelta::Join` (its requests come from a join). Folded keys put a customer before its orders and each order before its lines, so `ΔJ` at `(c, o)` needs only `ΔO(c, o)` and `ΔC(c)`, both `Dlt`'s values at keys the scan has passed before `(c, o)`'s lines. This is assumption (A3) for Q3 by trie order, not shown in general. A query with no such term, such as Q12, has no hook. The [Readers](#readers-step-5) section specifies the pieces.
 
-### One transaction, end to end (Q3)
+### One transaction, end to end (Q3 and Q12)
 
-The figure follows one transaction through both modes of the Q3 experiment. Native and reconstructed share the base circuit and the net delta; they differ only in where the view's joins read their partners. In reconstructed mode a COL transaction (`ColTransaction`, `merged-index-col/src/col_transaction.rs`) owns the publication and runs one scan; Q3 is its only query so far, and contributes its readers and its hook.
+The figure follows one transaction through both modes of the Q3 experiment, which maintains two views, `V3` and `V12`. Native and reconstructed share the base circuit and the net delta; they differ only in where the views' joins read their partners. In reconstructed mode a COL transaction (`ColTransaction`, `merged-index-col/src/col_transaction.rs`) owns the publication and runs one scan for both queries. Each query (`Q3Query` in `q3.rs`, `Q12Query` in `q12.rs`) contributes its readers, its driving deltas, and its hook, if it has one.
 
 ```text
             driver change (RF1/RF2 or a general delta)
@@ -156,65 +177,72 @@ The figure follows one transaction through both modes of the Q3 experiment. Nati
   ┌──────────────────┐            owners::prepare: each line item gets its
   │ q3-view-circuit  │              order's customer before/after; orphans
   │ generated from   │              wait in OrphanLines
-  │ q3.sql; joins    │                           │
-  │ keep their own   │                           ▼
-  │ integral traces  │            ManualIndex.append → COL runs
-  └────────┬─────────┘              Old = snapshot before, Dlt = this delta
-           │                                     │ Q3State.publish(Old, Dlt)
+  │ q3.sql (V3, V12);│                           │
+  │ joins keep their │                           ▼
+  │ own integral     │            ManualIndex.append → COL runs
+  │ traces           │              Old = snapshot before, Dlt = this delta
+  └────────┬─────────┘                           │ Q3State.publish(Old, Dlt)
            │                                     │ to the COL transaction
            │                                     ▼
-           │                      Q3State.collect(pass)  (merged-index reads)
+           │                      Q3State.collect(pass)  (merged-index reads):
+           │                      ColTransaction::scan for Q3Query and Q12Query
            │                       1. capture(Dlt): the touched groups, each reader's
-           │                          requests (delta keys cut to its REQUEST_DEPTH),
-           │                          and each payload of Dlt decoded once → dlt_decoded
+           │                          requests (delta keys cut to its REQUEST_DEPTH, and
+           │                          for Q12's O⁺ only the lines that pass σ), and each
+           │                          payload of Dlt decoded once → dlt_decoded
            │                       2. ScanSession: one RunMerge over Old's runs and
            │                          dlt_decoded, touched customer groups (Seek past
            │                          the rest)
            │                       3. per touched group, every key k in key order, from
-           │                          Old, Dlt, or both (close-up below):
+           │                          Old, Dlt, or both (close-up below), each query's visit:
            │                          a. Q3's hook only at the customer and at the orders
-           │                             its steps need (customer after, J⁺, ΔJ); no
-           │                             delta pointer, no begin/end
+           │                             its steps need (customer after, J⁺, ΔJ); Q12 has none
            │                          b. generic route: each reader that requests k takes
            │                             its state's values: before ← Old's,
-           │                             after ← Old's and Dlt's
-           │                       4. driving deltas ΔC, ΔO, ΔL built by consuming
-           │                          dlt_decoded
-           │                       5. seal readers: C⁺, O⁻, J⁺, L⁻
-           │                                     │ DrivingDeltas → TrieInputs.set
+           │                             after ← Old's and Dlt's; Old's payload decoded once
+           │                       4. driving deltas ΔC, ΔO, ΔL (V3) and ΔO, ΔL (V12) built
+           │                          by consuming dlt_decoded
+           │                       5. seal readers: V3: C⁺, O⁻, J⁺, L⁻; V12: O⁺, L⁻
+           │                                     │ DrivingDeltas, Q12DrivingDeltas
+           │                                     │ → TrieInputs.set
            │                                     ▼
            │                      ┌─────────────────────────────────────┐
            │                      │ q3-trie-view-circuit (hand-written) │
-           │                      │  J = join_orders_customers          │
+           │                      │  V3: J = join_orders_customers      │
            │                      │      ΔO⋈C⁺ + O⁻⋈ΔC   (depth 1)      │
-           │                      │  V = join_lineitems_orders          │
+           │                      │      V = join_lineitems_orders      │
            │                      │      ΔL⋈J⁺ + L⁻⋈ΔJ   (depth 2)      │
+           │                      │  V12: join_lineitems_orders (q12)   │
+           │                      │      ΔO⋈σ(L⁻) + O⁺⋈σ(ΔL) (depth 2) │
            │                      └──────────────────┬──────────────────┘
            ▼                                         ▼
-        ΔV, V ──────── transcripts compared byte for byte ──────── ΔV, V
+  ΔV3, V3, ΔV12, V12 ──── transcripts compared byte for byte ──── ΔV3, V3, ΔV12, V12
                                                      │
                                           Q3State.finish → SessionReads
 ```
 
-`REQUEST_DEPTH` is the number of leading key fields that name the trie node where a join matches: depth 1 is the customer, `(custkey)`, and depth 2 is the order, `(custkey, orderkey)`. A reader's requests are its driving delta's keys cut to that depth. Each reader also declares its `STATE` (`PartnerState`): `Before` is `Old`'s values, `After` is `Old`'s and `Dlt`'s, unconsolidated (`prop:overlay`). `C⁺` is the one after reader of Q3; `O⁻` and `L⁻` read the before state.
+`REQUEST_DEPTH` is the number of leading key fields that name the trie node where a join matches: depth 1 is the customer, `(custkey)`, and depth 2 is the order, `(custkey, orderkey)`. A reader's requests are its driving delta's keys cut to that depth. Each reader also declares its `STATE` (`PartnerState`): `Before` is `Old`'s values, `After` is `Old`'s and `Dlt`'s, unconsolidated (`prop:overlay`). `C⁺` and `O⁺` are the after readers; `O⁻` and both `L⁻` read the before state. `J⁺` is built by Q3's hook from the customer and the order after the transaction, so `route` does not serve it, and its declared `STATE` is not read.
 
-Step 3, close up (`Q3Query::visit` in `merged-index-col/src/q3.rs`), has no two-pointer merge: a key that only `Dlt` holds is an ordinary position of the merged cursor, and the cursor knows which sources hold each key.
+Step 3, close up for Q3 (`Q3Query::visit` in `merged-index-col/src/q3.rs`), has no two-pointer merge: a key that only `Dlt` holds is an ordinary position of the merged cursor, and the cursor knows which sources hold each key.
 
 ```text
 for each key k of the group, in key order (Old ⊎ Dlt; the cursor knows which sources hold k):
-  hook, gated by stream and by request lookups (no payload decode, no Q3 delta types):
-    C(c)      → customer step, once: customer after = Old's + Dlt's values at k
+  hook, gated by stream and by request lookups (no payload decode of its own for the test):
+    C(c)      → customer step, once: customer after = Old's + Dlt's values at k,
+                                     only if C⁺ requests c (ΔO) or J⁺ requests below c (ΔL)
     O(c,o)    → order step only if  J⁺ requests (c,o)     (ΔL at the order)
                                  or Dlt holds k           (ΔO at the order)
-                                 or O⁻ requests (c)       (ΔC in the group: O⁻⋈ΔC reaches every order)
+                                 or ΔC is in the group    (O⁻⋈ΔC reaches every order)
                 order step: J⁺ rows if requested; ΔJ = ΔO⋈C⁺ + O⁻⋈ΔC ≠ 0 → L⁻ requests (c,o)
     L(c,o,l)  → no hook
   route(k): keepers = readers with stream(k), requests.has(k[..depth]), and, for a before
             reader, Old holding k
     none → step: the key is read, nothing decoded
-    else: Old's payloads decoded now, Dlt's already decoded;
+    else: Old's payloads decoded now (once, shared with Q12's route), Dlt's already decoded;
           before-reader ← Old's; after-reader ← Old's + Dlt's (≤ 3 rows per entry); end_entry
 ```
+
+Q12's visit is `route(k, [O⁺, L⁻])` alone. At the position of an order of `ΔO`, `L⁻` keeps the order's lines; at a line of `ΔL` that passes σ, `O⁺` keeps its order (`Old`'s row and `Dlt`'s).
 
 Every key of a touched group is still read: the scan steps through the group (seeking to the requested nodes inside a group is [deferred](deferred.md#whole-group-over-read-for-narrow-requests)). What the overlay removed is Q3's work at the positions where its steps have nothing to do. For a customer `c` with 50 orders of 4 lines each (251 keys in `Old`), the hook fires:
 
@@ -257,7 +285,7 @@ The facts were checked against the code on 2026-11-09.
 | seek to a group | `CursorList::seek_key` seeks every run, then re-merges. | The session's `PassTo`, which counts logical seeks; the run cursors count per-run seeks. |
 | `Collect`'s range test | `key().starts_with(prefix)` after a step, as in `scan` and the merged-index tests. | None. |
 | decode | `unfold` and `decode_payload` in the client crate. | Decode only kept entries, from key bytes ([No extra decoding](#no-extra-decoding)). |
-| the four readers | `customers_after`, `orders_before`, `joined_orders_after`, and `lineitems_before` in `merged-index-col/src/q3.rs`. Since step 5 the first, second, and fourth return a typed reader's batches (`Old`'s for a before read, `Old`'s and `Dlt`'s unconsolidated for an after read, `prop:overlay`), and `J⁺` is `J`'s join on each requested path over two readers ([Readers](#readers-step-5)). They open no cursor on the index. A request outside the touched groups returns an error, which the joins' `expect` turns into a panic of the worker. | None (step 5). |
+| the six readers | `customers_after`, `orders_before`, `joined_orders_after`, and `lineitems_before` in `merged-index-col/src/q3.rs`. Since step 5 the first, second, and fourth return a typed reader's batches (`Old`'s for a before read, `Old`'s and `Dlt`'s unconsolidated for an after read, `prop:overlay`), and `J⁺` is `J`'s join on each requested path over two readers ([Readers](#readers-step-5)). They open no cursor on the index. A request outside the touched groups returns an error, which the joins' `expect` turns into a panic of the worker. Q12's two partner reads are `Q3State::q12_orders_after` and `q12_lineitems_before` (`merged-index-col/src/q12.rs`). | None (step 5). |
 | session operator | Not built. DBSP's joins stay, and the session runs in `Q3State::collect` (decision of 2026-11-11). | None. |
 | snapshot input | Before each transaction the driver puts `(Old, Dlt)` in a shared slot (`Q3State::publish`) and runs `Q3State::collect` once, which fills the readers. The driver then hands the readers' `Dlt` batches, the driving deltas, to the view circuit's `add_input_stream` handles, and at the commit the joins read the readers' batches. `Q3State::finish` releases the readers and returns the `SessionReads`. | None (step 5). One copy remains: `J⁺`'s partner rows. |
 | joins taking turns | A DBSP operator flushes only after all its predecessors have finished flushing (`FlushState::UnflushedDependencies` in `dynamic_scheduler.rs`). `V`'s join therefore starts only after `J`'s has passed every touched customer, so `Q3State` holds the readers from `collect` until `finish`. | Kept (decision of 2026-11-11). |
@@ -303,7 +331,7 @@ On the worked transaction, with one group under `Seek` (the session's knob, belo
 
 ## The scan session
 
-One scan session per transaction reads the touched groups for selective routing. It is schema-independent, and it is a cursor over the touched groups of `Old`: it passes the untouched groups, positions once at each touched group, and lets the caller scan the group's range entry by entry, deciding from the folded key alone whether to read an entry's payload. It buffers nothing and calls nothing back: the `on_group` callback of 2026-11-09 and the group buffers are gone (decision of 2026-11-12). Since step 5 the caller is `reader::route` and Q3's hook, which put each kept entry into the typed readers ([Readers](#readers-step-5)); DBSP's joins evaluate `ΔJ` and `ΔV` (decision of 2026-11-11).
+One scan session per transaction reads the touched groups for selective routing. It is schema-independent, and it is a cursor over the touched groups of `Old`: it passes the untouched groups, positions once at each touched group, and lets the caller scan the group's range entry by entry, deciding from the folded key alone whether to read an entry's payload. It buffers nothing and calls nothing back: the `on_group` callback of 2026-11-09 and the group buffers are gone (decision of 2026-11-12). Since step 5 the caller is each query's `visit` (Q3's hook, then `reader::route`), which puts each kept entry into the typed readers ([Readers](#readers-step-5)); DBSP's joins evaluate `ΔJ` and `ΔV` (decision of 2026-11-11).
 
 ### Inputs
 
@@ -333,7 +361,7 @@ ScanSession<D>(Old: snapshot, Dlt: [decoded entry] → one RunMerge, touched: [g
   Step():           Old.step(), and Dlt's cursor if it is at the key
 ```
 
-The caller's loop is alg:session's, without buffers (`reader::route` and Q3's hook are the body):
+The caller's loop is alg:session's, without buffers (each query's `visit` is the body: its hook, if it has one, then `reader::route`):
 
 ```text
 capture(Dlt)                               touched groups, requests, Dlt's decoded entries
@@ -399,10 +427,10 @@ A *reader* is one partner read of one join (decisions of 2026-11-11 and 2026-11-
 
 | Constant or function | Meaning |
 | --- | --- |
-| `PARTNER_STREAM` | The index stream whose entries the partner batch keeps, or none, when the routing builds the rows (`J⁺`) |
-| `STATE` | `Before`: `Old`'s values. `After`: `Old`'s and `Dlt`'s, unconsolidated. |
+| `PARTNER_STREAM` | The index stream whose entries the partner batch keeps, or none, when the query's hook builds the rows (`J⁺`) |
+| `STATE` | `Before`: `Old`'s values. `After`: `Old`'s and `Dlt`'s, unconsolidated. Read by `route`, so a reader with no stored partner (`J⁺`) declares `Before` and ignores it. |
 | `REQUEST_DEPTH` | The number of leading key fields that name the request node: 1 is the group, 2 is `(custkey, orderkey)`. The prefix width follows from the trie (`KeyTrie::prefix_width`). |
-| `DRIVING_DELTA` | `Stream(id)`: the `Dlt` rows of one stream, unfolded into a batch the reader owns. `Join`: the output of a join of other readers' rows, evaluated at routing; the reader keeps its requests only. |
+| `DRIVING_DELTA` | `Stream(id)`: the `Dlt` rows of one stream, unfolded into a batch the reader owns. `Join`: the output of a join of other readers' rows, evaluated by the query's hook; the reader keeps its requests only. |
 | `FILTERS_REQUESTS`, `requests_row` | Optional: whether a row of the driving delta makes a request. The default keeps every row. See [the request filter](#the-request-filter). |
 | `unfold`, `unfold_delta` | The functions from an index entry, its unfolded key and decoded payload, to a row of the partner batch and of the driving delta |
 
@@ -412,7 +440,7 @@ Only the requests come from the data. The four Q3 readers:
 | --- | --- | --- |
 | `C⁺` (after) | `ΔO` | the customer of each order in `ΔO`, after: `Old`'s row and `ΔC`'s rows, consolidated |
 | `O⁻` | `ΔC` | all orders of each customer in `ΔC`, before |
-| `J⁺` | `ΔL` | `J` at each `(custkey, orderkey)` of `ΔL`, after, built at routing |
+| `J⁺` | `ΔL` | `J` at each `(custkey, orderkey)` of `ΔL`, after, built by the hook |
 | `L⁻` | `ΔJ`, requests only | the lines of each order where `ΔJ` has a row, before |
 
 Q12's view `V12 = Orders ⋈ σ(Lineitem)` adds two readers to the same scan, both at depth 2 (`(custkey, orderkey)`) and neither with a hook, since Q12 joins no customer and `ΔV12 = ΔO ⋈ σ(L⁻) + O⁺ ⋈ σ(ΔL)` needs only one partner read per term (`merged-index-col/src/q12.rs`; σ is Q12's predicate with no substitution parameter, [decisions.md](decisions.md#2026-12-04-a-predicate-without-a-substitution-parameter-stays-in-the-maintained-view)):
@@ -424,31 +452,9 @@ Q12's view `V12 = Orders ⋈ σ(Lineitem)` adds two readers to the same scan, bo
 
 Q12 adds no seeks: every group it touches is a group `Dlt` touches. It adds keepers at positions the scan already visits, so where Q3's `L⁻` and Q12's `L⁻` request the same order, its lines are read and decoded once. Both queries' readers report the same counters (requests, entries dropped by the filter, entries kept, values taken), which the driver reports per view.
 
-```text
-capture(Dlt, readers):                         phase A: one pass over Dlt, in folded-key order
-  for each entry d: touched += group(d.key)
-    if some reader drives d.stream or reads it in the after state:   decode d once, into dlt_decoded
-      for each reader R with DRIVING_DELTA = Stream(d.stream):
-        if R.requests_row(row) for some row of d:                    default: every row passes
-          R.requests += prefix(d.key, R.REQUEST_DEPTH)               sorted, since Dlt is sorted
+The three phases are the pseudocode of [the implementation](#the-implementation-selective-routing).
 
-scan(session, readers):                        phase B: one contiguous scan per touched group, over Old and dlt_decoded
-  for g in touched:
-    for each position k (a key of Old, of Dlt, or of both), in folded-key order:
-      for each stored reader R: keep[R] = R.stream = stream(k) and prefix(k) ∈ R.requests
-                                          and (R.STATE = After or Old holds k)     a forward pointer, no search
-      hook(k)                                 Q3: the customer step at the customer; the order step at an order that
-                                              J⁺ requests, Dlt holds, or ΔC reaches; nothing at a line
-      if any keeps k: decode Old's payloads once (Dlt's are decoded);
-                      each keeper unfolds them straight into its partner builder: Old's, and for an after reader Dlt's
-
-build_deltas(dlt_decoded, readers):            phase C: after the scan
-  for each entry d, consumed in order: for each reader R with DRIVING_DELTA = Stream(d.stream):
-    R.delta.push(R.unfold_delta(d), d.weight)  the one copy
-  seal each driving delta
-```
-
-Q3's hook computes `J` because the generic machinery has no notion of a join. At a customer it forms the customer after (`Old`'s rows plus `ΔC`'s, which are `Dlt`'s values at the customer's entry); at an order it forms `J⁺`'s rows (customer after times order after) where `ΔL` is, and `ΔJ = ΔO ⋈ C⁺ + O⁻ ⋈ ΔC` where `ΔO` or `ΔC` is (`ΔO` is `Dlt`'s values at the order's entry). The hook runs only where one of those applies. A node where the two terms cancel has no row in `ΔJ` and is not requested by `L⁻`, so the requests equal the nodes of the circuit's own `ΔJ`, which is never handed over. Folded keys put a customer before its orders and each order before its lines, so one forward pass knows both terms before an order's lines arrive.
+Q3's hook computes `J⁺` and `ΔJ` because the generic machinery has no notion of a join (the hook is the design for such terms, [decided 2026-12-07](decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook)). At a customer it forms the customer after (`Old`'s rows plus `ΔC`'s, which are `Dlt`'s values at the customer's entry); at an order it forms `J⁺`'s rows (customer after times order after) where `ΔL` is, and `ΔJ = ΔO ⋈ C⁺ + O⁻ ⋈ ΔC` where `ΔO` or `ΔC` is (`ΔO` is `Dlt`'s values at the order's entry). The hook runs only where one of those applies. A node where the two terms cancel has no row in `ΔJ` and is not requested by `L⁻`, so the requests equal the nodes of the circuit's own `ΔJ`, which is never handed over. Folded keys put a customer before its orders and each order before its lines, so one forward pass knows both terms before an order's lines arrive.
 
 A `RowBuilder` pushes each row straight into DBSP's builder, one batch per slice and one copy per kept row. It takes rows an *entry* at a time: the rows that one folded key yields, which are at most three (an `Old` row, and `Dlt`'s `-old` and `+new`). Within an entry the rows may be reordered and consolidated among themselves (a cancelling pair is dropped, and `Old` plus `-old` plus `+new` is `+new`), because the packed payload bytes do not order like the typed values (little-endian integers, length-prefixed strings). Across entries `(K, V)` must already arrive strictly ascending, which the folded keys' order gives, and the builder errors otherwise: there is no general sort. An entry of more than three rows is an error. This is the user's decision of 2026-11-12 (option 1).
 
@@ -482,7 +488,7 @@ This table refreshes `tab:prototype`.
 
 | Aspect | Prototype today | Write-up |
 | --- | --- | --- |
-| Reads | `C⁺`, `O⁻`, `J⁺`, `L⁻` for `V3`, and `O⁺`, `L⁻` for `V12`, as listed in [merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | Same |
+| Reads | `C⁺`, `O⁻`, `J⁺`, `L⁻` for `V3`, and `O⁺`, `L⁻` for `V12`, as listed in [merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md); one scan serves both queries | Same, for one query |
 | `V`'s key | `(custkey, orderkey)`; `J` joins on `(custkey)` and keeps `(custkey, orderkey)` (step 4) | `(custkey, orderkey)` |
 | Delta delivery | Each join receives its whole driving delta once, at the transaction's flush; its partner reads are the requested slices (the readers' batches) that one scan filled | Per touched group, from its buffers |
 | Base deltas | `build_deltas` builds `ΔC`, `ΔO`, and `ΔL` once from `Dlt`'s decoded entries (phase C, after the scan) into `DrivingDeltas`, which the driver moves to DBSP's `Input` operator handles; `prepare` completes `Dlt` for general changes | The complete changes of the stored entries, `Dlt`, from index maintenance (A2) |
@@ -496,11 +502,12 @@ This table refreshes `tab:prototype`.
 
 These are implementation questions, not algorithm questions:
 
-- **Feeding the view side from `Dlt`.** Done in step 4, and without a row-by-row push since step 5: phase A builds the driving deltas once, and they move whole to the input handles. No driving delta is copied.
+- **Feeding the view side from `Dlt`.** Done in step 4, and without a row-by-row push since step 5: phase C builds the driving deltas once, from the entries that phase A decoded, and they move whole to the input handles. No driving delta is copied.
+- **Terms over intermediate results.** Decided 2026-12-07: they stay hand-written in the query's hook ([decisions.md](decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook)).
 - **The cost model.** A logical seek costs one seek per run of the snapshot. Decoding has four levels: key, value, weight, and payload. [No extra decoding](#no-extra-decoding) sets the rules and the counters that check them.
 - **The join plan.** The DBSP circuit itself (decision of 2026-11-11); each join's partner read is a typed reader.
 - **Workers.** One worker, as decided on 2026-10-12. Sharding by `custkey` is deferred.
 
 ## Unconfirmed choices
 
-None open. Each choice says what it is, why, and the alternative it rejects. The user's confirmations are in [decisions.md](decisions.md) (2026-11-13 and 2026-11-16). Not listed: choices that ordinary engineering practice settles, counting rules that only count work done, and the details of applying a minor adjustment the user asked for. Q3's hook, its generic successor, and `ERROR_VIEW` are in [deferred.md](deferred.md).
+None open. Each choice says what it is, why, and the alternative it rejects. The user's confirmations are in [decisions.md](decisions.md) (2026-11-13 and 2026-11-16). Not listed: choices that ordinary engineering practice settles, counting rules that only count work done, and the details of applying a minor adjustment the user asked for. `ERROR_VIEW` and the other deferred work are in [deferred.md](deferred.md). Q3's hook is settled: [decisions.md](decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook).
