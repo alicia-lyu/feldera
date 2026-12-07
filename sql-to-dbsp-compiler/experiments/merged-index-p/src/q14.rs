@@ -13,19 +13,19 @@
 //! transaction's `Old` and `Dlt`; [`Q14State::collect`] reads each once, as
 //! `Q3State` does for Q3:
 //!
-//! 1. [`capture`] reads `Dlt` once: the touched parts, the driving deltas `ΔP`
-//!    and `ΔL` (moved to the caller in [`DrivingDeltas`]), and each reader's
-//!    requests.
-//! 2. One scan session visits the touched parts' groups of `Old`, and
-//!    [`route`] copies the entries each reader keeps.
+//! 1. [`capture`] reads `Dlt` once: the touched parts, each reader's requests,
+//!    and the decoded entries of `Dlt` (the parts and the line items).
+//! 2. One scan session visits the touched parts' groups over `Old` and those
+//!    decoded entries, and [`route`] copies the entries each reader keeps.
+//! 3. [`build_deltas`] turns the decoded entries into the driving deltas `ΔP`
+//!    and `ΔL` (moved to the caller in [`DrivingDeltas`]).
 //!
-//! `L⁻` is `Old`'s rows only, which `route` copies. `P⁺` is `Old`'s row plus
-//! `ΔP`'s rows, and `route` copies only `Old`'s: the routing hook adds `ΔP`'s
-//! rows of a part that `ΔL` requests, in the entry of `Old`'s part row, or in
-//! an entry of their own if `Old` has none (a part inserted in this
-//! transaction). That is the whole hook: Q14 has one join, so nothing is
-//! computed at routing. A Partsupp-only change touches its part's group,
-//! which the scan visits and nobody keeps anything from.
+//! `L⁻` is a before reader: `Old`'s rows, which `route` copies. `P⁺` is an
+//! after reader (`PartnerState::After`): `Old`'s row plus `ΔP`'s rows, which
+//! `route` gives it, in one entry, whether `Old` has the part or `ΔP` alone
+//! inserts it. Q14 has one join, so nothing is computed at routing and there
+//! is no hook. A Partsupp-only change touches its part's group, which the scan
+//! visits and nobody keeps anything from.
 //!
 //! The query-independent state (the publication, the sealed readers, the
 //! contract check, and the session reads) is DBSP's
@@ -39,10 +39,10 @@ use std::{
 use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
-        capture, measure_collection, route, Capture, Delta, DeltaCursor, DeltaReader, DrivingDelta,
-        MergedIndexBatch, OrderedKey, Pass, Position, Published, Reader, ReaderDefinition,
-        ScanSession, SealedReader, SessionCounts, SessionReads, SourceSnapshot, StoredReader,
-        TransactionViews, Weighted,
+        build_deltas, capture, measure_collection, route, Delta, DeltaReader, DeltaSink,
+        DrivingDelta, MergedIndexBatch, PartnerState, Pass, Position, Published, Reader,
+        ReaderDefinition, ScanSession, SealedReader, SessionCounts, SessionReads, SourceSnapshot,
+        StoredReader, TransactionViews,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup6},
@@ -53,7 +53,6 @@ use feldera_sqllib::{Date, SqlDecimal, SqlString};
 use super::{
     prefix_partkey, Key, PartPartsuppLineitemDefinition, Payload,
     INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PART_BY_PARTKEY,
-    TAG_PARTKEY,
 };
 
 type Definition = PartPartsuppLineitemDefinition;
@@ -86,7 +85,7 @@ pub struct Collection {
     /// `Q14State` here, once per transaction: collecting again errors.
     pub driving: DrivingDeltas,
     /// The time spent preparing the driving deltas (the capture of `Dlt` and
-    /// their sealing), apart from the scan.
+    /// building them from its decoded entries), apart from the scan.
     pub delta_preparation: Duration,
 }
 
@@ -103,6 +102,7 @@ impl ReaderDefinition for PartsAfter {
     type DeltaKey = Tup1<i64>;
     type DeltaVal = LineValue;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_PART_BY_PARTKEY);
+    const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta =
         DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER);
@@ -136,6 +136,7 @@ impl ReaderDefinition for LineitemsBefore {
     type DeltaVal = Tup1<SqlString>;
     const PARTNER_STREAM: Option<u8> =
         Some(INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER);
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_PART_BY_PARTKEY);
 
@@ -171,105 +172,26 @@ fn unfold_line(key: &Key, payload: &Payload) -> Result<(Tup1<i64>, LineValue), S
     }
 }
 
-/// The part of a group prefix.
-fn partkey_of_group(group: &[u8]) -> Result<i64, String> {
-    match group {
-        [tag, value @ ..] if *tag == TAG_PARTKEY => <i64 as OrderedKey>::decode_ordered(value)
-            .ok_or_else(|| format!("group prefix {group:?} has a malformed partkey")),
-        _ => Err(format!(
-            "group prefix {group:?} does not start with the partkey tag"
-        )),
-    }
-}
+// ---- Routing: the generic route alone ----
 
-// ---- Routing: the part step that P⁺ needs beyond the generic machinery ----
-
-/// One touched part's group as the routing sees it.
-struct Group {
-    partkey: i64,
-    /// `ΔP`'s rows of this part, if `P⁺` requests it; else none.
-    delta_parts: Weighted<Tup1<SqlString>>,
-    /// Set once the part's step is done.
-    part_done: bool,
-}
-
-/// The two readers and `ΔP`, whose rows the part step adds to `P⁺`. The delta
-/// is borrowed: the caller of `capture` owns it.
-struct Routing<'r> {
-    delta_parts: DeltaCursor<'r, LineitemsBefore>,
-    parts: &'r mut Reader<PartsAfter>,
-    lines: &'r mut Reader<LineitemsBefore>,
-}
-
-impl Routing<'_> {
-    /// Scans every touched group of `session`.
-    fn scan(&mut self, session: &mut ScanSession<'_, Definition>) -> Result<(), String> {
-        while let Some(prefix) = session.next_group() {
-            let mut group = self.begin(prefix)?;
-            while let Some(key) = session.key() {
-                let is_part = key.last() == Some(&INDEX_ID_PART_BY_PARTKEY);
-                {
-                    let mut position = Position::at(session);
-                    if is_part {
-                        self.part(&mut group, true)?;
-                    } else {
-                        self.part_if_absent(&mut group)?;
-                    }
-                    let readers: &mut [&mut dyn StoredReader<Definition>] =
-                        &mut [&mut *self.parts, &mut *self.lines];
-                    route(&mut position, readers)?;
-                }
-                session.step();
+/// Scans every touched group of `session`, routing each position to the two
+/// readers. Q14 adds no step of its own.
+fn scan(
+    session: &mut ScanSession<'_, Definition>,
+    parts: &mut Reader<PartsAfter>,
+    lines: &mut Reader<LineitemsBefore>,
+) -> Result<(), String> {
+    while session.next_group().is_some() {
+        while session.key().is_some() {
+            {
+                let mut position = Position::at(session);
+                let readers: &mut [&mut dyn StoredReader<Definition>] = &mut [parts, lines];
+                route(&mut position, readers)?;
             }
-            self.part_if_absent(&mut group)?;
-        }
-        Ok(())
-    }
-
-    fn begin(&mut self, prefix: &[u8]) -> Result<Group, String> {
-        let partkey = partkey_of_group(prefix)?;
-        // `ΔP` has rows in this group only if `L⁻` requests it, and they
-        // matter only if `P⁺` does.
-        let delta_parts =
-            if self.parts.requests_mut().has(prefix) && self.lines.requests_mut().has(prefix) {
-                self.delta_parts.rows_at(&Tup1(partkey))
-            } else {
-                Vec::new()
-            };
-        Ok(Group {
-            partkey,
-            delta_parts,
-            part_done: false,
-        })
-    }
-
-    fn part_if_absent(&mut self, group: &mut Group) -> Result<(), String> {
-        if group.part_done {
-            Ok(())
-        } else {
-            self.part(group, false)
+            session.step();
         }
     }
-
-    /// The part's step: gives `ΔP`'s rows to `P⁺`. `in_old` says whether
-    /// `Old` has an entry of the part, which `route` then adds to the open
-    /// entry and closes; otherwise the entry of `ΔP`'s rows ends here.
-    fn part(&mut self, group: &mut Group, in_old: bool) -> Result<(), String> {
-        group.part_done = true;
-        if group.delta_parts.is_empty() {
-            return Ok(());
-        }
-        // `P⁺`'s slice is `Old`'s row and `ΔP`'s rows: the three rows of one
-        // entry at most.
-        for (Tup1(part_type), weight) in &group.delta_parts {
-            self.parts
-                .push_row(Tup1(group.partkey), Tup1(part_type.clone()), *weight)?;
-        }
-        if !in_old {
-            self.parts.end_entry()?;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 // ---- The state of one transaction ----
@@ -326,41 +248,43 @@ impl Q14State {
             let mut parts = Reader::<PartsAfter>::new()?;
             let mut lines = Reader::<LineitemsBefore>::new()?;
 
-            // The driving deltas: `ΔL` of `P⁺`, and `ΔP` of `L⁻`.
-            let mut delta_lines = Delta::<PartsAfter>::new()?;
-            let mut delta_parts = Delta::<LineitemsBefore>::new()?;
-            let drivers: &mut [&mut dyn DeltaReader<Definition>] = &mut [
-                &mut Capture::new(&mut parts, &mut delta_lines),
-                &mut Capture::new(&mut lines, &mut delta_parts),
-            ];
             let capture_started = Instant::now();
+            let drivers: &mut [&mut dyn DeltaReader<Definition>] = &mut [&mut parts, &mut lines];
             let captured = capture::<Definition>(&views.dlt, drivers)?;
             let mut delta_preparation = capture_started.elapsed();
 
-            let mut session = ScanSession::<Definition>::new(&views.old, &captured.touched, pass);
-            Routing {
-                delta_parts: delta_parts.cursor()?,
-                parts: &mut parts,
-                lines: &mut lines,
-            }
-            .scan(&mut session)?;
+            let mut session = ScanSession::<Definition>::new(
+                &views.old,
+                &captured.decoded,
+                &captured.touched,
+                pass,
+            );
+            scan(&mut session, &mut parts, &mut lines)?;
             let counts = SessionCounts {
                 payload_decodes_dlt: captured.payload_decodes_dlt,
                 ..session.counts()
             };
             drop(session);
 
+            // The driving deltas, `ΔL` of `P⁺` and `ΔP` of `L⁻`, are built from the decoded
+            // entries that the scan has finished with.
+            let build_started = Instant::now();
+            let mut delta_lines = Delta::<PartsAfter>::new()?;
+            let mut delta_parts = Delta::<LineitemsBefore>::new()?;
+            let deltas: &mut [&mut dyn DeltaSink<Definition>] =
+                &mut [&mut delta_lines, &mut delta_parts];
+            build_deltas::<Definition>(captured.decoded, deltas)?;
+            delta_preparation += build_started.elapsed();
+
             let readers = CollectedReaders {
                 parts: parts.into_sealed()?,
                 lines: lines.into_sealed()?,
             };
             // The deltas are moved out, not cloned.
-            let seal_started = Instant::now();
             let driving = DrivingDeltas {
                 parts: delta_parts.into_batch()?,
                 lines: delta_lines.into_batch()?,
             };
-            delta_preparation += seal_started.elapsed();
             Ok::<_, String>((readers, driving, counts, delta_preparation))
         });
         let (readers, driving, counts, delta_preparation) = collected?;

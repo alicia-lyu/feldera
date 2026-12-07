@@ -2330,9 +2330,9 @@ fn index_reads_json(reads: &SessionReads) -> Result<Value> {
 }
 
 /// Every run read the driver's thread made while collecting the readers (measurement version
-/// 11), per read owner: the index's, which are also in `index_run_reads`, and the routing's reads
-/// of the driving deltas under `requested_slice`. No other owner reads there. The summarizer adds
-/// the `requested_slice` part to the view worker's.
+/// 11), per read owner: the index's, which are also in `index_run_reads`, and, before version 26,
+/// the routing's reads of the driving deltas under `requested_slice` (now zero). No other owner
+/// reads there. The summarizer adds the `requested_slice` part to the view worker's.
 #[cfg(feature = "merged-index")]
 fn driver_reads_json(reads: &SessionReads) -> Result<Value> {
     view_reads_json(&reads.driver_reads)
@@ -2892,7 +2892,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 25,
+        "measurement_version": 26,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -4307,7 +4307,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 25);
+        assert_eq!(output["measurement_version"], 26);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -4474,7 +4474,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 25);
+        assert_eq!(output["measurement_version"], 26);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -5569,42 +5569,38 @@ mod session_worked_transaction_tests {
     /// c5), and `L-` keeps l7, l8, and l9 (`dJ` has a row at (5, 3), (5, 4), and (5, 5)).
     ///
     /// - `Old` opens on c5, the smallest key, so the seek to c5's prefix moves nothing: no
-    ///   logical seek. Six steps reach o3, l7, l8, o4, l9, and c6, which ends the group, so
-    ///   there are 7 positions (c7 is never reached), 6 payload decodes of `Old`, and 5 of
-    ///   `Dlt`. The session opens one cursor, over `Old`.
+    ///   logical seek. The scan merges `Old` with `Dlt`'s decoded entries in key order, so the
+    ///   keys that only `Dlt` holds (o5, l10, l11) are positions too. Nine steps reach o3, l7,
+    ///   l8, o4, l9, o5, l10, l11, and c6, which ends the group, so there are 10 positions (c7
+    ///   is never reached; before measurement version 26 there were 6 steps and 7 positions),
+    ///   6 payload decodes of `Old`, and 5 of `Dlt`. The session opens two cursors, over
+    ///   `Old`'s runs and over `Dlt`'s decoded entries (one before version 26).
     /// - `Old`'s run: 7 key reads (the positions), and 6 value and 6 weight reads (the six
     ///   entries taken; c6 only ends the group). `Dlt`'s run is read whole by the capture: 4 key
     ///   reads (the step past l11 lands on nothing), 5 value, and 5 weight reads. A run in a
     ///   file counts them as decodes, and a run in memory as memory reads. In all: 11 key, 11
     ///   value, and 11 weight reads.
     /// - No seek reaches a run, so no seek or filtered probe is counted.
-    /// - The routing's reads of the driving deltas it merges forward alongside the scan (`dC` and
-    ///   `dO` at c5: no seek, 2 key reads for the two cursors' first keys, and 3 value and 3
-    ///   weight memory reads) are the `requested_slice` owner's, and nothing is read under
-    ///   `query`.
+    /// - The routing reads no driving delta (before version 26 it merged `dC` and `dO` forward
+    ///   alongside the scan: 2 key, 3 value, and 3 weight memory reads under the
+    ///   `requested_slice` owner), so nothing is read under any owner but the index's.
+    ///   The 10 positions add no read of `Old`'s or `Dlt`'s runs: the three that only `Dlt`
+    ///   holds are reads of decoded entries.
     fn check(observed: &Observed) {
         assert_eq!(
             observed.counts,
             SessionCounts {
                 groups: 1,
-                cursor_opens: 1,
+                cursor_opens: 2,
                 logical_seeks: 0,
-                logical_steps: 6,
-                positions: 7,
+                logical_steps: 9,
+                positions: 10,
                 payload_decodes_old: 6,
                 payload_decodes_dlt: 5,
                 cancelled: 0,
             }
         );
-        assert_eq!(
-            observed.other_reads,
-            RunReads {
-                memory_key_reads: 2,
-                memory_value_reads: 3,
-                memory_weight_reads: 3,
-                ..RunReads::default()
-            }
-        );
+        assert_eq!(observed.other_reads, RunReads::default());
         assert_eq!(observed.old_runs.len(), 1, "Old is not one run");
         assert_eq!(observed.old_runs[0].1, 8);
         assert_eq!(observed.dlt.1, 5);

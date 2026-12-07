@@ -56,9 +56,10 @@ pub struct SessionReads {
     /// The reads of the index, under the merged index's read owner (`Dlt`'s,
     /// the capture's, included).
     pub run_reads: RunReads,
-    /// Every read the collecting thread made, per owner. Besides the index's,
-    /// they are the routing's reads of the driving deltas it merges alongside
-    /// the scan, under the requested-slice owner. No other owner reads here.
+    /// Every read the collecting thread made, per owner. Only the index's
+    /// reads are here since measurement version 26: the routing reads no
+    /// driving delta (before, its merge of them was under the requested-slice
+    /// owner), and no other owner reads.
     pub driver_reads: OwnerReads,
     /// The blocks the collecting thread expanded from their disk encoding on
     /// cache misses, per owner (measurement version 12). They are a
@@ -104,7 +105,7 @@ impl AddAssign for SessionReads {
 /// Runs `collect` on this thread under the merged index's read owner, and
 /// returns its result with every read the thread made meanwhile and every
 /// block it expanded, per owner. Reads that `collect` charges to another
-/// owner (the routing's reads of the driving deltas) count under that owner.
+/// owner count under that owner (none today: the routing reads no driving delta).
 pub fn measure_collection<T>(collect: impl FnOnce() -> T) -> (T, OwnerReads, OwnerExpansions) {
     let reads_before = Component::ALL.map(RunReads::current_for);
     let expansions_before = Component::ALL.map(BlockExpansions::current_for);

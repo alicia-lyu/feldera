@@ -5,10 +5,10 @@
 //! are taken from the merged index. Each read is a [`Reader`]. It holds:
 //!
 //! * the *requests* of its *driving delta*, the delta input of the join that
-//!   the reader serves. The delta itself is not the reader's: [`capture`]
+//!   the reader serves. The delta itself is not the reader's: [`build_deltas`]
 //!   builds it into a [`Delta`] that the caller owns and moves to the
-//!   circuit, and the routing only borrows it. A driving delta that is the
-//!   output of another join ([`DrivingDelta::Join`]) is requests only;
+//!   circuit, after the scan. A driving delta that is the output of another
+//!   join ([`DrivingDelta::Join`]) is requests only;
 //! * a *partner batch*, the rows of the other input that the driving delta
 //!   asks for, which the join seeks. It holds only the requested slice of
 //!   the index: the rows of the requested nodes, not of the whole touched
@@ -22,23 +22,29 @@
 //! # Static and dynamic parts
 //!
 //! What the circuit fixes lives in the reader's type, a [`ReaderDefinition`]:
-//! the partner stream, the depth of the request node, the driving delta
-//! ([`DrivingDelta`]), and the two functions that unfold an index entry into
-//! the typed rows of the partner batch and of the driving delta. Only the
-//! requests come from the data.
+//! the partner stream, the state of the partner it reads ([`PartnerState`]),
+//! the depth of the request node, the driving delta ([`DrivingDelta`]), and
+//! the two functions that unfold an index entry into the typed rows of the
+//! partner batch and of the driving delta. Only the requests come from the
+//! data.
 //!
 //! # A transaction
 //!
-//! 1. [`capture`] reads `Dlt` once. It lists the touched groups, hands each
-//!    delta entry to the readers it drives ([`Capture`]: the entry is unfolded
-//!    straight into the [`Delta`], one copy, and its request is noted by the
-//!    reader), and counts the payloads it decodes.
-//! 2. A [`ScanSession`] visits the touched groups of `Old`. For each position,
-//!    the routing asks each reader from the folded key alone whether it keeps
-//!    the entry ([`StoredReader::keeps`]). [`route`] reads and decodes the
-//!    payload once for all readers that keep it.
+//! 1. [`capture`] reads `Dlt` once. It lists the touched groups, notes each
+//!    driven reader's request ([`DeltaReader`]), and decodes the payload of
+//!    every entry whose stream some reader drives or reads in the after state.
+//!    The decoded entries ([`DecodedEntry`]) leave in [`Captured`].
+//! 2. A [`ScanSession`] visits the touched groups over `Old` and the decoded
+//!    entries of `Dlt` together, in key order. For each position, the routing
+//!    asks each reader from the folded key alone whether it keeps the entry
+//!    ([`StoredReader::keeps`]). [`route`] reads and decodes `Old`'s payloads
+//!    once for all readers that keep it, and gives each keeper the values of
+//!    its state: a before reader `Old`'s, an after reader `Old`'s and `Dlt`'s.
 //! 3. Each reader unfolds a kept entry once, straight into its partner
 //!    builder.
+//! 4. [`build_deltas`] consumes the decoded entries, one at a time, into the
+//!    typed driving deltas ([`Delta`]), so one decoded form is held at a time
+//!    and nothing is cloned.
 //!
 //! A [`RowBuilder`] takes the rows of one folded key (at most three) as an
 //! entry, which it may reorder and consolidate, because the packed payload
@@ -54,15 +60,18 @@ use std::sync::Arc;
 use crate::{
     DBData, ZWeight,
     dynamic::{DowncastTrait, Erase},
-    storage::attribution::Component,
     trace::{
         Batch as DynBatch, BatchReader as DynBatchReader, Builder, Cursor,
-        SpineSnapshot as DynamicSnapshot, with_read_owner,
+        SpineSnapshot as DynamicSnapshot,
     },
     typed_batch::{BatchReader, OrdIndexedZSet, SpineSnapshot, TypedBatch},
 };
 
-use super::{MergedIndexBatch, MergedIndexDefinition, ScanSession, session::split_key};
+use super::{
+    MergedIndexBatch, MergedIndexDefinition, ScanSession,
+    run_merge::DecodedEntry,
+    session::{Decoded, split_key},
+};
 
 /// The unfolded key type of the index a reader serves.
 type IndexKey<R> = <<R as ReaderDefinition>::Index as MergedIndexDefinition>::Key;
@@ -84,6 +93,17 @@ pub enum DrivingDelta {
     Join,
 }
 
+/// Which state of the partner a reader reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PartnerState {
+    /// The partner before the transaction: `Old`'s values.
+    Before,
+    /// The partner after the transaction: `Old`'s values and `Dlt`'s,
+    /// unconsolidated (`prop:overlay`). The reader's builder consolidates
+    /// within each entry.
+    After,
+}
+
 /// The static plan of one reader; see the [module docs](self).
 pub trait ReaderDefinition {
     /// The index that the reader reads.
@@ -100,6 +120,11 @@ pub trait ReaderDefinition {
     /// The stream whose entries the partner batch keeps, or `None` if the
     /// routing builds the partner rows itself ([`Reader::push_row`]).
     const PARTNER_STREAM: Option<u8>;
+
+    /// The state of the partner that the reader keeps. A reader with no stored
+    /// partner ([`PARTNER_STREAM`](Self::PARTNER_STREAM) is `None`) says
+    /// `Before` and ignores it.
+    const STATE: PartnerState;
 
     /// How many leading fields of a key name the request node: the node at
     /// which the join matches its driving delta's keys. `1` is the root
@@ -315,27 +340,34 @@ impl<K: DBData, V: DBData> RowBuilder<K, V> {
     }
 }
 
-/// The delta side of a reader as [`capture`] fills it, whatever its row types.
+/// The capture-phase side of a reader, whatever its row types.
 pub trait DeltaReader<D: MergedIndexDefinition> {
     /// The id of the stream whose `Dlt` entries drive this reader, if any.
     fn driving_stream(&self) -> Option<u8>;
 
-    /// Takes one `Dlt` entry of the driving stream: unfolds it into the
-    /// driving delta and notes its request. `folded` is the entry's folded
-    /// key, `key` its unfolded key.
-    fn capture(
-        &mut self,
-        folded: &[u8],
-        key: &D::Key,
-        payload: &D::Payload,
-        weight: ZWeight,
-    ) -> Result<(), String>;
+    /// The id of the stream whose `Dlt` entries this reader's after state needs,
+    /// if any: its partner stream when it reads [`PartnerState::After`].
+    fn after_stream(&self) -> Option<u8>;
 
-    /// Ends the entry that the last `capture` calls took: the rows of one folded key.
+    /// Notes the request of one `Dlt` entry of the driving stream. `folded` is
+    /// the entry's folded key.
+    fn note_request(&mut self, folded: &[u8]) -> Result<(), String>;
+}
+
+/// The driving delta as [`build_deltas`] fills it, whatever its row types.
+pub trait DeltaSink<D: MergedIndexDefinition> {
+    /// The id of the stream whose `Dlt` entries make this delta, if any.
+    fn driving_stream(&self) -> Option<u8>;
+
+    /// Takes one decoded row of the driving stream: unfolds it into the delta.
+    /// `key` is the entry's unfolded key.
+    fn push(&mut self, key: &D::Key, payload: &D::Payload, weight: ZWeight) -> Result<(), String>;
+
+    /// Ends the entry that the last `push` calls took: the rows of one folded key.
     fn end_entry(&mut self) -> Result<(), String>;
 
-    /// Ends the capture: seals the driving delta.
-    fn seal_delta(&mut self) -> Result<(), String>;
+    /// Ends the build: seals the delta.
+    fn seal(&mut self) -> Result<(), String>;
 }
 
 /// The routing side of a reader that stores entries of an index stream.
@@ -343,6 +375,10 @@ pub trait StoredReader<D: MergedIndexDefinition> {
     /// Whether the reader keeps the entry with this folded key, from the key
     /// alone. Moves forward: ask in folded-key order.
     fn keeps(&mut self, folded: &[u8]) -> bool;
+
+    /// The state of the partner that the reader keeps: whether `Dlt`'s values
+    /// join `Old`'s in an entry.
+    fn state(&self) -> PartnerState;
 
     /// Unfolds one row of a kept entry into the partner batch's open entry.
     fn push(&mut self, key: &D::Key, payload: &D::Payload, weight: ZWeight) -> Result<(), String>;
@@ -527,10 +563,9 @@ impl<R: ReaderDefinition> SealedReader<R> {
     }
 }
 
-/// The driving delta of reader `R`, built by [`capture`] from `Dlt`'s entries of its
-/// driving stream. The reader does not own it: whoever calls `capture` does, and moves it
-/// to the circuit's input handle ([`Delta::into_batch`]), while the routing borrows it for
-/// the rows it needs ([`Delta::rows_at`]).
+/// The driving delta of reader `R`, built by [`build_deltas`] from `Dlt`'s entries of its
+/// driving stream. The reader does not own it: whoever calls `build_deltas` owns it, and
+/// moves it to the circuit's input handle ([`Delta::into_batch`]).
 pub struct Delta<R: ReaderDefinition> {
     rows: DeltaRows<R::DeltaKey, R::DeltaVal>,
 }
@@ -549,17 +584,6 @@ impl<R: ReaderDefinition> Delta<R> {
         }
     }
 
-    /// A cursor for the routing, which merges the delta's keys forward alongside its scan.
-    pub fn cursor(&self) -> Result<DeltaCursor<'_, R>, String> {
-        match &self.rows {
-            // Opening the cursor lands on the first key, which is a read.
-            DeltaRows::Sealed(batch) => Ok(DeltaCursor {
-                cursor: with_read_owner(Component::RequestedSlice, || batch.inner().cursor()),
-            }),
-            DeltaRows::Building(_) => Err("the driving delta is not sealed yet".into()),
-        }
-    }
-
     /// Moves the batch out for the circuit's input handle. Nothing is cloned.
     pub fn into_batch(self) -> Result<OrdIndexedZSet<R::DeltaKey, R::DeltaVal>, String> {
         match self.rows {
@@ -569,59 +593,7 @@ impl<R: ReaderDefinition> Delta<R> {
     }
 }
 
-/// A forward cursor over a [`Delta`], for the routing. The touched groups arrive in key order,
-/// so the routing needs the delta's rows at each in turn: the cursor steps forward over the
-/// keys it has passed and never seeks. The delta's keys are the groups that the readers request,
-/// so each key stepped over is one the scan visits anyway.
-///
-/// These are reads the routing makes to build the readers' slices, so they are counted under
-/// [`Component::RequestedSlice`], not the merged index's or the DBSP operators'.
-pub struct DeltaCursor<'a, R: ReaderDefinition> {
-    cursor: <Inner<R::DeltaKey, R::DeltaVal> as DynBatchReader>::Cursor<'a>,
-}
-
-impl<R: ReaderDefinition> DeltaCursor<'_, R> {
-    /// The values under `key`, with their weights, or none if the delta has no such key. Keys
-    /// must be asked for in strictly ascending order: a key's values are read once, from the
-    /// position that stepping onto the key gives, with no rewind.
-    pub fn rows_at(&mut self, key: &R::DeltaKey) -> Vec<(R::DeltaVal, ZWeight)> {
-        with_read_owner(Component::RequestedSlice, || {
-            while self.cursor.key_valid()
-                && self.cursor.key().downcast_checked::<R::DeltaKey>() < key
-            {
-                self.cursor.step_key();
-            }
-            let mut rows = Vec::new();
-            if self.cursor.key_valid() && self.cursor.key().downcast_checked::<R::DeltaKey>() == key
-            {
-                while self.cursor.val_valid() {
-                    rows.push((
-                        self.cursor.val().downcast_checked::<R::DeltaVal>().clone(),
-                        *self.cursor.weight().downcast_checked::<ZWeight>(),
-                    ));
-                    self.cursor.step_val();
-                }
-            }
-            rows
-        })
-    }
-}
-
-/// A reader paired with its driving delta, as [`capture`] drives them: each `Dlt` entry of
-/// the driving stream is unfolded into the delta, and its request prefix is noted by the
-/// reader.
-pub struct Capture<'a, R: ReaderDefinition> {
-    reader: &'a mut Reader<R>,
-    delta: &'a mut Delta<R>,
-}
-
-impl<'a, R: ReaderDefinition> Capture<'a, R> {
-    pub fn new(reader: &'a mut Reader<R>, delta: &'a mut Delta<R>) -> Self {
-        Self { reader, delta }
-    }
-}
-
-impl<R: ReaderDefinition> DeltaReader<R::Index> for Capture<'_, R> {
+impl<R: ReaderDefinition> DeltaReader<R::Index> for Reader<R> {
     fn driving_stream(&self) -> Option<u8> {
         match R::DRIVING_DELTA {
             DrivingDelta::Stream(stream) => Some(stream),
@@ -629,35 +601,53 @@ impl<R: ReaderDefinition> DeltaReader<R::Index> for Capture<'_, R> {
         }
     }
 
-    fn capture(
+    fn after_stream(&self) -> Option<u8> {
+        match R::STATE {
+            PartnerState::After => R::PARTNER_STREAM,
+            PartnerState::Before => None,
+        }
+    }
+
+    fn note_request(&mut self, folded: &[u8]) -> Result<(), String> {
+        let prefix = folded
+            .get(..self.delta_width)
+            .ok_or_else(|| format!("delta key {folded:?} is shorter than its request prefix"))?;
+        self.requests.push(prefix)
+    }
+}
+
+impl<R: ReaderDefinition> DeltaSink<R::Index> for Delta<R> {
+    fn driving_stream(&self) -> Option<u8> {
+        match R::DRIVING_DELTA {
+            DrivingDelta::Stream(stream) => Some(stream),
+            DrivingDelta::Join => None,
+        }
+    }
+
+    fn push(
         &mut self,
-        folded: &[u8],
         key: &IndexKey<R>,
         payload: &IndexPayload<R>,
         weight: ZWeight,
     ) -> Result<(), String> {
-        let prefix = folded
-            .get(..self.reader.delta_width)
-            .ok_or_else(|| format!("delta key {folded:?} is shorter than its request prefix"))?;
-        self.reader.requests.push(prefix)?;
         let (delta_key, delta_value) = R::unfold_delta(key, payload)?;
-        match &mut self.delta.rows {
+        match &mut self.rows {
             DeltaRows::Building(builder) => builder.push(delta_key, delta_value, weight),
             DeltaRows::Sealed(_) => Err("the driving delta is already sealed".into()),
         }
     }
 
     fn end_entry(&mut self) -> Result<(), String> {
-        match &mut self.delta.rows {
+        match &mut self.rows {
             DeltaRows::Building(builder) => builder.end_entry(),
             DeltaRows::Sealed(_) => Err("the driving delta is already sealed".into()),
         }
     }
 
-    fn seal_delta(&mut self) -> Result<(), String> {
-        if let DeltaRows::Building(builder) = &mut self.delta.rows {
+    fn seal(&mut self) -> Result<(), String> {
+        if let DeltaRows::Building(builder) = &mut self.rows {
             let builder = std::mem::take(builder);
-            self.delta.rows = DeltaRows::Sealed(Box::new((*builder).finish()?));
+            self.rows = DeltaRows::Sealed(Box::new((*builder).finish()?));
         }
         Ok(())
     }
@@ -672,6 +662,10 @@ impl<R: ReaderDefinition> StoredReader<R::Index> for Reader<R> {
             && folded
                 .get(..self.request_width)
                 .is_some_and(|prefix| self.requests.has(prefix))
+    }
+
+    fn state(&self) -> PartnerState {
+        R::STATE
     }
 
     fn push(
@@ -690,25 +684,32 @@ impl<R: ReaderDefinition> StoredReader<R::Index> for Reader<R> {
 }
 
 /// What [`capture`] learned from `Dlt`.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Captured {
+pub struct Captured<P> {
     /// The touched groups: the group prefix of each `Dlt` key, ascending.
     pub touched: Vec<Vec<u8>>,
-    /// The payloads of `Dlt` decoded: one per delta entry of a driving stream,
-    /// however many readers it drives.
+    /// The payloads of `Dlt` decoded: one per delta value of a stream that some
+    /// reader drives or reads in the after state, however many readers take it.
     pub payload_decodes_dlt: u64,
+    /// The decoded entries of those streams, ascending by folded key: the delta
+    /// source of the scan, then the input of [`build_deltas`].
+    pub decoded: Vec<DecodedEntry<P>>,
 }
 
 /// Phase A: reads `Dlt` once, in folded-key order. Lists the touched groups,
-/// and hands each entry of a stream that some reader's driving delta takes to
-/// those readers. The entry is unfolded and decoded once, however many
-/// readers take it. Seals the readers' driving deltas.
+/// notes the requests of the readers that an entry drives, and decodes the
+/// payloads of each entry whose stream some reader drives or reads in the
+/// after state, once however many readers take it. Builds no delta: that is
+/// [`build_deltas`], after the scan.
 pub fn capture<D: MergedIndexDefinition>(
     dlt: &MergedIndexBatch,
     readers: &mut [&mut dyn DeltaReader<D>],
-) -> Result<Captured, String> {
+) -> Result<Captured<D::Payload>, String> {
     let group_width = 1 + D::TRIE.root_width();
-    let mut captured = Captured::default();
+    let mut captured = Captured {
+        touched: Vec::new(),
+        payload_decodes_dlt: 0,
+        decoded: Vec::new(),
+    };
     let mut cursor = dlt.cursor();
     while cursor.key_valid() {
         let folded = cursor.key().downcast_checked::<Vec<u8>>();
@@ -719,46 +720,83 @@ pub fn capture<D: MergedIndexDefinition>(
             captured.touched.push(group.to_vec());
         }
         let (_, stream) = split_key(folded)?;
-        if readers
+        let drives = readers
             .iter()
-            .any(|reader| reader.driving_stream() == Some(stream))
-        {
+            .any(|reader| reader.driving_stream() == Some(stream));
+        let reads_after = readers
+            .iter()
+            .any(|reader| reader.after_stream() == Some(stream));
+        if drives || reads_after {
+            // The cursor moves through the values below, so the key is copied out.
             let folded = folded.clone();
-            let key = D::unfold(&folded)?;
+            let mut values = Vec::new();
             while cursor.val_valid() {
                 let weight = *cursor.weight().downcast_checked::<ZWeight>();
                 let payload =
                     D::decode_payload(stream, cursor.val().downcast_checked::<Vec<u8>>())?;
                 captured.payload_decodes_dlt += 1;
-                for reader in readers
-                    .iter_mut()
-                    .filter(|reader| reader.driving_stream() == Some(stream))
-                {
-                    reader.capture(&folded, &key, &payload, weight)?;
-                }
+                values.push((payload, weight));
                 cursor.step_val();
             }
-            // The rows of this folded key are one entry.
             for reader in readers
                 .iter_mut()
                 .filter(|reader| reader.driving_stream() == Some(stream))
             {
-                reader.end_entry()?;
+                reader.note_request(&folded)?;
             }
+            captured.decoded.push(DecodedEntry { folded, values });
         }
         cursor.step_key();
-    }
-    for reader in readers {
-        reader.seal_delta()?;
     }
     Ok(captured)
 }
 
-/// One position of `Old`, whose payloads are read and decoded at most once,
-/// however many parties ask for them.
+/// Phase C: builds the driving deltas from the decoded entries that [`capture`]
+/// made, after the scan has finished with them. Consumes the entries one at a
+/// time, so only one decoded form is alive at once (user decision of
+/// 2026-11-12: decode `Dlt` once, clone nothing), unfolds each into every
+/// delta its stream drives, and seals the deltas.
+pub fn build_deltas<D: MergedIndexDefinition>(
+    decoded: Vec<DecodedEntry<D::Payload>>,
+    deltas: &mut [&mut dyn DeltaSink<D>],
+) -> Result<(), String> {
+    for entry in decoded {
+        let (_, stream) = split_key(&entry.folded)?;
+        if !deltas
+            .iter()
+            .any(|delta| delta.driving_stream() == Some(stream))
+        {
+            continue;
+        }
+        let key = D::unfold(&entry.folded)?;
+        for (payload, weight) in &entry.values {
+            for delta in deltas
+                .iter_mut()
+                .filter(|delta| delta.driving_stream() == Some(stream))
+            {
+                delta.push(&key, payload, *weight)?;
+            }
+        }
+        // The rows of this folded key are one entry.
+        for delta in deltas
+            .iter_mut()
+            .filter(|delta| delta.driving_stream() == Some(stream))
+        {
+            delta.end_entry()?;
+        }
+    }
+    for delta in deltas {
+        delta.seal()?;
+    }
+    Ok(())
+}
+
+/// One position of the scan, whose payloads of `Old` are read and decoded at
+/// most once, however many parties ask for them. `Dlt`'s values at the position
+/// were decoded by the capture and are only shown.
 pub struct Position<'s, 'a, D: MergedIndexDefinition> {
     session: &'s mut ScanSession<'a, D>,
-    decoded: Option<Vec<(D::Payload, ZWeight)>>,
+    decoded: Option<Decoded<'a, D::Payload>>,
 }
 
 impl<'s, 'a, D: MergedIndexDefinition> Position<'s, 'a, D> {
@@ -775,29 +813,49 @@ impl<'s, 'a, D: MergedIndexDefinition> Position<'s, 'a, D> {
         self.session.key()
     }
 
-    /// The position's decoded payloads with their summed weights. The first
-    /// call reads them from the index (and counts the decode); later calls
-    /// return the same.
-    pub fn decoded(&mut self) -> Result<&[(D::Payload, ZWeight)], String> {
+    /// Whether `Old` holds the position's key.
+    pub fn in_old(&self) -> bool {
+        self.session.in_old()
+    }
+
+    /// Whether `Dlt` holds the position's key.
+    pub fn in_dlt(&self) -> bool {
+        self.session.in_dlt()
+    }
+
+    /// `Dlt`'s decoded values at the position, shown without reading `Old`.
+    pub fn dlt(&self) -> &'a [(D::Payload, ZWeight)] {
+        self.session.dlt_values()
+    }
+
+    /// The position's decoded payloads: `Old`'s with their summed weights, and
+    /// `Dlt`'s. The first call reads `Old`'s from the index (and counts the
+    /// decodes); later calls return the same.
+    pub fn decoded(&mut self) -> Result<&Decoded<'a, D::Payload>, String> {
         if self.decoded.is_none() {
             self.decoded = Some(self.session.take_and_decode()?);
         }
-        Ok(self.decoded.as_deref().unwrap_or_default())
+        Ok(self.decoded.as_ref().expect("decoded was just set"))
     }
 }
 
 /// Phase B for stored partners: offers the position to each reader, by its
-/// folded key alone. If some keep it, reads and decodes the payload once,
-/// unfolds the key once, and gives each keeper the entry.
+/// folded key alone. A reader keeps the entry if its requests say so and, in
+/// the before state, if `Old` holds the key. If some keep it, reads and decodes
+/// `Old`'s payloads once, unfolds the key once, and gives each keeper the
+/// values of its state: a before reader `Old`'s, an after reader `Old`'s and
+/// `Dlt`'s.
 pub fn route<D: MergedIndexDefinition>(
     position: &mut Position<'_, '_, D>,
     readers: &mut [&mut dyn StoredReader<D>],
 ) -> Result<(), String> {
     assert!(readers.len() <= 64, "at most 64 readers are routed at once");
+    let in_old = position.in_old();
     let folded = position.key().ok_or("route outside a group's range")?;
     let mut keepers = 0_u64;
     for (index, reader) in readers.iter_mut().enumerate() {
-        if reader.keeps(folded) {
+        // Ask every reader, so that each one's forward pointer moves.
+        if reader.keeps(folded) && (in_old || reader.state() == PartnerState::After) {
             keepers |= 1 << index;
         }
     }
@@ -808,8 +866,13 @@ pub fn route<D: MergedIndexDefinition>(
     let decoded = position.decoded()?;
     for (index, reader) in readers.iter_mut().enumerate() {
         if keepers & (1 << index) != 0 {
-            for (payload, weight) in decoded {
+            for (payload, weight) in &decoded.old {
                 reader.push(&key, payload, *weight)?;
+            }
+            if reader.state() == PartnerState::After {
+                for (payload, weight) in &decoded.dlt {
+                    reader.push(&key, payload, *weight)?;
+                }
             }
             reader.end_entry()?;
         }

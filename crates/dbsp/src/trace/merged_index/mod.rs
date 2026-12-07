@@ -22,11 +22,12 @@ pub use batch::MergedIndexBatch;
 pub use ordered::OrderedKey;
 pub use packed::{PackedField, PayloadDecoder, PayloadEncoder};
 pub use reader::{
-    Capture, Captured, Delta, DeltaCursor, DeltaReader, DrivingDelta, Position, Reader,
-    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, capture, route,
+    Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, PartnerState, Position, Reader,
+    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas, capture,
+    route,
 };
-pub use run_merge::RunMerge;
-pub use session::{Pass, ScanSession, SessionCounts};
+pub use run_merge::{DecodedEntry, RunMerge, Taken};
+pub use session::{Decoded, Pass, ScanSession, SessionCounts};
 pub use transaction::{
     OwnerExpansions, OwnerReads, Published, SessionReads, SourceSnapshot, TransactionViews,
     Weighted, consolidate, measure_collection, multiply_weights, require_requested,

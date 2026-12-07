@@ -2,14 +2,22 @@
 //!
 //! The view is `V = L ⋈ (O ⋈ C)`. The caller maintains the secondary index,
 //! publishes the transaction's `Old` (the snapshot before it) and `Dlt` (its
-//! signed index changes), and [`Q3State::collect`] reads them once each:
+//! signed index changes), and [`Q3State::collect`] runs COL's one scan of them
+//! ([`ColTransaction::scan`](crate::col_transaction::ColTransaction::scan)),
+//! with Q3 as its query:
 //!
-//! 1. A pass over `Dlt` ([`capture`]) lists the touched customers and builds
-//!    the driving deltas `ΔC`, `ΔO`, and `ΔL` once each, into the hand-off
-//!    structure [`DrivingDeltas`], and each reader's requests.
-//! 2. One scan session visits the touched customers' groups of `Old`. It
-//!    decides from the folded key alone whether a reader keeps an entry, and
-//!    reads, decodes, and unfolds a kept entry once.
+//! 1. A pass over `Dlt` ([`capture`](dbsp::trace::merged_index::capture)) lists
+//!    the touched customers, notes each reader's requests, and decodes each
+//!    payload of `Dlt` once.
+//! 2. One scan session visits the touched customers' groups of `Old` and of
+//!    those decoded entries together, in key order, so a key that only `Dlt`
+//!    holds is a position like any other. It decides from the folded key alone
+//!    whether a reader keeps an entry, and reads, decodes, and unfolds a kept
+//!    entry of `Old` once. A reader of the *after* state is handed `Dlt`'s
+//!    values with `Old`'s; a reader of the *before* state gets `Old`'s alone.
+//! 3. The driving deltas `ΔC`, `ΔO`, and `ΔL` are built from the decoded
+//!    entries that the scan has finished with, into the hand-off structure
+//!    [`DrivingDeltas`].
 //!
 //! The four partner reads of the delta rules are four [`Reader`]s. Each holds
 //! the request prefixes of its driving delta and keeps only the rows that it
@@ -19,10 +27,10 @@
 //!
 //! | Reader | Requests of | Keeps |
 //! | --- | --- | --- |
-//! | `C⁺` ([`CustomersAfter`]) | `ΔO` | the customers of `ΔO`, after: `Old`'s row and `ΔC`'s rows |
-//! | `O⁻` ([`OrdersBefore`]) | `ΔC` | the orders of each customer in `ΔC`, before |
+//! | `C⁺` ([`CustomersAfter`], after) | `ΔO` | the customers of `ΔO`, after: `Old`'s row and `ΔC`'s rows |
+//! | `O⁻` ([`OrdersBefore`], before) | `ΔC` | the orders of each customer in `ΔC`, before |
 //! | `J⁺` ([`JoinedAfter`]) | `ΔL` | `J`'s rows at the `(custkey, orderkey)` of `ΔL`, after |
-//! | `L⁻` ([`LineitemsBefore`]) | `ΔJ`, as requests only | the line items of each order in `ΔJ`, before |
+//! | `L⁻` ([`LineitemsBefore`], before) | `ΔJ`, as requests only | the line items of each order in `ΔJ`, before |
 //!
 //! The folded keys put a customer first, then each of its orders followed by
 //! its line items, so one forward pass over a group knows both terms of `ΔJ`
@@ -30,30 +38,28 @@
 //! arrive. `J⁺` and `ΔJ` are therefore computed at routing: `J⁺`'s rows are
 //! pushed into its batch, and `ΔJ`'s keys are `L⁻`'s requests. `ΔJ` is not
 //! handed to the circuit, which computes its own through its join. The routing
-//! of the three stored readers is [`route`]; this module adds only what `J`
-//! needs (a hook of the generic reader machinery, which has no notion of a
-//! join).
+//! of the three stored readers is [`route`], which gives each reader the values
+//! of its state; this module adds only what `J` needs (a hook of the generic
+//! reader machinery, which has no notion of a join). The hook fires at the
+//! customer, once, and at the orders where `J⁺` requests the order, `Dlt`
+//! holds it, or `ΔC` makes `O⁻` request its customer; never at a line item.
 //!
-//! The circuit's driving deltas are the batches that `capture` built, moved out
-//! to the caller of [`Q3State::collect`] ([`Collection`]); no after read shares
-//! them. When `collect` ends, each reader is sealed ([`SealedReader`]): its
+//! The circuit's driving deltas are the batches that `build_deltas` made, moved
+//! out to the caller of [`Q3State::collect`] ([`Collection`]); no after read
+//! shares them. When `collect` ends, each reader is sealed ([`SealedReader`]): its
 //! requests and its finished partner batch are immutable, so the joins on the
 //! worker thread read them through `&self` with no lock. A partner read errors
 //! on a delta key outside its reader's requests: every delta key lies in a
 //! request, and a request outside the touched groups breaks that contract.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
-        capture, consolidate, measure_collection, multiply_weights, route, Capture, Delta,
-        DeltaCursor, DeltaReader, DrivingDelta, MergedIndexBatch, OrderedKey, Pass, Position,
-        Published, Reader, ReaderDefinition, ScanSession, SealedReader, SessionCounts,
-        StoredReader, TransactionViews, Weighted,
+        consolidate, measure_collection, multiply_weights, route, Delta, DeltaReader, DeltaSink,
+        DrivingDelta, MergedIndexBatch, OrderedKey, PartnerState, Pass, Position, Published,
+        Reader, ReaderDefinition, SealedReader, StoredReader, Weighted,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3, Tup4},
@@ -62,6 +68,7 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use super::{
+    col_transaction::{ColQuery, ColTransaction},
     prefix_custkey, prefix_custkey_orderkey, CustomerOrdersLineitemDefinition, Key, Payload,
     INDEX_ID_CUSTOMER_BY_CUSTKEY, INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER,
     INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY, TAG_CUSTKEY, TAG_ORDERKEY,
@@ -89,8 +96,8 @@ type Definition = CustomerOrdersLineitemDefinition;
 pub use dbsp::trace::merged_index::{OwnerExpansions, OwnerReads, SessionReads, SourceSnapshot};
 
 /// The driving deltas of one transaction, `ΔC`, `ΔO`, and `ΔL`: the batches
-/// that `capture` built from `Dlt`, indexed by the joins' keys. Every row
-/// carries its trie keys.
+/// that `build_deltas` made from `Dlt`'s decoded entries, indexed by the joins'
+/// keys. Every row carries its trie keys.
 pub struct DrivingDeltas {
     pub customers: CustomerByCustkeyVector,
     pub orders: OrdersByCustkeyVector,
@@ -102,9 +109,10 @@ pub struct Collection {
     /// The driving deltas, for the view circuit's input handles. They leave
     /// `Q3State` here, once per transaction: collecting again errors.
     pub driving: DrivingDeltas,
-    /// The time spent preparing the driving deltas (the capture of `Dlt` and
-    /// the sealing of `ΔC`, `ΔO`, and `ΔL`), which the harness books as the
-    /// preparation of the view's transaction delta, apart from the scan.
+    /// The time spent preparing the driving deltas (the capture of `Dlt`, and
+    /// the build of `ΔC`, `ΔO`, and `ΔL` from its decoded entries after the
+    /// scan), which the harness books as the preparation of the view's
+    /// transaction delta, apart from the scan.
     pub delta_preparation: Duration,
 }
 
@@ -121,6 +129,7 @@ impl ReaderDefinition for CustomersAfter {
     type DeltaKey = Tup1<i64>;
     type DeltaVal = Tup3<i64, Date, i32>;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_CUSTOMER_BY_CUSTKEY);
+    const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
 
@@ -152,6 +161,7 @@ impl ReaderDefinition for OrdersBefore {
     type DeltaKey = Tup1<i64>;
     type DeltaVal = Tup1<SqlString>;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 1;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_CUSTOMER_BY_CUSTKEY);
 
@@ -179,6 +189,7 @@ impl ReaderDefinition for JoinedAfter {
     type DeltaKey = Tup2<i64, i64>;
     type DeltaVal = LineValue;
     const PARTNER_STREAM: Option<u8> = None;
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;
     const DRIVING_DELTA: DrivingDelta =
         DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
@@ -203,6 +214,7 @@ impl ReaderDefinition for LineitemsBefore {
     type DeltaKey = Tup2<i64, i64>;
     type DeltaVal = Tup3<SqlString, Date, i32>;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
+    const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
 
@@ -289,197 +301,126 @@ fn order_day_and_priority(payload: &Payload) -> Result<Tup2<Date, i32>, String> 
     }
 }
 
-/// One touched customer's group as the routing sees it.
+/// One touched customer's group as Q3's steps see it.
+#[derive(Default)]
 struct Group {
     custkey: i64,
     prefix: Vec<u8>,
-    /// `ΔC`'s rows of this customer, and `ΔO`'s rows of it by ascending
-    /// orderkey, which `next_delta_order` walks.
+    /// `ΔC`'s rows of this customer, consolidated: `Dlt`'s values at the
+    /// customer's entry, which `Dlt` alone holds. Empty if `Dlt` has none, or if
+    /// they cancel in the columns Q3 reads.
     delta_customers: Weighted<Tup1<SqlString>>,
-    delta_orders: Weighted<Tup3<i64, Date, i32>>,
-    next_delta_order: usize,
-    /// Set once the customer's step is done. `customer_after` is the
-    /// customer's rows after the transaction, when someone needs them.
-    customer_done: bool,
+    /// The customer's rows after the transaction (`Old`'s plus `ΔC`'s), when
+    /// the customer step needed them: `ΔO` or `ΔL` is in the group. Empty
+    /// otherwise, and when the group has no customer entry at all.
     customer_after: Weighted<SqlString>,
 }
 
-/// The four readers, the two driving deltas whose rows the routing reads, and the routing that
-/// computes `J⁺` and `ΔJ`. The deltas are borrowed: the caller of `capture` owns them.
-struct Routing<'r> {
-    /// `ΔC`, which `O⁻` requests, and `ΔO`, which `C⁺` requests.
-    delta_customers: DeltaCursor<'r, OrdersBefore>,
-    delta_orders: DeltaCursor<'r, CustomersAfter>,
-    customers: &'r mut Reader<CustomersAfter>,
-    orders: &'r mut Reader<OrdersBefore>,
-    joined: &'r mut Reader<JoinedAfter>,
-    lines: &'r mut Reader<LineitemsBefore>,
+/// Q3 as one query of COL's scan: the four readers, the three driving deltas,
+/// and the steps that compute `J⁺` and `ΔJ`. The deltas are built after the scan.
+struct Q3Query {
+    customers: Reader<CustomersAfter>,
+    orders: Reader<OrdersBefore>,
+    joined: Reader<JoinedAfter>,
+    lines: Reader<LineitemsBefore>,
+    /// `ΔO` of `C⁺`, `ΔC` of `O⁻`, and `ΔL` of `J⁺`. `L⁻`'s is a join, so it has
+    /// requests only. The readers keep the requests, not the deltas.
+    delta_orders: Delta<CustomersAfter>,
+    delta_customers: Delta<OrdersBefore>,
+    delta_lines: Delta<JoinedAfter>,
+    group: Group,
 }
 
-impl Routing<'_> {
-    /// Scans every touched group of `session`.
-    fn scan(&mut self, session: &mut ScanSession<'_, Definition>) -> Result<(), String> {
-        while let Some(prefix) = session.next_group() {
-            let mut group = self.begin(prefix)?;
-            while session.key().is_some() {
-                {
-                    let mut position = Position::at(session);
-                    self.hook(&mut group, &mut position)?;
-                    let readers: &mut [&mut dyn StoredReader<Definition>] =
-                        &mut [&mut *self.customers, &mut *self.orders, &mut *self.lines];
-                    route(&mut position, readers)?;
-                }
-                session.step();
-            }
-            self.end(&mut group)?;
-        }
-        Ok(())
-    }
-
-    fn begin(&mut self, prefix: &[u8]) -> Result<Group, String> {
-        let custkey = custkey_of_group(prefix)?;
-        // `ΔC` and `ΔO` have rows in this group only if `C⁺` and `O⁻` request it.
-        let delta_customers = if self.orders.requests_mut().has(prefix) {
-            self.delta_customers.rows_at(&Tup1(custkey))
-        } else {
-            Vec::new()
-        };
-        let delta_orders = if self.customers.requests_mut().has(prefix) {
-            self.delta_orders.rows_at(&Tup1(custkey))
-        } else {
-            Vec::new()
-        };
-        Ok(Group {
-            custkey,
-            prefix: prefix.to_vec(),
-            delta_customers,
-            delta_orders,
-            next_delta_order: 0,
-            customer_done: false,
-            customer_after: Vec::new(),
+impl Q3Query {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            customers: Reader::new()?,
+            orders: Reader::new()?,
+            joined: Reader::new()?,
+            lines: Reader::new()?,
+            delta_orders: Delta::new()?,
+            delta_customers: Delta::new()?,
+            delta_lines: Delta::new()?,
+            group: Group::default(),
         })
     }
 
-    /// What the join adds at a position of `Old`, before the stored readers
-    /// route it: the customer step at the customer's entry, and the order step
-    /// at each order, including the orders that only `ΔO` mentions, which
-    /// have no entry in `Old` and are stepped in key order between entries.
-    fn hook(
-        &mut self,
-        group: &mut Group,
-        position: &mut Position<'_, '_, Definition>,
-    ) -> Result<(), String> {
-        let key = position.key().ok_or("a routed position has a key")?;
-        let stream = *key.last().ok_or("a folded key is not empty")?;
-        match stream {
-            INDEX_ID_CUSTOMER_BY_CUSTKEY => self.customer(group, Some(position)),
-            INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
-                let order = orderkey_of(key)?;
-                self.customer_if_absent(group)?;
-                self.orders_before(group, order, false)?;
-                self.order(group, order, Some(position))
-            }
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => {
-                // A line item may follow no order entry of `Old`, when `ΔO` inserts its order.
-                let order = orderkey_of(key)?;
-                self.customer_if_absent(group)?;
-                self.orders_before(group, order, true)
-            }
-            other => Err(format!("unknown index stream {other}")),
-        }
+    /// Seals the readers, so that the worker thread can share them, and moves the
+    /// driving deltas out, not cloned: no after read shares them.
+    fn into_collected(self) -> Result<(CollectedReaders, DrivingDeltas), String> {
+        let readers = CollectedReaders {
+            customers: self.customers.into_sealed()?,
+            orders: self.orders.into_sealed()?,
+            joined: self.joined.into_sealed()?,
+            lines: self.lines.into_sealed()?,
+        };
+        let driving = DrivingDeltas {
+            customers: self.delta_customers.into_batch()?,
+            orders: self.delta_orders.into_batch()?,
+            lines: self.delta_lines.into_batch()?,
+        };
+        Ok((readers, driving))
     }
 
-    /// The end of a group: the customer and the orders that no entry of
-    /// `Old` carried.
-    fn end(&mut self, group: &mut Group) -> Result<(), String> {
-        self.customer_if_absent(group)?;
-        self.orders_before(group, i64::MAX, true)
-    }
-
-    fn customer_if_absent(&mut self, group: &mut Group) -> Result<(), String> {
-        if group.customer_done {
-            Ok(())
-        } else {
-            self.customer(group, None)
-        }
-    }
-
-    /// The customer's step: computes its rows after the transaction (`Old`'s
-    /// plus `ΔC`'s) if `ΔO` or `ΔL` is in the group, and gives `ΔC`'s rows to
-    /// `C⁺`. `old` is the customer's entry, or `None` if `Old` has none.
+    /// The customer's step, at its entry (of `Old`, of `Dlt`, or both): takes
+    /// `ΔC`'s rows from `Dlt`'s values there, and computes the customer's rows
+    /// after the transaction (`Old`'s plus `ΔC`'s) if `ΔO` or `ΔL` is in the
+    /// group. `C⁺` is an after reader, so `route` gives it the same two parts.
     fn customer(
         &mut self,
-        group: &mut Group,
-        old: Option<&mut Position<'_, '_, Definition>>,
+        position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
     ) -> Result<(), String> {
-        group.customer_done = true;
-        let delta_orders_here = !group.delta_orders.is_empty();
-        let lines_here = self.joined.requests_mut().has_below(&group.prefix);
+        let mut delta_customers: Weighted<Tup1<SqlString>> = Vec::new();
+        for (payload, weight) in position.dlt() {
+            delta_customers.push((Tup1(segment_of(payload)?), *weight));
+        }
+        self.group.delta_customers = consolidate(delta_customers)?;
+
+        // `C⁺` requests the group exactly if `ΔO` has a row in it.
+        let delta_orders_here = self.customers.requests_mut().has(&self.group.prefix);
+        let lines_here = self.joined.requests_mut().has_below(&self.group.prefix);
         if !delta_orders_here && !lines_here {
             return Ok(());
         }
 
         let mut rows: Weighted<SqlString> = Vec::new();
-        let has_old = old.is_some();
-        if let Some(position) = old {
-            for (payload, weight) in position.decoded()? {
-                rows.push((segment_of(payload)?, *weight));
-            }
+        for (payload, weight) in &position.decoded()?.old {
+            rows.push((segment_of(payload)?, *weight));
         }
-        for (Tup1(segment), weight) in &group.delta_customers {
+        for (Tup1(segment), weight) in &self.group.delta_customers {
             rows.push((segment.clone(), *weight));
-            if delta_orders_here {
-                // `C⁺`'s slice is `Old`'s row, which `route` pushes, and `ΔC`'s rows: the three rows
-                // of one entry at most.
-                self.customers
-                    .push_row(Tup1(group.custkey), Tup1(segment.clone()), *weight)?;
-            }
         }
-        if delta_orders_here && !has_old {
-            // `Old` has no entry of this customer for `route` to add to the open entry and
-            // close, so the entry of `ΔC`'s rows ends here.
-            self.customers.end_entry()?;
-        }
-        group.customer_after = consolidate(rows)?;
+        self.group.customer_after = consolidate(rows)?;
         Ok(())
     }
 
-    /// Steps the orders that only `ΔO` mentions: those with an orderkey below
-    /// `order`, or through it when `inclusive`.
-    fn orders_before(
-        &mut self,
-        group: &mut Group,
-        order: i64,
-        inclusive: bool,
-    ) -> Result<(), String> {
-        while let Some((Tup3(next, ..), _)) = group.delta_orders.get(group.next_delta_order) {
-            if *next > order || (*next == order && !inclusive) {
-                break;
-            }
-            let next = *next;
-            self.order(group, next, None)?;
-        }
-        Ok(())
-    }
-
-    /// The order step at `(group, order)`: builds `J⁺`'s rows if `ΔL` is at
-    /// the order, and requests the order's line items for `L⁻` if `ΔJ` has a
-    /// row at it. `old` is the order's entry in `Old`, or `None` if `Old` has
-    /// none. Orders arrive in ascending order, each once.
+    /// The order step at an order entry (of `Old`, of `Dlt`, or both): builds
+    /// `J⁺`'s rows if `ΔL` is at the order, and requests the order's line items
+    /// for `L⁻` if `ΔJ` has a row at it. `ΔO`'s rows are `Dlt`'s values at the
+    /// entry. Orders arrive in ascending order, each once, and the step does
+    /// nothing at an order that neither `ΔL`, `ΔO`, nor `ΔC` touches.
     fn order(
         &mut self,
-        group: &mut Group,
-        order: i64,
-        old: Option<&mut Position<'_, '_, Definition>>,
+        position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
     ) -> Result<(), String> {
-        let prefix = prefix_custkey_orderkey(group.custkey, order);
-        let delta_here = take_delta_orders(group, order)?;
+        let order = orderkey_of(position.key().ok_or("a routed position has a key")?)?;
+        let prefix = prefix_custkey_orderkey(self.group.custkey, order);
+        let mut delta_here: Weighted<Tup2<Date, i32>> = Vec::new();
+        for (payload, weight) in position.dlt() {
+            delta_here.push((order_day_and_priority(payload)?, *weight));
+        }
+        let delta_here = consolidate(delta_here)?;
         let lines_here = self.joined.requests_mut().has(&prefix);
-        let customer_delta_here = !group.delta_customers.is_empty();
+        // `O⁻` requests the customer exactly if `ΔC` has a row in the group, and
+        // `O⁻ ⋈ ΔC` then reaches every order of it.
+        let customer_delta_here = !self.group.delta_customers.is_empty();
+        if !lines_here && !customer_delta_here && delta_here.is_empty() {
+            return Ok(());
+        }
 
         let mut order_before: Weighted<Tup2<Date, i32>> = Vec::new();
-        if let (Some(position), true) = (old, customer_delta_here || lines_here) {
-            for (payload, weight) in position.decoded()? {
+        if customer_delta_here || lines_here {
+            for (payload, weight) in &position.decoded()?.old {
                 order_before.push((order_day_and_priority(payload)?, *weight));
             }
         }
@@ -493,10 +434,10 @@ impl Routing<'_> {
                     .map(|(value, weight)| (*value, *weight))
                     .collect(),
             )?;
-            for (segment, customer_weight) in &group.customer_after {
+            for (segment, customer_weight) in &self.group.customer_after {
                 for (Tup2(date, priority), order_weight) in &order_after {
                     self.joined.push_ordered_row(
-                        Tup2(group.custkey, order),
+                        Tup2(self.group.custkey, order),
                         Tup3(segment.clone(), *date, *priority),
                         multiply_weights(*customer_weight, *order_weight)?,
                     )?;
@@ -508,7 +449,7 @@ impl Routing<'_> {
         // if the two terms do not cancel.
         let mut delta_joined: Weighted<Tup3<SqlString, Date, i32>> = Vec::new();
         for (Tup2(date, priority), delta_weight) in &delta_here {
-            for (segment, customer_weight) in &group.customer_after {
+            for (segment, customer_weight) in &self.group.customer_after {
                 delta_joined.push((
                     Tup3(segment.clone(), *date, *priority),
                     multiply_weights(*delta_weight, *customer_weight)?,
@@ -516,7 +457,7 @@ impl Routing<'_> {
             }
         }
         for (Tup2(date, priority), order_weight) in &order_before {
-            for (Tup1(segment), delta_weight) in &group.delta_customers {
+            for (Tup1(segment), delta_weight) in &self.group.delta_customers {
                 delta_joined.push((
                     Tup3(segment.clone(), *date, *priority),
                     multiply_weights(*order_weight, *delta_weight)?,
@@ -530,28 +471,48 @@ impl Routing<'_> {
     }
 }
 
-/// Takes `ΔO`'s rows of `order` out of the group's walk, as `(date, priority)`
-/// values. The walk is at the first row of `order` or below it, so a row of a
-/// smaller order left behind is an error.
-fn take_delta_orders(group: &mut Group, order: i64) -> Result<Weighted<Tup2<Date, i32>>, String> {
-    let mut rows = Vec::new();
-    while let Some((Tup3(next, date, priority), weight)) =
-        group.delta_orders.get(group.next_delta_order)
-    {
-        match (*next).cmp(&order) {
-            std::cmp::Ordering::Less => {
-                return Err(format!(
-                    "order {next} of ΔO was left behind by the walk at order {order}"
-                ));
-            }
-            std::cmp::Ordering::Greater => break,
-            std::cmp::Ordering::Equal => {
-                rows.push((Tup2(*date, *priority), *weight));
-                group.next_delta_order += 1;
-            }
-        }
+impl ColQuery for Q3Query {
+    fn readers(&mut self) -> Vec<&mut dyn DeltaReader<CustomerOrdersLineitemDefinition>> {
+        vec![&mut self.customers, &mut self.orders, &mut self.joined]
     }
-    Ok(rows)
+
+    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<CustomerOrdersLineitemDefinition>> {
+        vec![
+            &mut self.delta_orders,
+            &mut self.delta_customers,
+            &mut self.delta_lines,
+        ]
+    }
+
+    fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
+        self.group = Group {
+            custkey: custkey_of_group(prefix)?,
+            prefix: prefix.to_vec(),
+            ..Group::default()
+        };
+        Ok(())
+    }
+
+    /// The hook, then the routing of the three stored readers. A line item
+    /// needs no step: `J⁺` and `ΔJ` are built at their order.
+    fn visit(
+        &mut self,
+        position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
+    ) -> Result<(), String> {
+        let stream = *position
+            .key()
+            .and_then(|key| key.last())
+            .ok_or("a routed position has a key")?;
+        match stream {
+            INDEX_ID_CUSTOMER_BY_CUSTKEY => self.customer(position)?,
+            INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => self.order(position)?,
+            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => {}
+            other => return Err(format!("unknown index stream {other}")),
+        }
+        let readers: &mut [&mut dyn StoredReader<CustomerOrdersLineitemDefinition>] =
+            &mut [&mut self.customers, &mut self.orders, &mut self.lines];
+        route(position, readers)
+    }
 }
 
 // ---- The state of one transaction ----
@@ -567,13 +528,15 @@ struct CollectedReaders {
 }
 
 /// One externally prepared transaction's index views and readers, shared by
-/// the view circuit's source and joins.
+/// the view circuit's source and joins: Q3's part of a COL transaction
+/// ([`ColTransaction`]).
 ///
 /// Publish `Old`, the index snapshot before the transaction, and `Dlt`, the
 /// run of the transaction's signed index changes, after index maintenance and
-/// before the view transaction. [`Self::collect`] then fills and seals the
-/// readers and hands the driver the driving deltas for the circuit's input
-/// handles ([`Collection`]), and the joins take the partner reads.
+/// before the view transaction. [`Self::collect`] then runs COL's scan with Q3
+/// as its query: it fills and seals the readers and hands the driver the
+/// driving deltas for the circuit's input handles ([`Collection`]), and the
+/// joins take the partner reads.
 /// Keep the publication unchanged until `DBSPHandle::transaction` or the
 /// equivalent multi-step commit has completed, then call [`Self::finish`]: the
 /// readers are held until then, since `J` and `V` are separate operators and
@@ -587,16 +550,17 @@ struct CollectedReaders {
 /// harness's validation runs do.
 ///
 /// The publication, the sealed readers, and the contract check are the generic
-/// [`TransactionViews`]; this type adds Q3's readers and routing.
+/// `TransactionViews` inside the [`ColTransaction`]; this type adds Q3's
+/// readers and steps.
 #[derive(Clone)]
 pub struct Q3State {
-    views: TransactionViews<CollectedReaders>,
+    transaction: ColTransaction<CollectedReaders>,
 }
 
 impl Default for Q3State {
     fn default() -> Self {
         Self {
-            views: TransactionViews::new("Q3"),
+            transaction: ColTransaction::new("Q3"),
         }
     }
 }
@@ -607,11 +571,11 @@ impl Q3State {
     /// read errors. The check reads the circuit's delta once more, so a measured run must not
     /// enable it.
     pub fn enable_contract_check(&self) {
-        self.views.enable_contract_check();
+        self.transaction.views().enable_contract_check();
     }
 
     pub fn publish(&self, old: SourceSnapshot, dlt: Arc<MergedIndexBatch>) -> Result<(), String> {
-        self.views.publish(old, dlt)
+        self.transaction.views().publish(old, dlt)
     }
 
     /// Reads `Dlt` and `Old` once each and fills the readers, which are sealed
@@ -624,73 +588,20 @@ impl Q3State {
     pub fn collect(&self, pass: Pass) -> Result<Collection, String> {
         let views = self.views()?;
         let (collected, driver_reads, driver_expansions) = measure_collection(|| {
-            let mut customers = Reader::<CustomersAfter>::new()?;
-            let mut orders = Reader::<OrdersBefore>::new()?;
-            let mut joined = Reader::<JoinedAfter>::new()?;
-            let mut lines = Reader::<LineitemsBefore>::new()?;
-
-            // The driving deltas: `ΔO` of `C⁺`, `ΔC` of `O⁻`, and `ΔL` of `J⁺`. `L⁻`'s is a
-            // join, so it has requests only. The readers keep the requests, not the deltas.
-            let mut delta_orders = Delta::<CustomersAfter>::new()?;
-            let mut delta_customers = Delta::<OrdersBefore>::new()?;
-            let mut delta_lines = Delta::<JoinedAfter>::new()?;
-            let drivers: &mut [&mut dyn DeltaReader<Definition>] = &mut [
-                &mut Capture::new(&mut customers, &mut delta_orders),
-                &mut Capture::new(&mut orders, &mut delta_customers),
-                &mut Capture::new(&mut joined, &mut delta_lines),
-            ];
-            let capture_started = Instant::now();
-            let captured = capture::<Definition>(&views.dlt, drivers)?;
-            let mut delta_preparation = capture_started.elapsed();
-
-            let mut session = ScanSession::<Definition>::new(&views.old, &captured.touched, pass);
-            Routing {
-                delta_customers: delta_customers.cursor()?,
-                delta_orders: delta_orders.cursor()?,
-                customers: &mut customers,
-                orders: &mut orders,
-                joined: &mut joined,
-                lines: &mut lines,
-            }
-            .scan(&mut session)?;
-            let counts = SessionCounts {
-                payload_decodes_dlt: captured.payload_decodes_dlt,
-                ..session.counts()
-            };
-            drop(session);
-
-            // The readers are sealed here, so that the worker thread can share them.
-            let sealed = (
-                customers.into_sealed()?,
-                orders.into_sealed()?,
-                joined.into_sealed()?,
-                lines.into_sealed()?,
-            );
-            // The deltas are moved out, not cloned: no after read shares them.
-            let seal_started = Instant::now();
-            let driving = DrivingDeltas {
-                customers: delta_customers.into_batch()?,
-                orders: delta_orders.into_batch()?,
-                lines: delta_lines.into_batch()?,
-            };
-            delta_preparation += seal_started.elapsed();
-            Ok::<_, String>((sealed, driving, counts, delta_preparation))
+            let mut query = Q3Query::new()?;
+            let scanned = self.transaction.scan(pass, &mut [&mut query])?;
+            let (readers, driving) = query.into_collected()?;
+            Ok::<_, String>((readers, driving, scanned))
         });
-        let (sealed, driving, counts, delta_preparation) = collected?;
+        let (readers, driving, scanned) = collected?;
 
-        let (customers, orders, joined, lines) = sealed;
         views.set_collected(
-            CollectedReaders {
-                customers,
-                orders,
-                joined,
-                lines,
-            },
-            SessionReads::new(counts, driver_reads, driver_expansions),
+            readers,
+            SessionReads::new(scanned.counts, driver_reads, driver_expansions),
         )?;
         Ok(Collection {
             driving,
-            delta_preparation,
+            delta_preparation: scanned.delta_preparation,
         })
     }
 
@@ -698,7 +609,7 @@ impl Q3State {
     /// consumers finish, and return what collecting them read from the index
     /// (nothing, if the transaction never collected).
     pub fn finish(&self) -> Result<SessionReads, String> {
-        self.views.finish()
+        self.transaction.views().finish()
     }
 
     /// The published `Old` snapshot.
@@ -712,7 +623,7 @@ impl Q3State {
     }
 
     fn views(&self) -> Result<Arc<Published<CollectedReaders>>, String> {
-        self.views.published()
+        self.transaction.views().published()
     }
 
     /// `C⁺`: the customers after the transaction, driven by `ΔO`: for each
@@ -721,7 +632,7 @@ impl Q3State {
         &self,
         delta: &SpineSnapshot<OrdersByCustkeyVector>,
     ) -> Result<SpineSnapshot<CustomerByCustkeyVector>, String> {
-        self.views.partner(
+        self.transaction.views().partner(
             |readers| &readers.customers,
             delta,
             |Tup1(customer)| (prefix_custkey(*customer), format!("customer {customer}")),
@@ -735,7 +646,7 @@ impl Q3State {
         &self,
         delta: &SpineSnapshot<CustomerByCustkeyVector>,
     ) -> Result<SpineSnapshot<OrdersByCustkeyVector>, String> {
-        self.views.partner(
+        self.transaction.views().partner(
             |readers| &readers.orders,
             delta,
             |Tup1(customer)| (prefix_custkey(*customer), format!("customer {customer}")),
@@ -750,7 +661,8 @@ impl Q3State {
         &self,
         delta: &SpineSnapshot<LineitemByCustkeyOrderkeyVector>,
     ) -> Result<SpineSnapshot<JoinedByCustkeyOrderkeyVector>, String> {
-        self.views
+        self.transaction
+            .views()
             .partner(|readers| &readers.joined, delta, order_request, "J⁺")
     }
 
@@ -760,7 +672,8 @@ impl Q3State {
         &self,
         delta: &SpineSnapshot<JoinedByCustkeyOrderkeyVector>,
     ) -> Result<SpineSnapshot<LineitemByCustkeyOrderkeyVector>, String> {
-        self.views
+        self.transaction
+            .views()
             .partner(|readers| &readers.lines, delta, order_request, "L⁻")
     }
 }
