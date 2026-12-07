@@ -1,4 +1,4 @@
-# Q3 harness decisions (`col-ivm`, formerly `q3-ivm-baseline`)
+# Q3 and Q12 decisions (`col-ivm`, formerly `q3-ivm-baseline`)
 
 This file records the user's confirmed decisions for the Q3 harness (`col-ivm/`) and its measurement: the Linux arms, the SSD and hard disk, images, inputs, the counters as measured, the smoke defaults, the `measure.py` gates, the hand-written Q3 view circuit, `delta_ms`, and the COL crate. Each entry is dated and sorted ascending.
 
@@ -156,7 +156,7 @@ The TPC-H refresh functions are batch loads: at SF 10 one RF1 is a single transa
 - **Eligible Customers.** As TPC-H specifies, RF1 Orders go only to Customers whose key is not a multiple of 3, in both workloads (1,000,000 of 1,500,000 at SF 10). Scattered draws them uniformly.
 - **Popularity.** Clustered replaces the Zipf draw of 2026-10-23 with TPC-C's customer NURand(1023, 1, 3000) (clause 2.1.6), with one seeded constant C. TPC-H has no districts, so consecutive blocks of 3,000 eligible Customers stand in for them (user choice among three synthetic scalings: these blocks, one NURand over all eligible Customers, or nations); a block is chosen in proportion to its size. Real districts arrive with CH-benCHmark.
 - **Locality within a transaction.** Independent draws make the Customers a transaction spans a function of popularity and size, and a Zipf steep enough to put 10 Orders on 2 or 3 Customers would hand most Orders to one Customer. So locality is its own parameter: each transaction of n Orders draws ceil(n / m) Customers and gives them its Orders m at a time (`--orders-per-session`, m = 4), which keeps each Customer's expected Order count while bunching it. At about 10 rows a transaction is one Customer's session, as a TPC-C New-Order is.
-- **Unchanged.** Deletes stay oldest-first in both workloads; dbgen's Order keys stay (the order-key dimension was deferred, [deferred.md](deferred.md#order-key-assignment-as-a-dimension); it is an arm since 2026-11-19).
+- **Unchanged.** Deletes stay oldest-first in both workloads; dbgen's Order keys stay (the order-key dimension was deferred, [deferred.md](../../../docs/design/merged-index/deferred.md#order-key-assignment-as-a-dimension); it is an arm since 2026-11-19).
 
 ### 2026-11-18: The step arms are dropped
 
@@ -260,7 +260,7 @@ The user decided on 2026-12-03 that Q3's base tables carry every column of COL's
 
 ### 2026-12-04: The memtable is 64 MiB; the matrix runs the full K = 10 cross first
 
-The user decided on 2026-12-04, after the [steady-state runs](MEASUREMENT.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04):
+The user decided on 2026-12-04, after the [steady-state runs](NARROW-PAYLOAD-RESULTS.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04):
 
 - **`budgets` runs with cache 448 + memtable 64 MiB** in the matrix. It was the only size measured steady over six pairs. The 16 and 32 MiB results stay as recorded results.
 - **The matrix is the full cross at K = 10 first:** both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on version 23 images (the narrow COL), so the cross is comparable with the clustered dbgen runs of 2026-12-04, which count as its first cell. The user chose version 23 over reloading for version 24, which a version 24 campaign will still need. This amends the entry above, whose matrix left out scattered uuid without the user deciding so.

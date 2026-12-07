@@ -19,7 +19,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
 - **View circuit** (`q3-view-circuit/`, from [q3.sql](q3.sql)). It has the same tables
   without keys, so they are Z-set inputs (`add_input_zset`), and it has `V3` and, since measurement version 27, `V12` (Q12's view). The rest of this note describes `V3`'s joins; its captures and tally were made before `V12` joined the circuit. The
   driver feeds it the base circuit's net delta, with complete rows for deletions.
-  This forwarding is harness overhead: a single DBSP circuit passes deltas between
+  This forwarding is driver overhead: a single DBSP circuit passes deltas between
   views as in-memory streams, so the JSON hop has no counterpart in a deployed
   pipeline. It is excluded from the base and IVM figures but inside the sequence totals.
   The reconstructed view circuit is hand-written (`q3-trie-view-circuit`). Everything below, from the
@@ -41,7 +41,7 @@ graphs; they do not reconstruct the topology.
 
 Run [generate.sh](generate.sh) before following local `q3-view-circuit/src/lib.rs` and
 `plan.json` links below. Those compiler outputs, `q3-base-circuit/src/lib.rs`, and both
-`src/stubs.rs` files are Git-ignored; the [harness CLAUDE.md](CLAUDE.md)
+`src/stubs.rs` files are Git-ignored; the [driver CLAUDE.md](CLAUDE.md)
 describes their regeneration.
 
 ## Compiler-expanded logical graph

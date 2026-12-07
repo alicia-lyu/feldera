@@ -1,8 +1,8 @@
 # Reconstruction (R3)
 
-R3 is the generic contract by which an IVM view circuit reads its partner state from a merged index instead of from join integrator traces. Its one instance is Q3: `V = Customer ⋈ Orders ⋈ Lineitem` (TPC-H Q3 without predicates) is maintained without the four join integrator traces, and the joins read requested key ranges from the Customer–Orders–Lineitem (COL) merged index. R4 checks the result against an independent evaluation; its tests and the general-delta rules are in the harness's [CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md).
+R3 is the generic contract by which an IVM view circuit reads its partner state from a merged index instead of from join integrator traces. Its instances are Q3 and Q12 on the Customer–Orders–Lineitem (COL) merged index. `V3 = Customer ⋈ Orders ⋈ Lineitem` (TPC-H Q3 without predicates) is maintained without the four join integrator traces, and the joins read requested key ranges from the index; `V12` (Q12's Orders–Lineitem join) is a second view over the same scan ([Adding a view to an existing index](new-merged-index.md#adding-a-view-to-an-existing-index)). Q3 is the worked example below. R4 checks the result against an independent evaluation; its tests and the general-delta rules are in the Q3 driver's [CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md).
 
-Scope: loading, the refresh functions RF1 (insert complete order groups) and RF2 (delete them), and general deltas of the base tables (since 2026-11-10), with [one DBSP worker](decisions.md). The rules that hold for any index and harness (transaction order, accounting, general deltas, the side store for rows with no owner) are in [experiments/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md); this file does not restate them. Commands are with their directory ([WORKFLOW.md](WORKFLOW.md) lists the cross-directory ones); the index layout is in [storage-layout.md](storage-layout.md); out-of-scope changes are in [deferred.md](deferred.md).
+Scope: loading, the refresh functions RF1 (insert complete order groups) and RF2 (delete them), and general deltas of the base tables (since 2026-11-10), with [one DBSP worker](decisions.md). The rules that hold for any index and experiment (transaction order, accounting, general deltas, the side store for rows with no owner) are in [experiments/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md); this file does not restate them. Commands are with their directory ([WORKFLOW.md](WORKFLOW.md) lists the cross-directory ones); the index layout is in [storage-layout.md](storage-layout.md); out-of-scope changes are in [deferred.md](deferred.md).
 
 ## Access path
 
@@ -35,7 +35,7 @@ A DBSP transaction is `start_transaction`, any number of `step()` calls, then `c
 
 The reconstructed joins call their readers once, at the commit flush, and the readers hand over the requested slices that the session filled before the transaction. In `JoinTrace` (`join.rs`), a step that is not a flush yields an empty output and returns before any reader runs.
 
-Per transaction, a harness does the following in order. The steps are generic; the names are Q3's (`col-ivm/src/main.rs`; another index would have its own publish, collect, and finish):
+Per transaction, a driver does the following in order. The steps are generic; the names are Q3's (`col-ivm/src/main.rs`; another index would have its own publish, collect, and finish):
 
 1. Run the base transaction, then `prepare` its net delta into the complete rows of `Dlt` (`reconstruction::prepare`; see [General deltas](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)). The CLI drivers' inputs are first checked by `BaseState::validate` (`workload.rs`).
 2. `ManualIndex::append` the rows. It yields `Old`, the snapshot before the append, and `Dlt`, the appended run. `prepare` and the append are timed as `index_ms`, inside `base_ms`.

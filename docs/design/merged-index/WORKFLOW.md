@@ -5,9 +5,9 @@ filters for its code. This file holds the commands that cross directories: the p
 DBSP and Java test filters, regenerating an index module, and inspecting the compiler pipeline. See
 [README.md](README.md) for the architecture and the code map.
 
-The Q3 harness commands (generate, test, `verify.sh`, the driver, `measure.py`) are in
+The Q3 driver commands (generate, test, `verify.sh`, the driver, `measure.py`) are in
 [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md). The Linux measurement handoff is in
-[LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md). Rules for any index and harness are in
+[LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md). Rules for any index and experiment are in
 [experiments/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md).
 
 Raw artifacts (logs, graph exports, reports) go in ignored `target/` directories. They are
@@ -86,7 +86,7 @@ cargo +1.96.1 test --offline --locked
 A new index crate needs a `generate.sh` of its own. COL's runs the compiler with
 `--noRust --merged-index col.mi --merged-index-output`, then formats the result with rustfmt 1.96.1.
 The compiler wrapper always exits 0, so the script fails when the compiler writes no file; the
-compiler's errors name `col.mi:line:column`. The harness's `verify.sh` regenerates the module and
+compiler's errors name `col.mi:line:column`. The Q3 driver's `verify.sh` regenerates the module and
 fails if the committed file differs (`col-generated-fresh`).
 
 ## Inspect the compiler pipeline

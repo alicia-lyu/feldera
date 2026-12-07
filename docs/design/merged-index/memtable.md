@@ -1,6 +1,6 @@
 # A memtable for DBSP spines
 
-**Status:** phase 1 is built (2026-11-20); phase 2, the measurement, is logged in [Phases](#phases). This doc describes the design as built. Earlier versions and the alternatives considered are in [history.md](history.md#2026-11-20-memtable-design-history-and-alternatives). The measurements that motivate it are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19) (writes by kind at critical pressure) and in [compaction.md](compaction.md).
+**Status:** phase 1 is built (2026-11-20); phase 2, the measurement, is logged in [Phases](#phases). This doc describes the design as built. Earlier versions and the alternatives considered are in [history.md](history.md#2026-11-20-memtable-design-history-and-alternatives). The measurements that motivate it are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/NARROW-PAYLOAD-RESULTS.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19) (writes by kind at critical pressure) and in [compaction.md](compaction.md).
 
 **Goal.**
 
@@ -166,14 +166,14 @@ The build has two phases. The plan for phase 1 lists its stages; phase 2 is logg
    - The B+-tree with copy-on-write nodes, the memtable cursor, and `Inner::Memtable`.
    - Integral spines only. The per-transaction accumulator gets no memtable (user, 2026-11-19): it never spans transactions, so it is not where small runs pile up.
    - One budget for the runtime. A background seal takes the largest memtable, so a spine that stops inserting is still sealed. There is no per-spine cap.
-   - Diagnostics, and the harness's `--memtable-mib` flag.
+   - Diagnostics, and the driver's `--memtable-mib` flag.
    - Each transaction's delta still arrives as a sorted batch. Its tuples are inserted one by one into the tree, between the tuples earlier transactions left there, using the previous tuple's leaf as a finger.
 2. **Phase 2: measurement, on Linux** (per `LINUX-HANDOFF.md`).
    - **Done (2026-11-20): the adapters crate compiles**, with no warnings. The check was `cargo check -p dbsp_adapters` with every default feature but `with-kafka`. This host also lacks librdkafka, but `controller.rs`'s memtable metrics are not behind that feature.
    - **Done: `measure.py --memtable-mib N`.** It passes the budget to the driver, records it in `configuration.memtable_mib`, and checks it against the driver's report. It refuses a budget of half the memory target or more, and refuses the flag with `--build-images`.
    - **Done: `spill_kinds.py` in `col-ivm/`.** It classes the files of a `--diagnostics` window by write kind, the flush kinds included, with each memtable flush's seal time.
    - **Done: the images**, `images-v18-pf`, prefix filters on. Measurement version 18 changed `spine_async.rs` and `trace/ord/**`, which are in the image digest.
-   - **Done (2026-11-20): the three arms** of the run below (**Run**), with diagnostics reruns for writes by kind. Results: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#memtable-at-512-mib-2026-11-20).
+   - **Done (2026-11-20): the three arms** of the run below (**Run**), with diagnostics reruns for writes by kind. Results: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20).
      - The merged index's view p99 fell 27 to 36% at the same median, and every arm was `critical`.
      - Writes per transaction fell from about 300 to 400 KiB to 18 KiB, since background compaction nearly stopped. Step-built files remain.
      - The budget was reached once, in refresh 4, so only one round of seals was measured. Native with the memtable stayed at `low` pressure.
@@ -215,4 +215,4 @@ Report, view first: IVM percentiles, runs per spine, per-run seeks per group, vi
 
 ## Open questions
 
-- **Where the copy happens** (user, 2026-11-19). At seal, as chosen, or at the first compaction, which would need every sealed memtable forced into L1. See [Where the copy happens](#where-the-copy-happens).
+- **Where the copy happens** (user, 2026-11-19). At seal, as chosen, or at the first compaction, which would need every sealed memtable forced into L1.
