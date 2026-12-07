@@ -14,7 +14,7 @@ Q9, Q14, Q16, Q17, Q19, and Q20.
 | Tier | File | Why |
 | --- | --- | --- |
 | Research-wide | [root `CLAUDE.md`](../../../CLAUDE.md) | One worker, fair mechanism, report only what was measured, terms, the two decision logs |
-| Any index and harness | [`experiments/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md) | One runtime, transaction order, net delta, general deltas, accounting, placement, images, regeneration |
+| Any index and experiment | [`experiments/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md) | One runtime, transaction order, net delta, general deltas, accounting, placement, images, regeneration |
 | Design | [general-definition.md](general-definition.md), [shared-traversal.md](shared-traversal.md), [reconstruction.md](reconstruction.md) | The spec language, the scan and the readers, how partner reads replace traces |
 | Decisions | [decisions.md](decisions.md) | Generic decisions that bind MI_P too |
 
@@ -39,7 +39,7 @@ MI_P needs its own versions of these. Use Q3's as models.
 | Q3 piece | Where | What it does |
 | --- | --- | --- |
 | `col.mi`, `generate.sh`, `src/generated.rs` | [`merged-index-col/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | The index definition, generated and committed |
-| Q3 readers, `Q3State`, the routing hook | same | The four partner reads `C⁺`, `O⁻`, `J⁺`, `L⁻`. The hook computes `J` and `ΔJ`, since generic `route` has no notion of a join; the before and after state of a reader is generic since 2026-12-04 (`ReaderDefinition::STATE`), so an after reader needs no hook. [deferred.md](deferred.md) ("Generic readers") plans to replace what remains of the hook with declared join readers |
+| `ColTransaction`, `ColQuery`, `Q3State`; the Q3 and Q12 readers | same | COL's one scan, to which each query contributes its readers. Q3's four partner reads are `C⁺`, `O⁻`, `J⁺`, `L⁻`; Q12's two have no hook. Q3's routing hook computes `J` and `ΔJ`, since generic `route` has no notion of a join; the before and after state of a reader is generic since 2026-12-04 (`ReaderDefinition::STATE`), so an after reader needs no hook. [deferred.md](deferred.md) ("Generic readers") plans to replace what remains of the hook with declared join readers |
 | `q3-trie-view-circuit` | [`q3-ivm-baseline/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The hand-written view circuit, with `TrieInputs` input handles |
 | `ManualIndex`, `reconstruction::prepare`, `OrphanLines` | same | Index upkeep on an auxiliary thread; completing `Dlt` with the before and after owners of each change; the side store for rows that have no owner |
 | `base.sql`, `q3.sql`, `verify.sh`, `measure.py` | same | The base and native view circuits, the transcript comparison, and R5 measurement |
@@ -85,7 +85,7 @@ serves it with a separate index on Partsupp.
    (`collect`, `finish`).
 4. Write the view circuit, keeping DBSP's operators. Only the partner reads come from the index
    (decision of 2026-11-11).
-5. Write the harness: the base circuit, the native view circuit generated from SQL, the index
+5. Write the driver: the base circuit, the native view circuit generated from SQL, the index
    upkeep, completing `Dlt` (owners and a side store), and the transcript comparison of the two
    modes. Then do measurement, under the rules of the experiments tier.
 
@@ -99,27 +99,27 @@ A second query on an index that already exists (Q12 on COL, Q19 on MI_P) changes
 4. **Re-pin the stored bytes.** Widening changes every payload's bytes. Fix the struct literals in the index crate's tests (a `placeholder::*()` helper with `..` fills the columns a test does not care about), rewrite the golden-bytes test with one recognizable value per field, and re-measure the layout pins. Say in the commit why the bytes changed.
 5. **Widen the earlier queries' base circuits.** Every query on the index keeps its base tables equal to the index's `schema.sql`, with real values, so both modes store the same columns (Q3 enforces it with a test). Its `verify.sh` must still pass byte for byte. `placeholder` is for tests only.
 6. **Reuse the shared pieces.** COL's owner derivation (`merged_index_col::owners::prepare`, `OrphanLines`, `lines_below`) is typed on COL's rows, so a new COL query converts its net delta into `NetDelta` and calls it; it does not copy it. An index whose paths are each row's own columns needs none (MI_P).
-7. **Rebuild the images.** The image digest covers the spec, the schema, and the index crate, so every image of an earlier query on this index is invalid. Bump the affected harness's measurement version if its rules ask for one. Say what changed in the image sources and whether it changes stored bytes in both modes (then it is not orthogonal to size and I/O measurements), and that results from before the change are pilots on the narrow payload.
+7. **Rebuild the images.** The image digest covers the spec, the schema, and the index crate, so every image of an earlier query on this index is invalid. Bump the affected driver's measurement version if its rules ask for one. Say what changed in the image sources and whether it changes stored bytes in both modes (then it is not orthogonal to size and I/O measurements), and that results from before the change are pilots on the narrow payload.
 8. **Record the decision** in [decisions.md](decisions.md), with the columns added and which queries' bytes changed.
 
-## Adding a second view to a harness
+## Adding a view to an existing index
 
-A second view over the same index (Q12 beside Q3, 2026-12-07) shares the scan, the publication, and the view transaction, and adds only what is its own. Q12's [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs) is the model:
+A further view over an index that already serves one (Q12 beside Q3 on COL; a Q4 view would be the third) shares the scan, the publication, and the view transaction, and adds only what is its own. It is a new query on the index, so first follow "Adding a query to an existing index" if the view needs columns the index lacks. Q12 is the worked example ([decision of 2026-12-04](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07); code in [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs)):
 
-1. **One reader per delta term.** For `ΔV = ΔR ⋈ S⁺ + R⁻ ⋈ ΔS`, a reader of `S` after the transaction (driven by `ΔR`) and a reader of `R` before it (driven by `ΔS`); `ΔR` and `ΔS` are the `Dlt` rows of the two streams. A view with no join of derived rows needs no hook: `visit` is `route` of its readers.
-2. **A `ColQuery` in the one scan.** The query holds its readers and the `Delta` of each driving stream; the state's `collect` scans every query together, so a position's payloads of `Old` are decoded once for all keepers, and the sealed readers join the state's collected readers (`CollectedReaders`).
-3. **A predicate without a substitution parameter** ([decisions.md](decisions.md#2026-12-04-a-predicate-without-a-substitution-parameter-stays-in-the-maintained-view)) goes in the circuit, below the join, for both inputs, and in the driving-side reader's `requests_row` ([the request filter](shared-traversal.md#the-request-filter)), so it requests no partner for a row the predicate drops. The partner side cannot be gated.
-4. **The circuit.** One more join on the view circuit's input handles (`TrieInputs` gains the two driving deltas), registered in the catalog beside the first view.
-5. **Native.** One more `CREATE MATERIALIZED VIEW` in the native view circuit's SQL, whose tables widen to the union of the views' columns, not to all of the index's. Regenerate (`generate.sh`).
-6. **The driver.** A row type and a reference evaluator per view; the checks, `republish`, and the transcripts name each view (a transcript entry is one object per view).
-7. **Measurement.** The views run in one transaction, so the view phase is one number, and the splittable counters are the readers' (requests, filtered entries, keys kept, values taken). Bump the measurement version and say what changed in the image sources.
+1. **One reader per delta term.** For `ΔV = ΔR ⋈ S⁺ + R⁻ ⋈ ΔS`, a reader of `S` after the transaction (`STATE = After`, driven by `ΔR`) and a reader of `R` before it (`STATE = Before`, driven by `ΔS`). `ΔR` and `ΔS` are `Dlt`'s rows of the two streams. A view that joins no derived rows needs no hook: its `ColQuery::visit` is `route` of its readers.
+2. **A `ColQuery` in the one scan.** The query holds its readers and the `Delta` of each driving stream. `Q3State::collect` scans every query together, so a position's payloads of `Old` are decoded once for all keepers (`Position::decoded`), and the sealed readers join the state's `CollectedReaders`.
+3. **A predicate without a substitution parameter** ([decisions.md](decisions.md#2026-12-04-a-predicate-without-a-substitution-parameter-stays-in-the-maintained-view)) goes in the circuit, below the join, for both inputs. It also goes in the driving-side reader's `requests_row` ([the request filter](shared-traversal.md#the-request-filter)), so the reader requests no partner for a row the predicate drops. The partner side cannot be gated: the predicate tests columns that sit undecoded in `Old`.
+4. **The circuit.** One more join on the view circuit's input handles (`TrieInputs` gains the view's driving deltas), registered in the catalog beside the other views.
+5. **Native.** One more `CREATE MATERIALIZED VIEW` in the native view circuit's SQL. Its tables widen to the union of the views' columns, not to all of the index's. Regenerate with `generate.sh`.
+6. **The driver.** A row type (`Q3Row`, `Q12Row`) and a reference evaluator per view. The checks, `republish`, and the transcripts name each view; a transcript entry is one object per view.
+7. **Measurement.** The views run in one transaction, so the view phase is one figure (`views_ms`). Only the per-reader counters (`ReaderCounts`: `requests`, `entries_filtered`, `keys_kept`, `values_taken`) split by view. Bump the measurement version, say what changed in the image sources, and note that results of earlier versions do not compare directly.
 
 ## Open questions
 
-These are not decided. Record each answer in [decisions.md](decisions.md), or in the harness's
-own decision log if it is harness-specific.
+These are not decided. Record each answer in [decisions.md](decisions.md), or in the driver's
+own decision log if it is driver-specific.
 
-- Whether MI_P's measurement shares code with the Q3 harness. (Its index crate is `merged-index-p/`, and its first query is Q14: decision of 2026-11-19. Its readers live in that crate, on DBSP's generic `merged_index::transaction`; its Q14 view circuit and correctness harness, a driver of its own, are in `q14-ivm-baseline/`: decisions of 2026-11-20.)
+- Whether MI_P's measurement shares code with the Q3 driver. (Its index crate is `merged-index-p/`, and its first query is Q14: decision of 2026-11-19. Its readers live in that crate, on DBSP's generic `merged_index::transaction`; its Q14 view circuit and correctness driver, are in `q14-ivm-baseline/`: decisions of 2026-11-20.)
 - How one view circuit mixes index reads with native trace reads. Q3's program has no trace reads.
 - How an aggregation on a key of the trie (Q17's `A`) or an antijoin (Q16) reads the index. The
   generic readers serve join partners only. The appendix's last section also proposes storing such

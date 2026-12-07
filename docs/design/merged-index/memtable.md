@@ -166,7 +166,7 @@ The build has two phases. The plan for phase 1 lists its stages; phase 2 is logg
    - The B+-tree with copy-on-write nodes, the memtable cursor, and `Inner::Memtable`.
    - Integral spines only. The per-transaction accumulator gets no memtable (user, 2026-11-19): it never spans transactions, so it is not where small runs pile up.
    - One budget for the runtime. A background seal takes the largest memtable, so a spine that stops inserting is still sealed. There is no per-spine cap.
-   - Diagnostics, and the harness's `--memtable-mib` flag.
+   - Diagnostics, and the driver's `--memtable-mib` flag.
    - Each transaction's delta still arrives as a sorted batch. Its tuples are inserted one by one into the tree, between the tuples earlier transactions left there, using the previous tuple's leaf as a finger.
 2. **Phase 2: measurement, on Linux** (per `LINUX-HANDOFF.md`).
    - **Done (2026-11-20): the adapters crate compiles**, with no warnings. The check was `cargo check -p dbsp_adapters` with every default feature but `with-kafka`. This host also lacks librdkafka, but `controller.rs`'s memtable metrics are not behind that feature.

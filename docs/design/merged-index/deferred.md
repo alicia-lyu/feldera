@@ -12,7 +12,7 @@ The designs and work items here are not implemented. None is a prerequisite for 
 
 ## What R3 does instead
 
-The R3 implementation (see [reconstruction.md](reconstruction.md)) uses no single owner and no atomic append-and-publish step in the circuit. The harness-side `ManualIndex` appends to the Customer–Orders–Lineitem (COL) merged index on a DBSP auxiliary thread, outside the circuit. For each transaction it:
+The R3 implementation (see [reconstruction.md](reconstruction.md)) uses no single owner and no atomic append-and-publish step in the circuit. The driver-side `ManualIndex` appends to the Customer–Orders–Lineitem (COL) merged index on a DBSP auxiliary thread, outside the circuit. For each transaction it:
 
 1. appends the transaction delta, which yields `Old` and `Dlt`;
 2. publishes both through `Q3State::publish` and fills the typed readers with `Q3State::collect`;
@@ -345,12 +345,12 @@ Next work, on Mac, in parallel with the Linux campaign (user, 2026-11-16). The c
 Deferred and left open on 2026-11-16. The compiler adds `ERROR_VIEW` to every program (`DBSPCompiler.start`); it reads `FELDERA_ERROR_TABLE`, whose rows name a table or view and carry a message and metadata. Rows reach it when the runtime drops or rejects a record, for example a row that arrives too late.
 
 - **`LATENESS`.** A column annotation (`LATENESS INTERVAL 1 HOUR`, for example) that bounds how far out of order a column's values may arrive. It lets Feldera discard state older than the bound, and a row that arrives later than the bound is dropped and reported in `ERROR_VIEW`.
-- **Why it is absent.** Q3 declares no `LATENESS`, so native's `ERROR_VIEW` is always empty, and the hand-written circuit leaves it out. It would not help debug the harness, which compares `V` and the counters.
+- **Why it is absent.** Q3 declares no `LATENESS`, so native's `ERROR_VIEW` is always empty, and the hand-written circuit leaves it out. It would not help debug the Q3 driver, which compares `V3`, `V12`, and the counters.
 - **When to revisit.** If a reconstructed query declares `LATENESS`, or the circuit runs as a Feldera pipeline, which exposes `ERROR_VIEW` among its outputs.
 
 ## Single circuit with merged indexes (open question, 2026-10-26)
 
-Can one circuit maintain the base relations, the intermediate views, and the final view when merged indexes are included? The harness keeps two circuits and the JSON hop for now; this entry records what a study must settle.
+Can one circuit maintain the base relations, the intermediate views, and the final view when merged indexes are included? The Q3 driver keeps two circuits and the JSON hop for now; this entry records what a study must settle.
 
 ### Why the prototype cannot
 
