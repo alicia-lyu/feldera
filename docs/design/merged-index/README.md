@@ -92,7 +92,7 @@ hold for any merged index or experiment sit one level up; each tier links the ti
 | [`.../experiments/q3-ivm-baseline/`](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The Q3 driver, which maintains `V3` and `V12`: `reconstruction::prepare` (converts Q3's rows to COL's), `Pipeline`, `ManualIndex`, images, commands |
 
 The Q3 driver's directory has siblings: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md) (R5 definitions and
-the pending campaign), [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md), [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md)
+the pending campaign), [NARROW-PAYLOAD-RESULTS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/NARROW-PAYLOAD-RESULTS.md) (the pilots of versions 14 to 23), [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md), [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md)
 (driver and measurement decisions), and [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md) (the generated native
 circuit and its state reads). Human landing pages:
 [q3-ivm-baseline/README.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/README.md) and

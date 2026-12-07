@@ -40,6 +40,7 @@ by side. The phase fields, the transaction order, and the contracts that the cod
 | --- | --- |
 | Driver map, contracts, commands, verification | [CLAUDE.md](CLAUDE.md) |
 | What R5 measures, report fields, the pending Linux campaign | [MEASUREMENT.md](MEASUREMENT.md) |
+| Dated results of the narrow-payload pilots (versions 14 to 23): the evidence behind the decided dimensions | [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md) |
 | Running the pilot and campaign on a fresh Linux machine | [LINUX-HANDOFF.md](LINUX-HANDOFF.md) |
 | The generated native circuit and its state reads | [CIRCUIT.md](CIRCUIT.md) |
 | Driver and measurement decisions, dated | [DECISIONS.md](DECISIONS.md) |
