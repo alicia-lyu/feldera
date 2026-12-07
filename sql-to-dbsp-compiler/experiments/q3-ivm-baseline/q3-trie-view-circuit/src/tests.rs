@@ -1,6 +1,7 @@
 //! The circuit against a brute-force join, over transactions that the generated circuit's
 //! RF1/RF2-only readers could not take: a customer replaced, an order moved to another
-//! customer with its lines, and lines added to and removed from existing orders.
+//! customer with its lines, and lines added to and removed from existing orders. Each
+//! transaction checks `V3` and `V12`: a line passes Q12's predicate if its line number is odd.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -13,7 +14,7 @@ use dbsp::{
         SpineSnapshot,
     },
     typed_batch::BatchReader,
-    utils::Tup9,
+    utils::{Tup5, Tup9},
     DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
 use feldera_sqllib::{Date, SqlDecimal};
@@ -23,7 +24,7 @@ use merged_index_col::{
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
 };
 
-use super::{view, TrieInputs, ViewTuple};
+use super::{view, TrieInputs, ViewTuple, ViewTuple12};
 
 type Row = (Key, Payload, i64);
 
@@ -43,6 +44,7 @@ fn order(custkey: i64, orderkey: i64, day: i32, weight: i64) -> Row {
         Key::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyKey { custkey, orderkey }),
         Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
             o_orderdate: Date::from_days(day),
+            o_orderpriority: format!("{day}-P").into(),
             o_shippriority: 7,
             ..merged_index_col::placeholder::orders()
         }),
@@ -59,6 +61,10 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
         }),
         Payload::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberPayload {
             l_shipdate: Date::from_days(30),
+            // Odd lines were committed before they were received, even ones after.
+            l_commitdate: Date::from_days(40),
+            l_receiptdate: Date::from_days(if linenumber % 2 == 1 { 50 } else { 35 }),
+            l_shipmode: "MAIL".into(),
             l_extendedprice: SqlDecimal::new(price, 2).unwrap(),
             l_discount: SqlDecimal::new(4, 2).unwrap(),
             ..merged_index_col::placeholder::lineitem()
@@ -130,10 +136,50 @@ impl Model {
     }
 }
 
-fn difference(
-    before: &BTreeMap<ViewTuple, i64>,
-    after: &BTreeMap<ViewTuple, i64>,
-) -> BTreeMap<ViewTuple, i64> {
+impl Model {
+    /// `V12 = O ⋈ σ(L)` over the entries of the model, on `(custkey, orderkey)`.
+    fn view12(&self) -> BTreeMap<ViewTuple12, i64> {
+        let mut result = BTreeMap::new();
+        for ((line_key, line_payload), line_weight) in &self.0 {
+            let (
+                Key::LineitemByCustkeyOrderkeyLinenumber(l),
+                Payload::LineitemByCustkeyOrderkeyLinenumber(lp),
+            ) = (line_key, line_payload)
+            else {
+                continue;
+            };
+            if !(lp.l_commitdate < lp.l_receiptdate && lp.l_shipdate < lp.l_commitdate) {
+                continue;
+            }
+            for ((order_key, order_payload), order_weight) in &self.0 {
+                let (Key::OrdersByCustkeyOrderkey(o), Payload::OrdersByCustkeyOrderkey(op)) =
+                    (order_key, order_payload)
+                else {
+                    continue;
+                };
+                if (o.custkey, o.orderkey) != (l.custkey, l.orderkey) {
+                    continue;
+                }
+                *result
+                    .entry(Tup5::new(
+                        o.orderkey,
+                        l.linenumber,
+                        op.o_orderpriority.clone(),
+                        lp.l_shipmode.clone(),
+                        lp.l_receiptdate,
+                    ))
+                    .or_default() += line_weight * order_weight;
+            }
+        }
+        result.retain(|_, weight| *weight != 0);
+        result
+    }
+}
+
+fn difference<R: Ord + Clone>(
+    before: &BTreeMap<R, i64>,
+    after: &BTreeMap<R, i64>,
+) -> BTreeMap<R, i64> {
     let mut delta = BTreeMap::new();
     for (row, weight) in before {
         *delta.entry(row.clone()).or_default() -= weight;
@@ -145,12 +191,12 @@ fn difference(
     delta
 }
 
-fn rows_of(zset: &OrdZSet<ViewTuple>) -> BTreeMap<ViewTuple, i64> {
+fn rows_of<R: dbsp::DBData>(zset: &OrdZSet<R>) -> BTreeMap<R, i64> {
     let mut cursor = zset.inner().cursor();
     let mut rows = BTreeMap::new();
     while cursor.key_valid() {
         *rows
-            .entry(cursor.key().downcast_checked::<ViewTuple>().clone())
+            .entry(cursor.key().downcast_checked::<R>().clone())
             .or_default() += **cursor.weight();
         cursor.step_key();
     }
@@ -158,16 +204,24 @@ fn rows_of(zset: &OrdZSet<ViewTuple>) -> BTreeMap<ViewTuple, i64> {
 }
 
 /// Runs the transactions in order. Each is the rows of that transaction's `Dlt`; after each,
-/// the circuit's output delta must be the brute-force change of `V3`.
+/// the circuit's output deltas must be the brute-force changes of `V3` and `V12`.
 fn check(transactions: Vec<Vec<Row>>) {
     let state = Q3State::default();
+    state.enable_contract_check();
     let build_state = state.clone();
-    let (mut circuit, (inputs, output)): (_, (TrieInputs, OutputHandle<OrdZSet<ViewTuple>>)) =
-        Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
-            let (inputs, view) = view(circuit, build_state.clone());
-            Ok((inputs, view.output()))
-        })
-        .unwrap();
+    #[allow(clippy::type_complexity)]
+    let (mut circuit, (inputs, output, output12)): (
+        _,
+        (
+            TrieInputs,
+            OutputHandle<OrdZSet<ViewTuple>>,
+            OutputHandle<OrdZSet<ViewTuple12>>,
+        ),
+    ) = Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
+        let (inputs, views) = view(circuit, build_state.clone());
+        Ok((inputs, views.v3.output(), views.v12.output()))
+    })
+    .unwrap();
 
     let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
         Vec<u8>,
@@ -177,22 +231,28 @@ fn check(transactions: Vec<Vec<Row>>) {
     let mut runs: Vec<Arc<MergedIndexBatch>> = Vec::new();
     let mut model = Model::default();
     for (number, rows) in transactions.into_iter().enumerate() {
-        let before = model.view();
+        let (before, before12) = (model.view(), model.view12());
         model.apply(&rows);
-        let after = model.view();
+        let (after, after12) = (model.view(), model.view12());
 
         let old = SpineSnapshot::with_batches(&factories, runs.clone());
         let dlt = Arc::new(build_batch(rows).unwrap());
         runs.push(dlt.clone());
         state.publish(old, dlt).unwrap();
-        inputs.set(state.collect(Pass::Seek).unwrap().driving);
+        let collection = state.collect(Pass::Seek).unwrap();
+        inputs.set(collection.driving, collection.q12);
         circuit.transaction().unwrap();
         state.finish().unwrap();
 
         assert_eq!(
             rows_of(&output.consolidate()),
             difference(&before, &after),
-            "transaction {number}"
+            "transaction {number}: V3"
+        );
+        assert_eq!(
+            rows_of(&output12.consolidate()),
+            difference(&before12, &after12),
+            "transaction {number}: V12"
         );
     }
 }
@@ -245,4 +305,38 @@ fn single_stream_transactions_and_empty_ones_match() {
             line(1, 10, 2, 200, -1),
         ],
     ]);
+}
+
+/// Order 10 moves from customer 1 to customer 2 with its lines and keeps its priority: `V12`,
+/// which has no customer column, does not change, though `ΔL` carries the relocated lines.
+#[test]
+fn a_moved_order_changes_v3_but_not_v12() {
+    let moved = vec![
+        order(1, 10, 5, -1),
+        order(2, 10, 5, 1),
+        line(1, 10, 1, 100, -1),
+        line(1, 10, 2, 100, -1),
+        line(2, 10, 1, 100, 1),
+        line(2, 10, 2, 100, 1),
+    ];
+    check(vec![
+        vec![
+            customer(1, "A", 1),
+            customer(2, "B", 1),
+            order(1, 10, 5, 1),
+            line(1, 10, 1, 100, 1),
+            line(1, 10, 2, 100, 1),
+        ],
+        moved.clone(),
+    ]);
+    let mut model = Model::default();
+    model.apply(&[
+        order(1, 10, 5, 1),
+        line(1, 10, 1, 100, 1),
+        line(1, 10, 2, 100, 1),
+    ]);
+    let before = model.view12();
+    assert!(!before.is_empty(), "V12 holds the odd line of order 10");
+    model.apply(&moved);
+    assert_eq!(model.view12(), before);
 }

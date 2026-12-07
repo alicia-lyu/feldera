@@ -8,6 +8,7 @@ pub mod col_transaction;
 pub mod generated;
 pub mod owners;
 pub mod placeholder;
+pub mod q12;
 pub mod q3;
 
 pub use generated::*;

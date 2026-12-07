@@ -133,6 +133,23 @@ pub trait ReaderDefinition {
 
     const DRIVING_DELTA: DrivingDelta;
 
+    /// Whether [`requests_row`](Self::requests_row) can say no. A reader that
+    /// keeps every row leaves it `false`, so the capture unfolds no driving row
+    /// for it.
+    const FILTERS_REQUESTS: bool = false;
+
+    /// Whether a row of the driving delta makes a request. The join that this
+    /// reader serves sees the whole delta, but a predicate below that join
+    /// (such as Q12's, which no row of the partner can satisfy once the driving
+    /// line fails it) may drop a row before it probes the partner; a reader
+    /// that mirrors that asks only for the rows that pass. The default keeps
+    /// every row. An entry makes a request if any of its rows (`Dlt`'s `-old`
+    /// and `+new` of one folded key) passes. Set
+    /// [`FILTERS_REQUESTS`](Self::FILTERS_REQUESTS) when overriding.
+    fn requests_row(_key: &Self::DeltaKey, _value: &Self::DeltaVal) -> bool {
+        true
+    }
+
     /// Unfolds a partner entry, its unfolded key and decoded payload, into a
     /// row of the partner batch. Only called for a stored partner.
     fn unfold(
@@ -349,9 +366,22 @@ pub trait DeltaReader<D: MergedIndexDefinition> {
     /// if any: its partner stream when it reads [`PartnerState::After`].
     fn after_stream(&self) -> Option<u8>;
 
+    /// Whether the reader filters its requests by the driving row
+    /// ([`ReaderDefinition::requests_row`]), so [`note_request`](Self::note_request)
+    /// needs the entry's rows.
+    fn filters_requests(&self) -> bool {
+        false
+    }
+
     /// Notes the request of one `Dlt` entry of the driving stream. `folded` is
-    /// the entry's folded key.
-    fn note_request(&mut self, folded: &[u8]) -> Result<(), String>;
+    /// the entry's folded key. `entry` is the entry's unfolded key and decoded
+    /// values, given when some reader of the stream
+    /// [filters its requests](Self::filters_requests).
+    fn note_request(
+        &mut self,
+        folded: &[u8],
+        entry: Option<(&D::Key, &[(D::Payload, ZWeight)])>,
+    ) -> Result<(), String>;
 }
 
 /// The driving delta as [`build_deltas`] fills it, whatever its row types.
@@ -387,6 +417,32 @@ pub trait StoredReader<D: MergedIndexDefinition> {
     fn end_entry(&mut self) -> Result<(), String>;
 }
 
+/// What one reader did in a transaction: the same counters for every reader,
+/// so the views that share a scan can be compared reader by reader.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+pub struct ReaderCounts {
+    /// The requests the reader ended with: distinct request prefixes.
+    pub requests: u64,
+    /// The driving entries whose rows all failed
+    /// [`ReaderDefinition::requests_row`], so they made no request.
+    pub entries_filtered: u64,
+    /// The entries the reader kept: folded keys whose rows it took.
+    pub keys_kept: u64,
+    /// The values the reader took from decoded payloads: `Old`'s and, for an
+    /// after reader, `Dlt`'s. A decode shared by several readers counts once for
+    /// each reader that took it; the session's own counts hold the decodes.
+    pub values_taken: u64,
+}
+
+impl std::ops::AddAssign for ReaderCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.requests += other.requests;
+        self.entries_filtered += other.entries_filtered;
+        self.keys_kept += other.keys_kept;
+        self.values_taken += other.values_taken;
+    }
+}
+
 /// A partner batch under construction, then sealed and shared with the join.
 enum PartnerRows<K: DBData, V: DBData> {
     Building(Box<RowBuilder<K, V>>),
@@ -409,6 +465,7 @@ pub struct Reader<R: ReaderDefinition> {
 
     requests: Requests,
     partner: PartnerRows<R::Key, R::Val>,
+    counts: ReaderCounts,
 }
 
 impl<R: ReaderDefinition> Reader<R> {
@@ -445,6 +502,7 @@ impl<R: ReaderDefinition> Reader<R> {
             delta_width: delta_width.unwrap_or(request_width),
             requests: Requests::default(),
             partner: PartnerRows::Building(Box::default()),
+            counts: ReaderCounts::default(),
         })
     }
 
@@ -473,7 +531,10 @@ impl<R: ReaderDefinition> Reader<R> {
     /// stored partner stream, or an extra row for a stored one.
     pub fn push_row(&mut self, key: R::Key, value: R::Val, weight: ZWeight) -> Result<(), String> {
         match &mut self.partner {
-            PartnerRows::Building(builder) => builder.push(key, value, weight),
+            PartnerRows::Building(builder) => {
+                self.counts.values_taken += 1;
+                builder.push(key, value, weight)
+            }
             PartnerRows::Sealed(_) => Err("the partner batch is already sealed".into()),
         }
     }
@@ -482,8 +543,19 @@ impl<R: ReaderDefinition> Reader<R> {
     /// rows that it built from one folded key.
     pub fn end_entry(&mut self) -> Result<(), String> {
         match &mut self.partner {
-            PartnerRows::Building(builder) => builder.end_entry(),
+            PartnerRows::Building(builder) => {
+                self.counts.keys_kept += 1;
+                builder.end_entry()
+            }
             PartnerRows::Sealed(_) => Err("the partner batch is already sealed".into()),
+        }
+    }
+
+    /// What this reader did so far.
+    pub fn counts(&self) -> ReaderCounts {
+        ReaderCounts {
+            requests: self.requests.len() as u64,
+            ..self.counts
         }
     }
 
@@ -520,6 +592,7 @@ impl<R: ReaderDefinition> Reader<R> {
     /// change and which threads can share. The row builder, which is not
     /// `Sync`, is gone.
     pub fn into_sealed(self) -> Result<SealedReader<R>, String> {
+        let counts = self.counts();
         let partner = match self.partner {
             PartnerRows::Building(builder) => Arc::new((*builder).finish()?.into_inner()),
             PartnerRows::Sealed(batch) => batch,
@@ -527,6 +600,7 @@ impl<R: ReaderDefinition> Reader<R> {
         Ok(SealedReader {
             requests: self.requests,
             partner,
+            counts,
         })
     }
 }
@@ -548,6 +622,7 @@ fn snapshot_of<K: DBData, V: DBData>(
 pub struct SealedReader<R: ReaderDefinition> {
     requests: Requests,
     partner: Arc<Inner<R::Key, R::Val>>,
+    counts: ReaderCounts,
 }
 
 impl<R: ReaderDefinition> SealedReader<R> {
@@ -560,6 +635,11 @@ impl<R: ReaderDefinition> SealedReader<R> {
     /// The partner batch, as the one-batch snapshot that a join reads.
     pub fn partner(&self) -> SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>> {
         snapshot_of(&self.partner)
+    }
+
+    /// What the reader did in its transaction.
+    pub fn counts(&self) -> ReaderCounts {
+        self.counts
     }
 }
 
@@ -608,10 +688,33 @@ impl<R: ReaderDefinition> DeltaReader<R::Index> for Reader<R> {
         }
     }
 
-    fn note_request(&mut self, folded: &[u8]) -> Result<(), String> {
+    fn filters_requests(&self) -> bool {
+        R::FILTERS_REQUESTS
+    }
+
+    fn note_request(
+        &mut self,
+        folded: &[u8],
+        entry: Option<(&IndexKey<R>, &[(IndexPayload<R>, ZWeight)])>,
+    ) -> Result<(), String> {
         let prefix = folded
             .get(..self.delta_width)
             .ok_or_else(|| format!("delta key {folded:?} is shorter than its request prefix"))?;
+        if R::FILTERS_REQUESTS {
+            let (key, values) = entry.ok_or("a reader that filters its requests needs the entry")?;
+            let mut passes = false;
+            for (payload, _) in values {
+                let (delta_key, delta_value) = R::unfold_delta(key, payload)?;
+                if R::requests_row(&delta_key, &delta_value) {
+                    passes = true;
+                    break;
+                }
+            }
+            if !passes {
+                self.counts.entries_filtered += 1;
+                return Ok(());
+            }
+        }
         self.requests.push(prefix)
     }
 }
@@ -738,11 +841,16 @@ pub fn capture<D: MergedIndexDefinition>(
                 values.push((payload, weight));
                 cursor.step_val();
             }
+            let filters = readers
+                .iter()
+                .any(|reader| reader.driving_stream() == Some(stream) && reader.filters_requests());
+            let key = filters.then(|| D::unfold(&folded)).transpose()?;
             for reader in readers
                 .iter_mut()
                 .filter(|reader| reader.driving_stream() == Some(stream))
             {
-                reader.note_request(&folded)?;
+                let entry = key.as_ref().map(|key| (key, values.as_slice()));
+                reader.note_request(&folded, entry)?;
             }
             captured.decoded.push(DecodedEntry { folded, values });
         }

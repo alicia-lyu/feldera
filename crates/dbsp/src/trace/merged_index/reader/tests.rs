@@ -213,6 +213,42 @@ impl ReaderDefinition for DerivedAtPath {
     }
 }
 
+/// Like Q12's `O⁺`: driven by the `B` entries of `Dlt` at the `(a, b)` node, but a row asks
+/// for its partner only if its payload is even (the stand-in for a predicate on the driving
+/// row, which native evaluates below the join).
+struct EvenPayloadsAtPath;
+
+impl ReaderDefinition for EvenPayloadsAtPath {
+    type Index = Pairs;
+    type Key = Tup2<u8, u8>;
+    type Val = u8;
+    type DeltaKey = Tup2<u8, u8>;
+    type DeltaVal = u8;
+    const PARTNER_STREAM: Option<u8> = Some(A);
+    const STATE: PartnerState = PartnerState::After;
+    const REQUEST_DEPTH: usize = 1;
+    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(B);
+    const FILTERS_REQUESTS: bool = true;
+
+    fn requests_row(_key: &Tup2<u8, u8>, payload: &u8) -> bool {
+        payload % 2 == 0
+    }
+
+    fn unfold(key: &Key, payload: &u8) -> Result<(Tup2<u8, u8>, u8), String> {
+        match key {
+            Key::A(a) => Ok((Tup2(*a, 0), *payload)),
+            other => Err(format!("expected an A key, found {other:?}")),
+        }
+    }
+
+    fn unfold_delta(key: &Key, payload: &u8) -> Result<(Tup2<u8, u8>, u8), String> {
+        match key {
+            Key::B(a, b) => Ok((Tup2(*a, *b), *payload)),
+            other => Err(format!("expected a B key, found {other:?}")),
+        }
+    }
+}
+
 /// Reverses the order of the keys: its driving delta must be refused.
 struct Reversing;
 
@@ -610,6 +646,73 @@ fn a_dlt_entry_nobody_drives_costs_no_decode() {
     // `A(1)` drives `BByA`; `B(1,1)` drives `AFromB` and `DerivedAtPath`
     // (two readers, one decode).
     assert_eq!(collected.counts.payload_decodes_dlt, 2);
+}
+
+#[test]
+fn a_request_filter_drops_the_entries_whose_rows_all_fail_it() {
+    // Group 1 holds four `B` entries of `Dlt`: an odd row, an even row, a mixed pair
+    // (`-22`, `+23`: one passes), and an odd pair. Only the passing entries request their group.
+    let dlt = vec![
+        row(Key::B(1, 1), 21, 1),
+        row(Key::B(1, 2), 20, 1),
+        row(Key::B(1, 3), 22, -1),
+        row(Key::B(1, 3), 23, 1),
+        row(Key::B(1, 4), 25, -1),
+        row(Key::B(1, 4), 27, 1),
+        row(Key::B(2, 1), 31, 1),
+    ];
+    let dlt: MergedIndexBatch = memory_run(&dlt);
+    let mut filtered = Reader::<EvenPayloadsAtPath>::new().unwrap();
+    let mut unfiltered = Reader::<DerivedAtPath>::new().unwrap();
+    let captured = capture(&dlt, &mut [&mut filtered, &mut unfiltered]).unwrap();
+
+    // The filtered reader requests group 1 once, through two entries; group 2's only entry
+    // fails. The unfiltered reader requests every entry's node.
+    assert_eq!(requests_of(&filtered), [group_of(1)]);
+    assert_eq!(
+        filtered.counts(),
+        ReaderCounts {
+            requests: 1,
+            entries_filtered: 3,
+            ..ReaderCounts::default()
+        }
+    );
+    assert_eq!(
+        requests_of(&unfiltered),
+        [path_of(1, 1), path_of(1, 2), path_of(1, 3), path_of(1, 4), path_of(2, 1)]
+    );
+    assert_eq!(unfiltered.counts().entries_filtered, 0);
+
+    // The filter drops requests, not rows: the driving delta keeps every row.
+    let mut delta = Delta::<EvenPayloadsAtPath>::new().unwrap();
+    build_deltas(captured.decoded, &mut [&mut delta]).unwrap();
+    assert_eq!(
+        rows::<Tup2<u8, u8>, u8>(delta.into_batch().unwrap().inner()).len(),
+        7
+    );
+}
+
+#[test]
+fn a_reader_counts_the_keys_it_kept_and_the_values_it_took() {
+    let old = vec![vec![
+        row(Key::A(1), 10, 1),
+        row(Key::B(1, 1), 20, 1),
+        row(Key::B(1, 2), 21, 1),
+    ]];
+    // `Dlt` replaces `A(1)`: `BByA` (driven by `A`) keeps both `B` entries of group 1, one
+    // value each. `AFromB` has no request, so it keeps nothing.
+    let dlt = vec![row(Key::A(1), 10, -1), row(Key::A(1), 12, 1)];
+    let collected = collect_all(&old, &dlt, &[], Pass::Seek).unwrap();
+    assert_eq!(
+        collected.b_by_a.counts(),
+        ReaderCounts {
+            requests: 1,
+            entries_filtered: 0,
+            keys_kept: 2,
+            values_taken: 2,
+        }
+    );
+    assert_eq!(collected.a_from_b.counts(), ReaderCounts::default());
 }
 
 #[test]

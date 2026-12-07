@@ -1,5 +1,9 @@
 //! Query-specific partner reads for the Q3 view circuit.
 //!
+//! [`Q3State`] is the harness's state of one COL transaction, which serves two views from one
+//! scan: Q3's `V3` (this module) and Q12's `V12` ([`crate::q12`], with two more readers and no
+//! hook). The name stays Q3's; [`Q3State::collect`] collects both queries.
+//!
 //! The view is `V = L ⋈ (O ⋈ C)`. The caller maintains the secondary index,
 //! publishes the transaction's `Old` (the snapshot before it) and `Dlt` (its
 //! signed index changes), and [`Q3State::collect`] runs COL's one scan of them
@@ -59,7 +63,7 @@ use dbsp::{
     trace::merged_index::{
         consolidate, measure_collection, multiply_weights, route, Delta, DeltaReader, DeltaSink,
         DrivingDelta, MergedIndexBatch, OrderedKey, PartnerState, Pass, Position, Published,
-        Reader, ReaderDefinition, SealedReader, StoredReader, Weighted,
+        Reader, ReaderCounts, ReaderDefinition, SealedReader, StoredReader, Weighted,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3, Tup4},
@@ -67,6 +71,7 @@ use dbsp::{
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
+use super::q12::{Q12DrivingDeltas, Q12Query, Q12Readers};
 use super::{
     col_transaction::{ColQuery, ColTransaction},
     prefix_custkey, prefix_custkey_orderkey, CustomerOrdersLineitemDefinition, Key, Payload,
@@ -106,9 +111,11 @@ pub struct DrivingDeltas {
 
 /// What [`Q3State::collect`] hands the driver.
 pub struct Collection {
-    /// The driving deltas, for the view circuit's input handles. They leave
+    /// Q3's driving deltas, for the view circuit's input handles. They leave
     /// `Q3State` here, once per transaction: collecting again errors.
     pub driving: DrivingDeltas,
+    /// Q12's driving deltas, `ΔO` and `ΔL`, which leave the same way.
+    pub q12: Q12DrivingDeltas,
     /// The time spent preparing the driving deltas (the capture of `Dlt`, and
     /// the build of `ΔC`, `ΔO`, and `ΔL` from its decoded entries after the
     /// scan), which the harness books as the preparation of the view's
@@ -318,7 +325,7 @@ struct Group {
 
 /// Q3 as one query of COL's scan: the four readers, the three driving deltas,
 /// and the steps that compute `J⁺` and `ΔJ`. The deltas are built after the scan.
-struct Q3Query {
+pub(crate) struct Q3Query {
     customers: Reader<CustomersAfter>,
     orders: Reader<OrdersBefore>,
     joined: Reader<JoinedAfter>,
@@ -332,7 +339,7 @@ struct Q3Query {
 }
 
 impl Q3Query {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         Ok(Self {
             customers: Reader::new()?,
             orders: Reader::new()?,
@@ -346,13 +353,18 @@ impl Q3Query {
     }
 
     /// Seals the readers, so that the worker thread can share them, and moves the
-    /// driving deltas out, not cloned: no after read shares them.
-    fn into_collected(self) -> Result<(CollectedReaders, DrivingDeltas), String> {
+    /// driving deltas out, not cloned: no after read shares them. `q12` is the other
+    /// query's sealed readers, which the state holds with Q3's.
+    pub(crate) fn into_collected(
+        self,
+        q12: Q12Readers,
+    ) -> Result<(CollectedReaders, DrivingDeltas), String> {
         let readers = CollectedReaders {
             customers: self.customers.into_sealed()?,
             orders: self.orders.into_sealed()?,
             joined: self.joined.into_sealed()?,
             lines: self.lines.into_sealed()?,
+            q12,
         };
         let driving = DrivingDeltas {
             customers: self.delta_customers.into_batch()?,
@@ -520,11 +532,22 @@ impl ColQuery for Q3Query {
 /// The readers of one transaction, sealed by [`Q3State::collect`]. Nothing
 /// in it changes after `collect`, so it is `Sync` and the joins' callbacks
 /// share it without a lock.
-struct CollectedReaders {
-    customers: SealedReader<CustomersAfter>,
-    orders: SealedReader<OrdersBefore>,
-    joined: SealedReader<JoinedAfter>,
-    lines: SealedReader<LineitemsBefore>,
+pub(crate) struct CollectedReaders {
+    pub(crate) customers: SealedReader<CustomersAfter>,
+    pub(crate) orders: SealedReader<OrdersBefore>,
+    pub(crate) joined: SealedReader<JoinedAfter>,
+    pub(crate) lines: SealedReader<LineitemsBefore>,
+    pub(crate) q12: Q12Readers,
+}
+
+/// What one reader did in the last collection, with the view it serves and its name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedReaderCounts {
+    /// `"V3"` or `"V12"`.
+    pub view: &'static str,
+    /// The reader's name in the delta rules, such as `"C+"` or `"L-"`.
+    pub reader: &'static str,
+    pub counts: ReaderCounts,
 }
 
 /// One externally prepared transaction's index views and readers, shared by
@@ -554,7 +577,7 @@ struct CollectedReaders {
 /// readers and steps.
 #[derive(Clone)]
 pub struct Q3State {
-    transaction: ColTransaction<CollectedReaders>,
+    pub(crate) transaction: ColTransaction<CollectedReaders>,
 }
 
 impl Default for Q3State {
@@ -588,12 +611,14 @@ impl Q3State {
     pub fn collect(&self, pass: Pass) -> Result<Collection, String> {
         let views = self.views()?;
         let (collected, driver_reads, driver_expansions) = measure_collection(|| {
-            let mut query = Q3Query::new()?;
-            let scanned = self.transaction.scan(pass, &mut [&mut query])?;
-            let (readers, driving) = query.into_collected()?;
-            Ok::<_, String>((readers, driving, scanned))
+            let mut q3 = Q3Query::new()?;
+            let mut q12 = Q12Query::new()?;
+            let scanned = self.transaction.scan(pass, &mut [&mut q3, &mut q12])?;
+            let (q12_readers, q12_driving) = q12.into_collected()?;
+            let (readers, driving) = q3.into_collected(q12_readers)?;
+            Ok::<_, String>((readers, driving, q12_driving, scanned))
         });
-        let (readers, driving, scanned) = collected?;
+        let (readers, driving, q12_driving, scanned) = collected?;
 
         views.set_collected(
             readers,
@@ -601,8 +626,30 @@ impl Q3State {
         )?;
         Ok(Collection {
             driving,
+            q12: q12_driving,
             delta_preparation: scanned.delta_preparation,
         })
+    }
+
+    /// What each reader of the collected transaction did, per view: the requests it ended with,
+    /// the entries it kept, and the values it took from decoded payloads. Errors before the
+    /// collection. Read it before [`Self::finish`], which releases the readers.
+    pub fn reader_counts(&self) -> Result<Vec<NamedReaderCounts>, String> {
+        let views = self.views()?;
+        let readers = views.collected()?;
+        let named = |view, reader, counts| NamedReaderCounts {
+            view,
+            reader,
+            counts,
+        };
+        Ok(vec![
+            named("V3", "C+", readers.customers.counts()),
+            named("V3", "O-", readers.orders.counts()),
+            named("V3", "J+", readers.joined.counts()),
+            named("V3", "L-", readers.lines.counts()),
+            named("V12", "O+", readers.q12.orders.counts()),
+            named("V12", "L-", readers.q12.lines.counts()),
+        ])
     }
 
     /// Release the readers and published handles after all transaction
@@ -622,7 +669,7 @@ impl Q3State {
         Ok(self.views()?.dlt.clone())
     }
 
-    fn views(&self) -> Result<Arc<Published<CollectedReaders>>, String> {
+    pub(crate) fn views(&self) -> Result<Arc<Published<CollectedReaders>>, String> {
         self.transaction.views().published()
     }
 
