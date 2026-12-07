@@ -215,4 +215,4 @@ Report, view first: IVM percentiles, runs per spine, per-run seeks per group, vi
 
 ## Open questions
 
-- **Where the copy happens** (user, 2026-11-19). At seal, as chosen, or at the first compaction, which would need every sealed memtable forced into L1. See [Where the copy happens](#where-the-copy-happens).
+- **Where the copy happens** (user, 2026-11-19). At seal, as chosen, or at the first compaction, which would need every sealed memtable forced into L1.
