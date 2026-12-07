@@ -35,7 +35,7 @@ The Cargo feature `merged-index` builds the reconstructed mode (`q3-trie-view-ci
 - **A third view (Q4 is next, not started).** Follow the `V12` bullet above: its `.sql` definition in `q3.sql`, a `Q4Row`, an entry in `VIEWS`, readers in `merged-index-col`, a join in `q3-trie-view-circuit`. Record the user's decision in [DECISIONS.md](DECISIONS.md) as a dated entry, the report and image consequences in [MEASUREMENT.md](MEASUREMENT.md#the-view-circuit-holds-two-views) (renamed if the section is generalized), and the version below. Linux steps go in [LINUX-HANDOFF.md](LINUX-HANDOFF.md).
 - **A measurement version** takes one bullet below, then its field definitions in MEASUREMENT.md; image-source changes name the digest consequence.
 - **A new COL query's columns** go to `schema.sql` and `base.sql` together (see **COL columns**).
-- **Results** go in MEASUREMENT.md, never here.
+- **Results** go in MEASUREMENT.md (version 27 and later) or [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md) (version 23 and earlier, closed), never here.
 
 ## Measurement versions 11 to 27
 

@@ -1,6 +1,6 @@
 # A memtable for DBSP spines
 
-**Status:** phase 1 is built (2026-11-20); phase 2, the measurement, is logged in [Phases](#phases). This doc describes the design as built. Earlier versions and the alternatives considered are in [history.md](history.md#2026-11-20-memtable-design-history-and-alternatives). The measurements that motivate it are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19) (writes by kind at critical pressure) and in [compaction.md](compaction.md).
+**Status:** phase 1 is built (2026-11-20); phase 2, the measurement, is logged in [Phases](#phases). This doc describes the design as built. Earlier versions and the alternatives considered are in [history.md](history.md#2026-11-20-memtable-design-history-and-alternatives). The measurements that motivate it are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/NARROW-PAYLOAD-RESULTS.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19) (writes by kind at critical pressure) and in [compaction.md](compaction.md).
 
 **Goal.**
 
@@ -173,7 +173,7 @@ The build has two phases. The plan for phase 1 lists its stages; phase 2 is logg
    - **Done: `measure.py --memtable-mib N`.** It passes the budget to the driver, records it in `configuration.memtable_mib`, and checks it against the driver's report. It refuses a budget of half the memory target or more, and refuses the flag with `--build-images`.
    - **Done: `spill_kinds.py` in `q3-ivm-baseline/`.** It classes the files of a `--diagnostics` window by write kind, the flush kinds included, with each memtable flush's seal time.
    - **Done: the images**, `images-v18-pf`, prefix filters on. Measurement version 18 changed `spine_async.rs` and `trace/ord/**`, which are in the image digest.
-   - **Done (2026-11-20): the three arms** of the run below (**Run**), with diagnostics reruns for writes by kind. Results: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md#memtable-at-512-mib-2026-11-20).
+   - **Done (2026-11-20): the three arms** of the run below (**Run**), with diagnostics reruns for writes by kind. Results: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20).
      - The merged index's view p99 fell 27 to 36% at the same median, and every arm was `critical`.
      - Writes per transaction fell from about 300 to 400 KiB to 18 KiB, since background compaction nearly stopped. Step-built files remain.
      - The budget was reached once, in refresh 4, so only one round of seals was measured. Native with the memtable stayed at `low` pressure.

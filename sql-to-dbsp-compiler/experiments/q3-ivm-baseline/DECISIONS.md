@@ -260,7 +260,7 @@ The user decided on 2026-12-03 that Q3's base tables carry every column of COL's
 
 ### 2026-12-04: The memtable is 64 MiB; the matrix runs the full K = 10 cross first
 
-The user decided on 2026-12-04, after the [steady-state runs](MEASUREMENT.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04):
+The user decided on 2026-12-04, after the [steady-state runs](NARROW-PAYLOAD-RESULTS.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04):
 
 - **`budgets` runs with cache 448 + memtable 64 MiB** in the matrix. It was the only size measured steady over six pairs. The 16 and 32 MiB results stay as recorded results.
 - **The matrix is the full cross at K = 10 first:** both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on version 23 images (the narrow COL), so the cross is comparable with the clustered dbgen runs of 2026-12-04, which count as its first cell. The user chose version 23 over reloading for version 24, which a version 24 campaign will still need. This amends the entry above, whose matrix left out scattered uuid without the user deciding so.
