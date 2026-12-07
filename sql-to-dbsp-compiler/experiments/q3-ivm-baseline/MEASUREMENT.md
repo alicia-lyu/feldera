@@ -442,6 +442,25 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v23-{t512-c512,t512-c496-
 - **Host and code** as above: version 23, runs from `03dc625f7`, images `images-v23` (dbgen) and `images-v23-uuid`, reused under the [image-reuse rule](../../../docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test). A-seek, K = 10, 3 refresh pairs, target 512 MiB, cgroup 1 GiB, one repetition. Arm files `linux/arms/memory-model-2026-12-03.txt` (dbgen) and `linux/arms/k10-cross-uuid-2026-12-04.txt` (uuid).
 - **Checks.** All 24 runs (12 timed, 12 `--diagnostics` reruns in 2 GiB) completed, qualified and passed `report_problems` with no errors. No timed run reached `memory.max`; no run was OOM-killed. Stock's diagnostics reruns reached `memory.max` 1,056 to 1,758 times.
 
+**Summary: which mode wins each combination.** A cell names the mode with the lower p50, then how far below the other mode's p50 it is. "Level" means within 5%. The view columns come from the `ivm_ms` table below, and the base column from the `base_ms` table at the end of this section.
+
+| Keys, layout | Arm | View RF1 | View RF2 | View verdict | Base (amortized) RF1 / RF2 |
+| --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | native, 18% | merged-index, 17% | split | native 6% / native 57% |
+| dbgen, clustered | budgets-m64 | native, 28% | native, 10% | **native** | native 9% / native 48% |
+| dbgen, scattered | stock | native, 46% | level (p99: merged-index, 7%) | **native** | native 22% / native 64% |
+| dbgen, scattered | budgets-m64 | native, 50% | level (p99: native, 25%) | **native** | native 16% / native 49% |
+| uuid, clustered | stock | merged-index, 24% | merged-index, 60% | **merged-index** | level / native 51% |
+| uuid, clustered | budgets-m64 | native, 32% | merged-index, 57% | split | native 7% / native 55% |
+| uuid, scattered | stock | level (p99: merged-index, 7%) | merged-index, 57% | **merged-index** | merged-index 19% / native 58% |
+| uuid, scattered | budgets-m64 | native, 52% | merged-index, 50% | split | level / native 54% |
+
+- **With dbgen keys, native wins the view.** The merged index wins only stock clustered RF2, by 17%. Scattered layout costs it RF1 most, where it is about twice native's time.
+- **With uuid keys, the merged index wins RF2 everywhere, by 50 to 60%.** RF1 depends on the memory model. Under stock the merged index wins or ties it. Under budgets native wins it by 32% (clustered) and 52% (scattered).
+- **Under budgets, no combination is a clean merged-index win.** Budgets has the lower latency in all 16 cells. Under it, uuid keys split the two refreshes, and dbgen keys go to native.
+- **Native wins the base in every combination but one cell.** The exception is stock uuid scattered RF1, where the merged index's base is 19% lower. The merged index's base RF2 is about twice native's throughout, since index upkeep is base work.
+- These verdicts rest on one repetition at K = 10 on version 23 images (see **Limits** below).
+
 **The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later:**
 
 | Keys, layout | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index |
@@ -473,7 +492,7 @@ Artifacts: `/mnt/ssd/r5-out/pilot-A-seek-clustered-k10-v23-{t512-c512,t512-c496-
   - Native's RF2 worker device reads rise from 19.7 to 31.6 per transaction.
   - The per-refresh p50 is steady: RF2 at 3.64 to 4.48 ms and RF1 at 1.30 to 1.87 ms after refresh 1.
 - **The merged index barely notices uuid keys.** Under budgets its p50 is 1.96 / 1.68 ms (RF1 / RF2, clustered) against 2.18 / 1.83 with dbgen, and 3.76 / 2.03 against 3.62 / 1.86 scattered.
-- **With uuid keys, the merged index wins RF2 and native wins RF1, in both arms.**
+- **With uuid keys, the merged index wins RF2 in both arms; native wins RF1 under budgets only.**
   - RF2 under budgets: 1.68 against 3.89 ms clustered, 2.03 against 4.10 scattered.
   - RF1 under budgets: native 1.34 against 1.96 clustered, 1.82 against 3.76 scattered.
   - Under stock, uuid clustered: merged-index 3.86 / 3.27 against native 5.10 / 8.23. Uuid scattered: RF1 is level (5.40 against 5.43), and the merged index wins RF2 (3.36 against 7.83).
