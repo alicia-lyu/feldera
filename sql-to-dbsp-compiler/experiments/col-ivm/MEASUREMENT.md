@@ -82,8 +82,8 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | budgets-m64 | done | pending |
 | dbgen, scattered | stock | done | pending |
 | dbgen, scattered | budgets-m64 | done | pending |
-| uuid, clustered | stock | running | pending |
-| uuid, clustered | budgets-m64 | pending | pending |
+| uuid, clustered | stock | done | pending |
+| uuid, clustered | budgets-m64 | running | pending |
 | uuid, scattered | stock | pending | pending |
 | uuid, scattered | budgets-m64 | pending | pending |
 
@@ -95,6 +95,7 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | budgets-m64 | 2.23 / 2.51 / 2.61 | 2.40 / 3.34 / 4.91 | 2.28 / 2.87 / 3.40 | 2.00 / 3.00 / 3.55 | 3.16 / 7.04 | 3.10 / 12.68 |
 | dbgen, scattered | stock | 3.76 / 8.99 / 11.09 | 7.59 / 11.98 / 15.21 | 2.23 / 9.20 / 11.54 | 4.72 / 7.61 / 9.27 | 3.10 / 6.60 | 3.96 / 17.85 |
 | dbgen, scattered | budgets-m64 | 2.24 / 2.62 / 2.80 | 3.97 / 6.08 / 7.44 | 2.22 / 2.74 / 3.14 | 1.99 / 2.96 / 3.46 | 3.33 / 7.20 | 3.20 / 12.10 |
+| uuid, clustered | stock | 7.72 / 12.43 / 15.31 | 5.48 / 8.77 / 10.91 | 12.00 / 18.53 / 22.20 | 4.99 / 7.84 / 9.61 | 11.85 / 12.15 | 12.39 / 22.75 |
 
 **Reads per transaction** (`compare_arms.py`). The scan's reads are shared by both views.
 
@@ -104,8 +105,9 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | budgets-m64 | 10.0 / 24.2 | 10.0 / 40.9 | 3.5 / 8.4 | 1.9 / 4.0 | 4.12 / 1.33 |
 | dbgen, scattered | stock | 11.2 / 25.6 | 10.0 / 70.6 | 5.9 / 6.0 | 25.7 / 22.4 | 14.10 / 1.54 |
 | dbgen, scattered | budgets-m64 | 10.0 / 24.0 | 10.0 / 40.9 | 8.3 / 8.4 | 5.1 / 4.0 | 9.74 / 1.33 |
+| uuid, clustered | stock | 61.4 / 78.4 | 50.5 / 90.0 | 2.6 / 6.6 | 7.9 / 24.4 | 6.66 / 3.02 |
 
-**Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate. The counters depend on the workload, not on the memory model: budgets-m64's are identical to stock's in each combination checked, so one row pair per keys and layout is shown.
+**Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate. The counters depend on the workload, not on the memory model: budgets-m64's are identical to stock's in each combination checked, so one row pair per keys and layout is shown. uuid keys give the same counters as dbgen keys in the same layout (checked for clustered stock).
 
 | Keys, layout | Arms | Phase | V3 C+ | V3 O- | V3 J+ | V3 L- | V12 O+ | V12 L- |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -126,6 +128,8 @@ Nothing here infers an unmeasured quantity.
 | dbgen, scattered | stock | merged-index | critical × 5 | 18,914 (1068 s) | 765 / 736 |
 | dbgen, scattered | budgets-m64 | native | low × 5 | 2 (40 s) | 331 / 272 |
 | dbgen, scattered | budgets-m64 | merged-index | critical × 5 | 2 (36 s) | 721 / 690 |
+| uuid, clustered | stock | native | critical × 5 | 35,039 (1189 s) | 702 / 693 |
+| uuid, clustered | stock | merged-index | critical × 5 | 19,738 (1114 s) | 748 / 725 |
 
 ## Synopsis
 
