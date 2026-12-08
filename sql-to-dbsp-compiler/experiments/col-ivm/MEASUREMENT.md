@@ -26,7 +26,7 @@ Nothing here infers an unmeasured quantity.
 
 ## Current state
 
-- **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. Its 8 timed pilots are [measured](#version-27-the-k--10-cross-v3-and-v12-2026-12-08) (2026-12-08). The 8 `--diagnostics` reruns, which feed `spill_kinds.py`'s writes by kind, are running; that section's Progress table shows which have finished.
+- **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. Its 8 timed pilots are [measured](#version-27-the-k--10-cross-v3-and-v12-2026-12-08) (2026-12-08). The 8 `--diagnostics` reruns, which feed `spill_kinds.py`'s writes by kind, are running; that section's Progress table shows which have finished. A rerun takes about 106 minutes, so the four uuid reruns cannot finish before this host expires; they need a new host, which must rebuild `images-v27-uuid` first.
   - **The host** is the second CloudLab node (Ubuntu, kernel 6.8.0, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD and Toshiba AL14SEB120N hard disk, both with 512-byte sectors). It expires at **2026-12-08 13:10** (local time), and its raw artifacts go with it. Each result is recorded here as it lands.
   - **Order.** The runs come from revision `909bf06cd`: release builds, `images-v27`, then `images-v27-uuid`. Then all 8 timed pilots run (dbgen clustered, dbgen scattered, uuid clustered, uuid scattered; stock, then budgets-m64, in each), and only then the 8 `--diagnostics` reruns in the same order. A driver script outside the checkout runs it all (`/mnt/ssd/r5-arms/cross-v27.sh`), with the arms files retagged locally to `v27-*`.
   - **If the host expires first,** the cells still marked pending below need a new Linux host. That host rebuilds the inputs and both image sets ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)) and runs only the missing pilots.
@@ -78,14 +78,14 @@ Nothing here infers an unmeasured quantity.
 
 | Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
 | --- | --- | --- | --- |
-| dbgen, clustered | stock | done | running |
-| dbgen, clustered | budgets-m64 | done | pending |
+| dbgen, clustered | stock | done | done |
+| dbgen, clustered | budgets-m64 | done | running |
 | dbgen, scattered | stock | done | pending |
 | dbgen, scattered | budgets-m64 | done | pending |
-| uuid, clustered | stock | done | pending |
-| uuid, clustered | budgets-m64 | done | pending |
-| uuid, scattered | stock | done | pending |
-| uuid, scattered | budgets-m64 | done | pending |
+| uuid, clustered | stock | done | pending: needs a new host |
+| uuid, clustered | budgets-m64 | done | pending: needs a new host |
+| uuid, scattered | stock | done | pending: needs a new host |
+| uuid, scattered | budgets-m64 | done | pending: needs a new host |
 
 **Summary: which mode wins each combination.** All 8 timed pilots completed, qualified in both modes, and passed `report_problems` with no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is. "Level" means within 5%. The view columns come from `ivm_ms`, which covers `V3` and `V12` together, and the base column from `base_ms`, amortized; both are in the table below.
 
@@ -141,6 +141,13 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | both | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
 | dbgen, scattered | both | RF1 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
 | dbgen, scattered | both | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
+
+**Writes by kind** (`spill_kinds.py` on the `--diagnostics` reruns, which run in a 2 GiB cgroup, so their timings are not the timed pilots'). KiB per transaction in the window, with files per transaction in parentheses.
+
+| Keys, layout | Arm | Mode | base compaction | view compaction | view insert spill | view step-built | files per transaction, total |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| dbgen, clustered | stock | native | 293.8 (0.21) | 313.7 (0.66) | 4.6 (2.21) | 18.5 (8.48) | 11.6 |
+| dbgen, clustered | stock | merged-index | 332.5 (0.24) | 245.5 (0.31) | 9.8 (4.42) | 14.6 (6.29) | 11.3 |
 
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
