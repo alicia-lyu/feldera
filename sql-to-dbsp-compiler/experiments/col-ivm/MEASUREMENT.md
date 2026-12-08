@@ -26,7 +26,7 @@ Nothing here infers an unmeasured quantity.
 
 ## Current state
 
-- **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. It has run on Linux since 2026-12-07, and no results are recorded yet.
+- **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. Its 8 timed pilots are [measured](#version-27-the-k--10-cross-v3-and-v12-2026-12-08) (2026-12-08). The 8 `--diagnostics` reruns, which feed `spill_kinds.py`'s writes by kind, are running; that section's Progress table shows which have finished.
   - **The host** is the second CloudLab node (Ubuntu, kernel 6.8.0, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD and Toshiba AL14SEB120N hard disk, both with 512-byte sectors). It expires at **2026-12-08 13:10** (local time), and its raw artifacts go with it. Each result is recorded here as it lands.
   - **Order.** The runs come from revision `909bf06cd`: release builds, `images-v27`, then `images-v27-uuid`. Then all 8 timed pilots run (dbgen clustered, dbgen scattered, uuid clustered, uuid scattered; stock, then budgets-m64, in each), and only then the 8 `--diagnostics` reruns in the same order. A driver script outside the checkout runs it all (`/mnt/ssd/r5-arms/cross-v27.sh`), with the arms files retagged locally to `v27-*`.
   - **If the host expires first,** the cells still marked pending below need a new Linux host. That host rebuilds the inputs and both image sets ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)) and runs only the missing pilots.
@@ -65,7 +65,7 @@ Nothing here infers an unmeasured quantity.
 - The `.tbl` inputs are read with `BufReader` over `File`, so they use the page cache. The runner evicts them inside the run's cgroup, so their reads are charged to it.
 - `FBuf::ALIGNMENT` is 512 (`crates/storage/src/fbuf.rs`). A 4Kn disk, tmpfs or an overlay filesystem may fail. Use local ext4 or xfs.
 
-## Version 27: the K = 10 cross, V3 and V12 (2026-12-08, in progress)
+## Version 27: the K = 10 cross, V3 and V12 (2026-12-08)
 
 **Settings.**
 - **The cross:** stock and budgets-m64 × {dbgen, uuid order keys} × {clustered, scattered}, 8 combinations ([decided 2026-12-04](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), rerun at version 27 per [2026-12-07](DECISIONS.md#2026-12-07-the-directory-is-col-ivm-and-the-k--10-cross-reruns-at-version-27)).
@@ -74,18 +74,38 @@ Nothing here infers an unmeasured quantity.
 - **Arms files.** `linux/arms/memory-model-2026-12-03.txt` and `k10-cross-uuid-2026-12-04.txt`, retagged locally to `v27-*`.
 - **Not comparable with version 23.** `views_ms`, and so `ivm_ms`, times `V3` and `V12` together. The payloads are also COL's full columns. Do not compare these figures with [the version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05).
 
-**Progress.** Each row marks a combination whose timed pilot has completed, qualified in both modes, and passed `report_problems`. The diagnostics reruns run after all 8 timed pilots.
+**Progress.** All 8 timed pilots are done. Each row marks a combination whose timed pilot has completed, qualified in both modes, and passed `report_problems`. The diagnostics reruns run after all 8 timed pilots.
 
 | Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
 | --- | --- | --- | --- |
-| dbgen, clustered | stock | done | pending |
+| dbgen, clustered | stock | done | running |
 | dbgen, clustered | budgets-m64 | done | pending |
 | dbgen, scattered | stock | done | pending |
 | dbgen, scattered | budgets-m64 | done | pending |
 | uuid, clustered | stock | done | pending |
 | uuid, clustered | budgets-m64 | done | pending |
 | uuid, scattered | stock | done | pending |
-| uuid, scattered | budgets-m64 | running | pending |
+| uuid, scattered | budgets-m64 | done | pending |
+
+**Summary: which mode wins each combination.** All 8 timed pilots completed, qualified in both modes, and passed `report_problems` with no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is. "Level" means within 5%. The view columns come from `ivm_ms`, which covers `V3` and `V12` together, and the base column from `base_ms`, amortized; both are in the table below.
+
+| Keys, layout | Arm | View RF1 | View RF2 | View verdict | Base (amortized) RF1 / RF2 |
+| --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | native, 34% | native, 56% | **native** | native 31% / native 62% |
+| dbgen, clustered | budgets-m64 | native, 7% | merged-index, 12% | split | level / native 44% |
+| dbgen, scattered | stock | native, 50% | native, 53% | **native** | native 22% / native 63% |
+| dbgen, scattered | budgets-m64 | native, 44% | merged-index, 10% | split | level / native 40% |
+| uuid, clustered | stock | merged-index, 29% | merged-index, 58% | **merged-index** | level / native 47% |
+| uuid, clustered | budgets-m64 | level | merged-index, 61% | **merged-index** | native 7% / native 46% |
+| uuid, scattered | stock | merged-index, 12% | merged-index, 59% | **merged-index** | merged-index 18% / native 55% |
+| uuid, scattered | budgets-m64 | native, 48% | merged-index, 58% | split | level / native 50% |
+
+- **With dbgen keys, native wins the view under stock.** Under budgets, native wins RF1 and the merged index wins RF2 by 10 to 12%.
+- **With uuid keys, the merged index wins RF2 everywhere, by 58 to 61%.** RF1 depends on the arm and the layout. Under stock the merged index wins it (by 29% clustered, 12% scattered). Under budgets RF1 is level when clustered, and native wins it by 48% when scattered.
+- **Native wins the base RF2 in every combination,** by 40 to 63%, since index upkeep is base work. The base RF1 is level or close in most combinations. The merged index wins it only in uuid scattered stock, by 18%.
+- **Budgets lowers the view's p95 in all 16 cells** (8 combinations × 2 modes). The p50 falls in 14 of 16. The exceptions are native RF2 with dbgen keys: 2.13 → 2.28 ms clustered, and 2.23 → 2.22 ms scattered (level).
+- **The view readers** do the same work in every combination of a layout. Only `V3.C+` in RF1 differs: 1.0 requests per transaction clustered against 2.5 scattered. `V12.O+` filters 8.8 entries per transaction in every combination.
+- **Limits.** These verdicts rest on one repetition at K = 10. A pilot is evidence, not a campaign (`--runs 3` is undecided).
 
 **The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later, with base `base_ms` p50 (amortized) last:**
 
@@ -98,6 +118,7 @@ Nothing here infers an unmeasured quantity.
 | uuid, clustered | stock | 7.72 / 12.43 / 15.31 | 5.48 / 8.77 / 10.91 | 12.00 / 18.53 / 22.20 | 4.99 / 7.84 / 9.61 | 11.85 / 12.15 | 12.39 / 22.75 |
 | uuid, clustered | budgets-m64 | 2.46 / 3.39 / 4.02 | 2.43 / 3.34 / 4.49 | 6.28 / 9.13 / 10.81 | 2.42 / 3.72 / 4.41 | 5.38 / 8.84 | 5.80 / 16.47 |
 | uuid, scattered | stock | 8.35 / 13.12 / 15.91 | 7.38 / 11.21 / 13.51 | 12.05 / 18.40 / 22.14 | 4.94 / 7.63 / 9.14 | 11.50 / 12.09 | 9.46 / 26.90 |
+| uuid, scattered | budgets-m64 | 2.19 / 3.12 / 3.66 | 4.19 / 6.63 / 8.26 | 5.89 / 8.81 / 10.67 | 2.45 / 3.79 / 4.62 | 6.08 / 8.69 | 6.15 / 17.40 |
 
 **Reads per transaction** (`compare_arms.py`). The scan's reads are shared by both views.
 
@@ -110,8 +131,9 @@ Nothing here infers an unmeasured quantity.
 | uuid, clustered | stock | 61.4 / 78.4 | 50.5 / 90.0 | 2.6 / 6.6 | 7.9 / 24.4 | 6.66 / 3.02 |
 | uuid, clustered | budgets-m64 | 18.9 / 43.1 | 22.8 / 59.1 | 3.6 / 8.8 | 2.0 / 5.3 | 4.38 / 2.66 |
 | uuid, scattered | stock | 63.4 / 78.0 | 37.8 / 113.9 | 6.1 / 6.4 | 24.4 / 23.9 | 14.52 / 3.04 |
+| uuid, scattered | budgets-m64 | 22.7 / 43.0 | 22.8 / 59.1 | 8.6 / 8.8 | 5.3 / 5.2 | 10.35 / 2.63 |
 
-**Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate. The counters depend on the workload, not on the memory model: budgets-m64's are identical to stock's in each combination checked, so one row pair per keys and layout is shown. uuid keys give the same counters as dbgen keys in the same layout (checked for clustered, both arms, and scattered stock).
+**Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate. The counters depend on the workload, not on the memory model: budgets-m64's are identical to stock's in each combination checked, so one row pair per keys and layout is shown. uuid keys give the same counters as dbgen keys in the same layout (checked in all 8 combinations).
 
 | Keys, layout | Arms | Phase | V3 C+ | V3 O- | V3 J+ | V3 L- | V12 O+ | V12 L- |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -138,6 +160,8 @@ Nothing here infers an unmeasured quantity.
 | uuid, clustered | budgets-m64 | merged-index | critical × 5 | 3 (60 s) | 702 / 677 |
 | uuid, scattered | stock | native | critical × 5 | 35,047 (1208 s) | 699 / 696 |
 | uuid, scattered | stock | merged-index | critical × 5 | 19,847 (1111 s) | 765 / 722 |
+| uuid, scattered | budgets-m64 | native | critical × 5 | 0 (0 s) | 674 / 640 |
+| uuid, scattered | budgets-m64 | merged-index | critical × 5 | 3 (65 s) | 704 / 684 |
 
 ## Synopsis
 
