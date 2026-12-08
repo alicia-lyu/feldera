@@ -147,8 +147,8 @@ before and after state is generic since measurement version 26 (decision of 2026
 reader needs no hook, since `route` gives it `Old`'s values and `Dlt`'s. An index-specific hook is
 needed only where rows are combined by a join rather than copied. Q3's hook (`Q3Query::visit` in
 `merged-index-col/src/q3.rs`) computes `J` (the customer after times the order after, and `ΔJ`);
-MI_P's Q14 and COL's Q12 need none. Declaring join readers is still deferred:
-[deferred.md](../../../../../docs/design/merged-index/deferred.md#generic-readers-before-and-after-state-and-declared-join-readers).
+MI_P's Q14 and COL's Q12 need none. Decided 2026-12-07: such terms over intermediate results stay
+hand-written in the query's hook ([decisions.md](../../../../../docs/design/merged-index/decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook)).
 
 ## Test filters
 

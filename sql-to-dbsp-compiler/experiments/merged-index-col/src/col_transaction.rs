@@ -21,7 +21,7 @@
 //! 3. [`build_deltas`] consumes the decoded entries into the queries' driving
 //!    deltas.
 //!
-//! Q3 is the only query so far ([`crate::q3`]).
+//! Q3 and Q12 are the queries so far ([`crate::q3`], [`crate::q12`]).
 
 use std::time::{Duration, Instant};
 
