@@ -79,8 +79,8 @@ Nothing here infers an unmeasured quantity.
 | Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
 | --- | --- | --- | --- |
 | dbgen, clustered | stock | done | done |
-| dbgen, clustered | budgets-m64 | done | running |
-| dbgen, scattered | stock | done | pending |
+| dbgen, clustered | budgets-m64 | done | done |
+| dbgen, scattered | stock | done | running |
 | dbgen, scattered | budgets-m64 | done | pending |
 | uuid, clustered | stock | done | pending: needs a new host |
 | uuid, clustered | budgets-m64 | done | pending: needs a new host |
@@ -142,12 +142,14 @@ Nothing here infers an unmeasured quantity.
 | dbgen, scattered | both | RF1 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
 | dbgen, scattered | both | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
 
-**Writes by kind** (`spill_kinds.py` on the `--diagnostics` reruns, which run in a 2 GiB cgroup, so their timings are not the timed pilots'). KiB per transaction in the window, with files per transaction in parentheses.
+**Writes by kind** (`spill_kinds.py` on the `--diagnostics` reruns, which run in a 2 GiB cgroup, so their timings are not the timed pilots'). KiB per transaction in the window, with files per transaction in parentheses. The window has 36,170 transactions. Under budgets the memtables absorb the inserts: a refresh writes only memtable flushes and a few large compactions (mean 350 MiB per file).
 
-| Keys, layout | Arm | Mode | base compaction | view compaction | view insert spill | view step-built | files per transaction, total |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| dbgen, clustered | stock | native | 293.8 (0.21) | 313.7 (0.66) | 4.6 (2.21) | 18.5 (8.48) | 11.6 |
-| dbgen, clustered | stock | merged-index | 332.5 (0.24) | 245.5 (0.31) | 9.8 (4.42) | 14.6 (6.29) | 11.3 |
+| Keys, layout | Arm | Mode | base compaction | view compaction | view insert spill | view step-built | memtable flush, base + view | files in the window |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| dbgen, clustered | stock | native | 293.8 (0.21) | 313.7 (0.66) | 4.6 (2.21) | 18.5 (8.48) | — | 418,349 |
+| dbgen, clustered | stock | merged-index | 332.5 (0.24) | 245.5 (0.31) | 9.8 (4.42) | 14.6 (6.29) | — | 407,205 |
+| dbgen, clustered | budgets-m64 | native | — | 19.8 (0.00) | — | — | 3.8 (0.00) | 20 |
+| dbgen, clustered | budgets-m64 | merged-index | — | 19.5 (0.00) | — | — | 3.3 (0.00) | 12 |
 
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
