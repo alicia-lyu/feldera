@@ -217,7 +217,7 @@ The [version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-20
 | dbgen, scattered | stock | done | done |
 | dbgen, scattered | budgets-m64 | done | done |
 | uuid, clustered | stock | done | **failed**: native OOM-killed at 2 GiB after 5 refreshes |
-| uuid, clustered | budgets-m64 | done | started 17:27 UTC; may not finish before the host expires |
+| uuid, clustered | budgets-m64 | done | started 17:27 UTC; native's run finished within 2 GiB, merged-index's was running at 18:27 |
 | uuid, scattered | stock | done | pending: needs a new host |
 | uuid, scattered | budgets-m64 | done | pending: needs a new host |
 
