@@ -81,8 +81,8 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | stock | done | done |
 | dbgen, clustered | budgets-m64 | done | done |
 | dbgen, scattered | stock | done | done |
-| dbgen, scattered | budgets-m64 | done | running |
-| uuid, clustered | stock | done | pending: needs a new host |
+| dbgen, scattered | budgets-m64 | done | done |
+| uuid, clustered | stock | done | started 16:51 UTC; may not finish before the host expires |
 | uuid, clustered | budgets-m64 | done | pending: needs a new host |
 | uuid, scattered | stock | done | pending: needs a new host |
 | uuid, scattered | budgets-m64 | done | pending: needs a new host |
@@ -152,6 +152,14 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | budgets-m64 | merged-index | — | 19.5 (0.00) | — | — | 3.3 (0.00) | 12 |
 | dbgen, scattered | stock | native | 296.3 (0.22) | 318.6 (0.67) | 4.6 (2.22) | 18.6 (8.53) | — | 420,977 |
 | dbgen, scattered | stock | merged-index | 359.5 (0.26) | 260.7 (0.33) | 10.4 (4.69) | 15.6 (6.68) | — | 432,887 |
+| dbgen, scattered | budgets-m64 | native | — | 19.8 (0.00) | — | — | 3.8 (0.00) | 20 |
+| dbgen, scattered | budgets-m64 | merged-index | — | 19.5 (0.00) | — | — | 3.3 (0.00) | 12 |
+
+**What a new host must run.** The open items are the `--diagnostics` reruns of the four uuid combinations, which feed only the writes-by-kind table.
+- **Setup.** Follow [the handoff](LINUX-HANDOFF.md#quick-start-for-an-agent) at revision `909bf06cd`, or at a later revision whose image sources digest is unchanged: `images-v27` recorded `image_sources_sha256` `e0b24256d5a4…`.
+- **Inputs and images.** Prepare `uuid-k10` (`--order-keys uuid --seed 1 --pairs 3 --warm-up --transaction-rows 10`). Then build `images-v27-uuid` from its `base/` (`R5_BASE=$R5_INPUTS/uuid-k10/base linux/build-images.sh images-v27-uuid`, about 2.2 h).
+- **Runs.** Rerun each pending combination with `--diagnostics` in a 2 GiB cgroup. Use the tags `v27-uuid-t512-c512-diag` (cache 512 MiB) and `v27-uuid-t512-c448-m64-budgets-diag` (cache 448 MiB, `--memory-model budgets --memtable-mib 64 --compaction-jobs 2`). Each takes about 1.5 to 2 h.
+- **Analysis.** `python3 spill_kinds.py <manifest.json>`, then add its rows to the writes table above.
 
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
