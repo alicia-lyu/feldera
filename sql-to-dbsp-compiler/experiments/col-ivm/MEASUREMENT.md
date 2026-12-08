@@ -19,20 +19,21 @@ Nothing here infers an unmeasured quantity.
 **Contents:**
 1. [Current state](#current-state).
 2. [Pending: Linux campaign](#pending-linux-campaign).
-3. [Synopsis](#synopsis): which measurement decided which dimension.
-4. [Dimensions](#dimensions): active and decided.
-5. [The view circuit holds two views](#the-view-circuit-holds-two-views), definitions, report fields, workloads and options.
-6. [Appendix: measurement versions](#appendix-measurement-versions).
+3. [Version 27: the K = 10 cross](#version-27-the-k--10-cross-v3-and-v12-2026-12-08), with [the comparison against version 23](#against-the-version-23-cross).
+4. [Synopsis](#synopsis): which measurement decided which dimension.
+5. [Dimensions](#dimensions): active and decided.
+6. [The view circuit holds two views](#the-view-circuit-holds-two-views), definitions, report fields, workloads and options.
+7. [Appendix: measurement versions](#appendix-measurement-versions).
 
 ## Current state
 
-- **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. Its 8 timed pilots are [measured](#version-27-the-k--10-cross-v3-and-v12-2026-12-08) (2026-12-08). The 8 `--diagnostics` reruns, which feed `spill_kinds.py`'s writes by kind, are running; that section's Progress table shows which have finished. A rerun takes about 106 minutes, so the four uuid reruns cannot finish before this host expires; they need a new host, which must rebuild `images-v27-uuid` first.
-  - **The host** is the second CloudLab node (Ubuntu, kernel 6.8.0, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD and Toshiba AL14SEB120N hard disk, both with 512-byte sectors). It expires at **2026-12-08 13:10** (local time), and its raw artifacts go with it. Each result is recorded here as it lands.
-  - **Order.** The runs come from revision `909bf06cd`: release builds, `images-v27`, then `images-v27-uuid`. Then all 8 timed pilots run (dbgen clustered, dbgen scattered, uuid clustered, uuid scattered; stock, then budgets-m64, in each), and only then the 8 `--diagnostics` reruns in the same order. A driver script outside the checkout runs it all (`/mnt/ssd/r5-arms/cross-v27.sh`), with the arms files retagged locally to `v27-*`.
-  - **If the host expires first,** the cells still marked pending below need a new Linux host. That host rebuilds the inputs and both image sets ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)) and runs only the missing pilots.
-- **Its baseline** is the version 23 K = 10 cross in [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05). The two do not compare: the payloads are wide and two views are maintained.
-- **Undecided:** K = 100 and 1,000 (the user, 2026-12-07).
-- **Not run:** the hard-disk probe.
+- **The version 27 K = 10 cross is measured** (`V3` and `V12`, wide payloads; 2026-12-08): stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 of 8 timed pilots, each qualifying in both modes ([results](#version-27-the-k--10-cross-v3-and-v12-2026-12-08)). Four of its eight `--diagnostics` reruns (the dbgen ones) are recorded; the uuid ones need a new host ([open items](#open-items-of-the-version-27-cross)).
+- **What changed against the version 23 cross** (`V3` alone, narrow payloads; [the comparison](#against-the-version-23-cross)):
+  - Under budgets the merged index gained in every combination. Its view p50 grew 7 to 44% from version 23, native's 20 to 84%. With dbgen keys it now wins RF2 (by 10 to 12%); with uuid keys and clustered customers it ties RF1, where native won by 32%.
+  - Under stock with dbgen keys it lost ground. It now loses RF2 by 53 to 56%, where it won by 17% (clustered) or tied (scattered). Its p50 grew 39 to 62% while native's RF2 p50 fell about 40%, which is not explained.
+  - With uuid keys the merged index still wins RF2 everywhere, by 58 to 61%. Native still wins the base RF2 everywhere, by 40 to 63%.
+  - Several things changed at once: wide payloads (version 25), `Dlt` in the scan (26), `V12` (27), and the host. The comparison cannot attribute the shift to `V12` alone.
+- **Undecided** (the user's): K = 100 and 1,000, `--runs 3`, the hard-disk probe, and whether to isolate `V12`'s cost ([Pending](#pending-linux-campaign), item 2).
 
 ## Pending: Linux campaign
 
@@ -50,10 +51,11 @@ Nothing here infers an unmeasured quantity.
 - each run a fresh process from a copy of its image, with the inputs evicted.
 
 **Remaining, by active dimension:**
-1. **The memory model, the one open A/B.** The `rss` arms are [measured](NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03). The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). Decided 2026-12-04 ([the entry](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)): `budgets` uses a 64 MiB memtable, and the matrix is the full K = 10 cross, both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations. On version 23 images it is [measured](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05) (2026-12-05); the version 27 cross is the next run ([Current state](#current-state)).
-2. **K = 100 and 1,000 (not decided).** Scattered and uuid at K = 10 are in the cross (item 1). Each K needs its own inputs, and uuid its own images.
-3. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
-4. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
+1. **The memory model, the one open A/B.** The `rss` arms are [measured](NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03). The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). Decided 2026-12-04 ([the entry](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)): `budgets` uses a 64 MiB memtable, and the matrix is the full K = 10 cross, both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations. On version 23 images it is [measured](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05) (2026-12-05), and at version 27 [measured again](#version-27-the-k--10-cross-v3-and-v12-2026-12-08) (2026-12-08); four uuid `--diagnostics` reruns remain ([open items](#open-items-of-the-version-27-cross)).
+2. **Isolating `V12`'s cost (not decided).** The shift from version 23 to 27 mixes wide payloads, the scan change and `V12`. A version 26 run (wide payloads, `V3` alone) of the same cross would separate `V12`'s cost and explain native's dbgen RF2 p50 drop under stock. It needs its own images from a version 26 checkout.
+3. **K = 100 and 1,000 (not decided).** Scattered and uuid at K = 10 are in the cross (item 1). Each K needs its own inputs, and uuid its own images.
+4. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
+5. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
 
 **Inputs** ([handoff](LINUX-HANDOFF.md#generate-tpc-h-inputs)):
 - **Base tables.** SF 10 dbgen gives 1.5 M Customers, 15 M Orders and 60 M Lines.
@@ -69,25 +71,15 @@ Nothing here infers an unmeasured quantity.
 
 **Settings.**
 - **The cross:** stock and budgets-m64 × {dbgen, uuid order keys} × {clustered, scattered}, 8 combinations ([decided 2026-12-04](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), rerun at version 27 per [2026-12-07](DECISIONS.md#2026-12-07-the-directory-is-col-ivm-and-the-k--10-cross-reruns-at-version-27)).
-- **Code and images.** Revision `909bf06cd`, a clean checkout, measurement version 27. The images are `images-v27` and `images-v27-uuid`, built on this host. In `images-v27`, native-A is 29.7 GB and merged-index-A 30.3 GB.
+- **Host.** The third Linux host, CloudLab `c220g5-120125` (Ubuntu, kernel 6.8.0, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD, Toshiba AL14SEB120N hard disk, 512-byte sectors). It expires on 2026-12-08 at 19:10 UTC, and its raw artifacts go with it; the tables here are the record. The version 23 cross ran on another node.
+- **Code and images.** Revision `909bf06cd`, a clean checkout, measurement version 27, image sources digest `e0b24256d5a4…`. The images are `images-v27` and `images-v27-uuid`, built on this host. In `images-v27`, native-A is 29.7 GB and merged-index-A 30.3 GB (version 23: about 19.5 and 17.4 GB).
 - **Run settings.** A-seek, K = 10, 3 refresh pairs, target 512 MiB, cgroup 1 GiB, one repetition. stock is `rss` with a 512 MiB cache. budgets is a 448 MiB cache with a 64 MiB memtable and a pool of 2 compaction jobs.
-- **Arms files.** `linux/arms/memory-model-2026-12-03.txt` and `k10-cross-uuid-2026-12-04.txt`, retagged locally to `v27-*`.
-- **Not comparable with version 23.** `views_ms`, and so `ivm_ms`, times `V3` and `V12` together. The payloads are also COL's full columns. Do not compare these figures with [the version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05).
+- **Arms files.** `linux/arms/memory-model-2026-12-03.txt` and `k10-cross-uuid-2026-12-04.txt`, retagged locally to `v27-*`. A script outside the checkout ran the 8 timed pilots first, then the `--diagnostics` reruns.
+- **Against version 23.** `views_ms`, and so `ivm_ms`, times `V3` and `V12` together, and the payloads are COL's full columns. Compare verdicts within each version, as [below](#against-the-version-23-cross); a millisecond difference between the versions mixes several changes.
 
-**Progress.** All 8 timed pilots are done. Each row marks a combination whose timed pilot has completed, qualified in both modes, and passed `report_problems`. The diagnostics reruns run after all 8 timed pilots.
+### Which mode wins each combination
 
-| Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
-| --- | --- | --- | --- |
-| dbgen, clustered | stock | done | done |
-| dbgen, clustered | budgets-m64 | done | done |
-| dbgen, scattered | stock | done | done |
-| dbgen, scattered | budgets-m64 | done | done |
-| uuid, clustered | stock | done | started 16:51 UTC; may not finish before the host expires |
-| uuid, clustered | budgets-m64 | done | pending: needs a new host |
-| uuid, scattered | stock | done | pending: needs a new host |
-| uuid, scattered | budgets-m64 | done | pending: needs a new host |
-
-**Summary: which mode wins each combination.** All 8 timed pilots completed, qualified in both modes, and passed `report_problems` with no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is. "Level" means within 5%. The view columns come from `ivm_ms`, which covers `V3` and `V12` together, and the base column from `base_ms`, amortized; both are in the table below.
+All 8 timed pilots completed, qualified in both modes, and passed `report_problems` with no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is. "Level" means within 5%. The view columns come from `ivm_ms`, which covers `V3` and `V12` together, and the base column from `base_ms`, amortized; both are in the table below.
 
 | Keys, layout | Arm | View RF1 | View RF2 | View verdict | Base (amortized) RF1 / RF2 |
 | --- | --- | --- | --- | --- | --- |
@@ -106,6 +98,44 @@ Nothing here infers an unmeasured quantity.
 - **Budgets lowers the view's p95 in all 16 cells** (8 combinations × 2 modes). The p50 falls in 14 of 16. The exceptions are native RF2 with dbgen keys: 2.13 → 2.28 ms clustered, and 2.23 → 2.22 ms scattered (level).
 - **The view readers** do the same work in every combination of a layout. Only `V3.C+` in RF1 differs: 1.0 requests per transaction clustered against 2.5 scattered. `V12.O+` filters 8.8 entries per transaction in every combination.
 - **Limits.** These verdicts rest on one repetition at K = 10. A pilot is evidence, not a campaign (`--runs 3` is undecided).
+
+### Against the version 23 cross
+
+The [version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05) (2026-12-05) ran the same 8 combinations, maintaining `V3` alone over narrow payloads. Between the two, four things changed: wide payloads (version 25), `Dlt` as a source of the scan (26), `V12` in the view circuit and the scan (27), and the host. So the shifts below are measured, but their cause is not: no run separates `V12` from the rest ([Pending](#pending-linux-campaign), item 2).
+
+**Verdict shifts** (view p50; "level" means within 5%):
+
+| Keys, layout | Arm | Version 23 (`V3`) | Version 27 (`V3` + `V12`) |
+| --- | --- | --- | --- |
+| dbgen, clustered | stock | split: native RF1 18%, merged-index RF2 17% | **native**: RF1 34%, RF2 56% |
+| dbgen, clustered | budgets-m64 | **native**: RF1 28%, RF2 10% | split: native RF1 7%, merged-index RF2 12% |
+| dbgen, scattered | stock | **native**: RF1 46%, RF2 level | **native**: RF1 50%, RF2 53% |
+| dbgen, scattered | budgets-m64 | **native**: RF1 50%, RF2 level | split: native RF1 44%, merged-index RF2 10% |
+| uuid, clustered | stock | **merged-index**: RF1 24%, RF2 60% | **merged-index**: RF1 29%, RF2 58% |
+| uuid, clustered | budgets-m64 | split: native RF1 32%, merged-index RF2 57% | **merged-index**: RF1 level, RF2 61% |
+| uuid, scattered | stock | **merged-index**: RF1 level, RF2 57% | **merged-index**: RF1 12%, RF2 59% |
+| uuid, scattered | budgets-m64 | split: native RF1 52%, merged-index RF2 50% | split: native RF1 48%, merged-index RF2 58% |
+
+**How each mode's view p50 moved** (version 23 → 27, ms, RF1 / RF2):
+
+| Keys, layout | Arm | native | merged-index |
+| --- | --- | --- | --- |
+| dbgen, clustered | stock | 3.07 → 3.81 (+24%) / 3.60 → 2.13 (−41%) | 3.73 → 5.77 (+55%) / 2.99 → 4.84 (+62%) |
+| dbgen, scattered | stock | 3.10 → 3.76 (+21%) / 3.49 → 2.23 (−36%) | 5.76 → 7.59 (+32%) / 3.40 → 4.72 (+39%) |
+| uuid, clustered | stock | 5.10 → 7.72 (+51%) / 8.23 → 12.00 (+46%) | 3.86 → 5.48 (+42%) / 3.27 → 4.99 (+53%) |
+| uuid, scattered | stock | 5.43 → 8.35 (+54%) / 7.83 → 12.05 (+54%) | 5.40 → 7.38 (+37%) / 3.36 → 4.94 (+47%) |
+| dbgen, clustered | budgets-m64 | 1.57 → 2.23 (+42%) / 1.65 → 2.28 (+38%) | 2.18 → 2.40 (+10%) / 1.83 → 2.00 (+9%) |
+| dbgen, scattered | budgets-m64 | 1.81 → 2.24 (+24%) / 1.85 → 2.22 (+20%) | 3.62 → 3.97 (+10%) / 1.86 → 1.99 (+7%) |
+| uuid, clustered | budgets-m64 | 1.34 → 2.46 (+84%) / 3.89 → 6.28 (+61%) | 1.96 → 2.43 (+24%) / 1.68 → 2.42 (+44%) |
+| uuid, scattered | budgets-m64 | 1.82 → 2.19 (+20%) / 4.10 → 5.89 (+44%) | 3.76 → 4.19 (+11%) / 2.03 → 2.45 (+21%) |
+
+- **Under budgets the merged index's view grew less than native's in all 8 refresh cells:** 7 to 44% against 20 to 84%. That is what moved the dbgen RF2 verdicts to the merged index and closed uuid clustered RF1. It fits the design: native maintains `V12` with its own joins and two more indexes and traces, while the merged index serves it from the same COL scan with two more readers. The runs show the difference, not its cause.
+- **Under stock with dbgen keys the merged index's view grew 32 to 62%,** and native's RF2 p50 fell 36 to 41% while its p95 rose (6.26 → 8.13 ms clustered). A lower median with more work is not explained by these artifacts, so treat the two dbgen stock RF2 flips with caution until a repetition or the isolating run.
+- **Under stock with uuid keys** both modes grew 37 to 54%; the merged index grew less in 3 of 4 cells, and the verdicts held.
+- **The base barely moved.** Native wins the base RF2 everywhere in both versions (48 to 64% at version 23, 40 to 63% at version 27); the base RF1 stays level or close.
+- **Budgets still lowers the view's tail in both modes,** as at version 23: p95 in all 16 cells.
+
+### Details of the version 27 cross
 
 **The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later, with base `base_ms` p50 (amortized) last:**
 
@@ -155,12 +185,6 @@ Nothing here infers an unmeasured quantity.
 | dbgen, scattered | budgets-m64 | native | — | 19.8 (0.00) | — | — | 3.8 (0.00) | 20 |
 | dbgen, scattered | budgets-m64 | merged-index | — | 19.5 (0.00) | — | — | 3.3 (0.00) | 12 |
 
-**What a new host must run.** The open items are the `--diagnostics` reruns of the four uuid combinations, which feed only the writes-by-kind table.
-- **Setup.** Follow [the handoff](LINUX-HANDOFF.md#quick-start-for-an-agent) at revision `909bf06cd`, or at a later revision whose image sources digest is unchanged: `images-v27` recorded `image_sources_sha256` `e0b24256d5a4…`.
-- **Inputs and images.** Prepare `uuid-k10` (`--order-keys uuid --seed 1 --pairs 3 --warm-up --transaction-rows 10`). Then build `images-v27-uuid` from its `base/` (`R5_BASE=$R5_INPUTS/uuid-k10/base linux/build-images.sh images-v27-uuid`, about 2.2 h).
-- **Runs.** Rerun each pending combination with `--diagnostics` in a 2 GiB cgroup. Use the tags `v27-uuid-t512-c512-diag` (cache 512 MiB) and `v27-uuid-t512-c448-m64-budgets-diag` (cache 448 MiB, `--memory-model budgets --memtable-mib 64 --compaction-jobs 2`). Each takes about 1.5 to 2 h.
-- **Analysis.** `python3 spill_kinds.py <manifest.json>`, then add its rows to the writes table above.
-
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
 | Keys, layout | Arm | Mode | Pressure | Merges (merger real time) | RSS peak / end |
@@ -182,14 +206,35 @@ Nothing here infers an unmeasured quantity.
 | uuid, scattered | budgets-m64 | native | critical × 5 | 0 (0 s) | 674 / 640 |
 | uuid, scattered | budgets-m64 | merged-index | critical × 5 | 3 (65 s) | 704 / 684 |
 
+### Open items of the version 27 cross
+
+**Progress.** Each row marks a combination whose timed pilot has completed, qualified in both modes, and passed `report_problems`. The diagnostics reruns run after all 8 timed pilots.
+
+| Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
+| --- | --- | --- | --- |
+| dbgen, clustered | stock | done | done |
+| dbgen, clustered | budgets-m64 | done | done |
+| dbgen, scattered | stock | done | done |
+| dbgen, scattered | budgets-m64 | done | done |
+| uuid, clustered | stock | done | started 16:51 UTC; may not finish before the host expires |
+| uuid, clustered | budgets-m64 | done | pending: needs a new host |
+| uuid, scattered | stock | done | pending: needs a new host |
+| uuid, scattered | budgets-m64 | done | pending: needs a new host |
+
+**What a new host must run.** The open items are the `--diagnostics` reruns of the four uuid combinations, which feed only the writes-by-kind table.
+- **Setup.** Follow [the handoff](LINUX-HANDOFF.md#quick-start-for-an-agent) at revision `909bf06cd`, or at a later revision whose image sources digest is unchanged: `images-v27` recorded `image_sources_sha256` `e0b24256d5a4…`.
+- **Inputs and images.** Prepare `uuid-k10` (`--order-keys uuid --seed 1 --pairs 3 --warm-up --transaction-rows 10`). Then build `images-v27-uuid` from its `base/` (`R5_BASE=$R5_INPUTS/uuid-k10/base linux/build-images.sh images-v27-uuid`, about 2.2 h).
+- **Runs.** Rerun each pending combination with `--diagnostics` in a 2 GiB cgroup. Use the tags `v27-uuid-t512-c512-diag` (cache 512 MiB) and `v27-uuid-t512-c448-m64-budgets-diag` (cache 448 MiB, `--memory-model budgets --memtable-mib 64 --compaction-jobs 2`). Each takes about 1.5 to 2 h.
+- **Analysis.** `python3 spill_kinds.py <manifest.json>`, then add its rows to the writes table above.
+
 ## Synopsis
 
 **How to read the table:**
-- Every figure is from one-repetition pilots: SF 10, A-seek, K = 10, clustered unless noted, on the SSD, as recorded in [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md). Rows up to version 18 are from the first Linux host; version 23 rows from the second (2026-12-04).
+- Every figure is from one-repetition pilots: SF 10, A-seek, K = 10, clustered unless noted, on the SSD, as recorded in [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md). Rows up to version 18 are from the first Linux host; version 23 rows from the second (2026-12-04); the version 27 row from the third (2026-12-08).
 - The view column is per-transaction `ivm_ms` p50 in ms, RF1 / RF2, over refreshes 2 to 6. The pilots of 2026-11-18 pool every refresh.
 - Base is amortized over the views an index would serve, so it comes last ([decision](DECISIONS.md#2026-11-18-base-table-blocks-leave-the-cache-after-each-base-transaction)).
 - Rows differ in measurement version and settings: compare within a row, not across rows.
-- **Every figure here is a pilot on the narrow payload** (version 23 and earlier; Q3's columns only). From version 24 the payloads are wide, and from version 27 two views are maintained, so the next campaign's figures are not comparable with these.
+- **Every figure is a pilot on the narrow payload** (version 23 and earlier; Q3's columns only) except the version 27 row, which has wide payloads and two views. Compare within a row.
 
 | Dimension | Arms measured (version) | View: `ivm_ms` p50 | Base: `base_ms` p50 | Status |
 | --- | --- | --- | --- | --- |
@@ -202,15 +247,17 @@ Nothing here infers an unmeasured quantity.
 | Prefix filter | off, on (v17) | merged-index off 4.56 / 3.36, on 3.98 / 3.06; index seeks 9.8 → 2.5 and 26.6 → 7.0 | off 3.77 / 15.57, on 3.56 / 14.68 | **Decided 2026-12-03:** on |
 | Order keys | dbgen (v16–17), uuid (v17), sequence (stopped) | uuid: native 3.88 → 5.76 / 4.46 → 9.28; merged-index 4.56 → 4.15 / 3.36 → 3.49 | uuid: native 13.86 / 11.44, merged-index 11.92 / 20.20 | **Decided:** dbgen is the default, and `sequence` and timestamp IDs are out. **Active:** uuid |
 | Memory model (was: memtable) | `rss`: 512/512; 448 cache; 448 + 64 MiB memtable (v18). `stock` against `budgets` with memtable 16, 32 and 64 MiB, and 6 pairs (v23) | v23 stock → budgets-m64: native 3.07 → 1.57 / 3.60 → 1.65, merged-index 3.73 → 2.18 / 2.99 → 1.83; p95 down 42 to 67% and p99 47 to 71%. ([results](NARROW-PAYLOAD-RESULTS.md#memory-model-stock-against-budgets-and-the-memtables-steady-state-2026-12-04)). K = 10 cross, 8 of 8 combinations: budgets is faster in every cell; with uuid keys under budgets, merged-index RF2 1.68 against native 3.89 (clustered), native RF1 1.34 against 1.96 ([results](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05)) | v23 stock → budgets-m64: native 3.06 → 2.92 / 6.16 → 5.43, merged-index 3.27 → 3.22 / 14.24 → 10.51 | **Active, the one open A/B:** `stock` (`rss`, 512, memtable off) against `budgets` (cache + memtable = 512, compaction pool), both kept for the paper ([decided 2026-12-03](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)); the matrix uses a 64 MiB memtable (decided 2026-12-04). `rss` with the memtable is dropped, its v18 result [kept](NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20) |
-| Workload | clustered, scattered (v14) | clustered: native 3.77 / 4.63, merged-index 4.51 / 3.07; scattered: native 4.30 / 4.44, merged-index 8.06 / 3.14 | 1.0–1.4 / 1.1–1.9 | **Active:** scattered not run since v14 |
+| Views maintained | `V3` (to v26); `V3` + `V12` (v27) | v27 K = 10 cross: with dbgen keys native wins under stock, and under budgets the merged index wins RF2 by 10 to 12%; with uuid keys the merged index wins RF2 by 58 to 61%. Against v23, under budgets the merged index's p50 grew 7 to 44% and native's 20 to 84% ([comparison](#against-the-version-23-cross)) | native wins RF2 by 40 to 63% in every combination | **Measured 2026-12-08** (8 of 8 timed pilots); `V12` is always on ([decided 2026-12-04](DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07)) |
+| Workload | clustered, scattered (v14) | clustered: native 3.77 / 4.63, merged-index 4.51 / 3.07; scattered: native 4.30 / 4.44, merged-index 8.06 / 3.14 | 1.0–1.4 / 1.1–1.9 | **Active:** scattered is in the v23 and v27 crosses |
 | Transaction size | K = 10 | as above | — | **Active:** K = 100 and 1,000 not decided |
 | Device | SSD | as above | — | **Active:** the hard-disk probe has not run |
 
 What the rows add up to, so far:
-- **Where the merged index helps.** Its view is faster on deletes (RF2) in every measured setting, and it holds its latency when Order keys are random, while native's doubles.
+- **Where the merged index helps.** Through version 23 its view was faster on deletes (RF2) in every setting. At version 27 that holds with uuid keys (58 to 61%) and under budgets with dbgen keys (10 to 12%), but not under stock with dbgen keys. It holds its latency when Order keys are random, while native's doubles.
 - **Where it pays.** With dbgen keys its inserts (RF1) are slower, since each transaction lands on a new customer's group (first-touch reads), and most of all with scattered customers. With uuid keys its RF1 is the faster one.
 - **The prefix filter** cut the index's seeks by three quarters and its RF1 median by 13%.
 - **The memtable** under `rss` (v18) cut the merged index's p99 by 27 to 36% and its writes by 94%, since background compaction nearly stopped. Medians barely moved.
+- **A second view** (v27) cost native more than the merged index under budgets in every cell (p50 +20 to 84% against +7 to 44% from v23), consistent with the one shared scan; the cause is not isolated.
 - **`budgets`** (v23) cut the view's median by 39 to 54% against `stock` in both modes, its p99 by 47 to 71%, and wrote 0.5 to 6% of stock's bytes (4% over 6 pairs), with almost no compaction.
 - **Pressure.** Every run since the 512 MiB cache is at `critical` pressure, which is the target regime ([one budget](NARROW-PAYLOAD-RESULTS.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19)). The exceptions are native with the memtable under `rss` (v18), which stayed `low`, and stock native (v23), `low` until refresh 4. Under `budgets` the level is reported but drives no placement or compaction.
 
