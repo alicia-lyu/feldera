@@ -88,8 +88,9 @@ pub enum DrivingDelta {
     /// The `Dlt` rows of the index stream with this id, unfolded into a batch
     /// that the reader owns.
     Stream(u8),
-    /// The output of a join of other readers' rows, evaluated at routing. The
-    /// reader keeps only the requests that its keys make, and no batch.
+    /// The output of a join of other readers' rows, which the index-specific
+    /// hook evaluates during the scan and passes in through [`Reader::request`].
+    /// The reader keeps only the requests that its keys make, and no batch.
     Join,
 }
 
@@ -118,7 +119,8 @@ pub trait ReaderDefinition {
     type DeltaVal: DBData;
 
     /// The stream whose entries the partner batch keeps, or `None` if the
-    /// routing builds the partner rows itself ([`Reader::push_row`]).
+    /// index-specific hook builds the partner rows ([`Reader::push_row`]),
+    /// as for a join of other streams' rows.
     const PARTNER_STREAM: Option<u8>;
 
     /// The state of the partner that the reader keeps. A reader with no stored
@@ -517,7 +519,8 @@ impl<R: ReaderDefinition> Reader<R> {
         &mut self.requests
     }
 
-    /// Adds a request that the routing computed, for a [`DrivingDelta::Join`].
+    /// Adds a request that the index-specific hook computed, for a
+    /// [`DrivingDelta::Join`].
     pub fn request(&mut self, prefix: &[u8]) -> Result<(), String> {
         self.requests.push(prefix)
     }
@@ -527,8 +530,8 @@ impl<R: ReaderDefinition> Reader<R> {
         self.request_width
     }
 
-    /// Adds a partner row that the routing built itself: for a reader with no
-    /// stored partner stream, or an extra row for a stored one.
+    /// Adds a partner row that the index-specific hook built: for a reader with
+    /// no stored partner stream, or an extra row for a stored one.
     pub fn push_row(&mut self, key: R::Key, value: R::Val, weight: ZWeight) -> Result<(), String> {
         match &mut self.partner {
             PartnerRows::Building(builder) => {

@@ -39,7 +39,7 @@
 //! The folded keys put a customer first, then each of its orders followed by
 //! its line items, so one forward pass over a group knows both terms of `ΔJ`
 //! (`ΔO ⋈ C⁺` and `O⁻ ⋈ ΔC`) and `J⁺`'s rows before an order's line items
-//! arrive. `J⁺` and `ΔJ` are therefore computed at routing: `J⁺`'s rows are
+//! arrive. `J⁺` and `ΔJ` are therefore computed during the scan: `J⁺`'s rows are
 //! pushed into its batch, and `ΔJ`'s keys are `L⁻`'s requests. `ΔJ` is not
 //! handed to the circuit, which computes its own through its join. The routing
 //! of the three stored readers is [`route`], which gives each reader the values
@@ -185,8 +185,10 @@ impl ReaderDefinition for OrdersBefore {
 }
 
 /// `J⁺`: the joined orders after the transaction, driven by `ΔL`. `J` is not
-/// stored: its rows are built at routing, from the customer and the order of
-/// each requested `(custkey, orderkey)` after the transaction.
+/// stored: `Q3Query::visit` builds its rows during the scan, from the customer
+/// and the order of each requested `(custkey, orderkey)` after the transaction.
+/// Those two reads are in the after state; `STATE` below is unused, since the
+/// reader stores no partner stream.
 pub struct JoinedAfter;
 
 impl ReaderDefinition for JoinedAfter {
@@ -211,7 +213,7 @@ impl ReaderDefinition for JoinedAfter {
 
 /// `L⁻`: the line items before the transaction, driven by `ΔJ`. A range read
 /// of the Lineitem stream below the order. Its driving delta is a join: only
-/// the requests exist, and the routing computes them.
+/// the requests exist, and `Q3Query::visit` computes them.
 pub struct LineitemsBefore;
 
 impl ReaderDefinition for LineitemsBefore {
@@ -702,8 +704,8 @@ impl Q3State {
     }
 
     /// `J⁺`: the joined orders at the requested `(custkey, orderkey)` nodes
-    /// after the transaction, driven by `ΔL`. `J` is not stored: the rows were
-    /// built at routing, from the customer after times the order after.
+    /// after the transaction, driven by `ΔL`. `J` is not stored: the hook built
+    /// the rows during the scan, from the customer after times the order after.
     pub fn joined_orders_after(
         &self,
         delta: &SpineSnapshot<LineitemByCustkeyOrderkeyVector>,

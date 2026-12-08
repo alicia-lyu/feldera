@@ -6,7 +6,7 @@ crate (Q3's is `sql-to-dbsp-compiler/experiments/merged-index-col/`) supplies th
 types, and any join hook. Design: [general-definition.md](../../../../../docs/design/merged-index/general-definition.md).
 Batch layout and reads: [storage-layout.md](../../../../../docs/design/merged-index/storage-layout.md).
 Algorithm of the scan and the readers: [shared-traversal.md](../../../../../docs/design/merged-index/shared-traversal.md).
-Rules for any index and harness: the root `CLAUDE.md` and `sql-to-dbsp-compiler/experiments/CLAUDE.md`.
+Rules for any index and experiment: the root `CLAUDE.md` and `sql-to-dbsp-compiler/experiments/CLAUDE.md`.
 
 ## Map
 
@@ -127,7 +127,7 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 | Symbol | Role |
 | --- | --- |
 | `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07) |
-| `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or the output of a join evaluated at routing |
+| `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or the output of a join that the index-specific hook evaluates during the scan (`Reader::request`) |
 | `Delta<R>` | The driving delta; owned by the caller of `build_deltas`; `into_batch` moves it out |
 | `capture` | Reads `Dlt` once: touched groups, requests (through `DeltaReader`, implemented by `Reader`), and one decode per payload of each stream that some reader drives or reads in the after state; returns the decoded entries in `Captured` |
 | `build_deltas` | After the scan: consumes the decoded entries one at a time into the driving deltas (`DeltaSink`, implemented by `Delta`) |
