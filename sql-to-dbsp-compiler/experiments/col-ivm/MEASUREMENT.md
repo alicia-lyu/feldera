@@ -80,8 +80,8 @@ Nothing here infers an unmeasured quantity.
 | --- | --- | --- | --- |
 | dbgen, clustered | stock | done | done |
 | dbgen, clustered | budgets-m64 | done | done |
-| dbgen, scattered | stock | done | running |
-| dbgen, scattered | budgets-m64 | done | pending |
+| dbgen, scattered | stock | done | done |
+| dbgen, scattered | budgets-m64 | done | running |
 | uuid, clustered | stock | done | pending: needs a new host |
 | uuid, clustered | budgets-m64 | done | pending: needs a new host |
 | uuid, scattered | stock | done | pending: needs a new host |
@@ -150,6 +150,8 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | stock | merged-index | 332.5 (0.24) | 245.5 (0.31) | 9.8 (4.42) | 14.6 (6.29) | — | 407,205 |
 | dbgen, clustered | budgets-m64 | native | — | 19.8 (0.00) | — | — | 3.8 (0.00) | 20 |
 | dbgen, clustered | budgets-m64 | merged-index | — | 19.5 (0.00) | — | — | 3.3 (0.00) | 12 |
+| dbgen, scattered | stock | native | 296.3 (0.22) | 318.6 (0.67) | 4.6 (2.22) | 18.6 (8.53) | — | 420,977 |
+| dbgen, scattered | stock | merged-index | 359.5 (0.26) | 260.7 (0.33) | 10.4 (4.69) | 15.6 (6.68) | — | 432,887 |
 
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
