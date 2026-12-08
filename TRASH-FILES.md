@@ -155,3 +155,9 @@ TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/src/generated_tests.rs -
 TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/src/lib.rs - purged - untouched for 14 days
 sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - proptest regression file from the pre-fix test helper (it passed unfiltered DeltaL); not a real regression
 sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions~20261207-200657 - proptest regression file saved by a test-oracle bug (cancelled Dlt entries), fixed in the oracle
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - Leftover of the q3-ivm-baseline -> col-ivm rename: debug build, generated circuit sources, plan.json, __pycache__ (all regenerable); logs moved to col-ivm/target
+TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - restored to /Users/alicialyu/Local/feldera/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - found useful
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - Regenerable build output and bytecode left by the col-ivm rename
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline/__pycache__ - deleted (safe: regenerable) - Regenerable build output and bytecode left by the col-ivm rename
+TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - restored to /Users/alicialyu/Local/feldera/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - found useful
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - Leftover of the col-ivm rename after its debug build was cleaned: generated circuit sources and plan.json (regenerable)
