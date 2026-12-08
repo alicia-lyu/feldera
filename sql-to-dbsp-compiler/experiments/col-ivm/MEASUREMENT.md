@@ -65,6 +65,54 @@ Nothing here infers an unmeasured quantity.
 - The `.tbl` inputs are read with `BufReader` over `File`, so they use the page cache. The runner evicts them inside the run's cgroup, so their reads are charged to it.
 - `FBuf::ALIGNMENT` is 512 (`crates/storage/src/fbuf.rs`). A 4Kn disk, tmpfs or an overlay filesystem may fail. Use local ext4 or xfs.
 
+## Version 27: the K = 10 cross, V3 and V12 (2026-12-08, in progress)
+
+**Settings.**
+- **The cross:** stock and budgets-m64 × {dbgen, uuid order keys} × {clustered, scattered}, 8 combinations ([decided 2026-12-04](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), rerun at version 27 per [2026-12-07](DECISIONS.md#2026-12-07-the-directory-is-col-ivm-and-the-k--10-cross-reruns-at-version-27)).
+- **Code and images.** Revision `909bf06cd`, a clean checkout, measurement version 27. The images are `images-v27` and `images-v27-uuid`, built on this host. In `images-v27`, native-A is 29.7 GB and merged-index-A 30.3 GB.
+- **Run settings.** A-seek, K = 10, 3 refresh pairs, target 512 MiB, cgroup 1 GiB, one repetition. stock is `rss` with a 512 MiB cache. budgets is a 448 MiB cache with a 64 MiB memtable and a pool of 2 compaction jobs.
+- **Arms files.** `linux/arms/memory-model-2026-12-03.txt` and `k10-cross-uuid-2026-12-04.txt`, retagged locally to `v27-*`.
+- **Not comparable with version 23.** `views_ms`, and so `ivm_ms`, times `V3` and `V12` together. The payloads are also COL's full columns. Do not compare these figures with [the version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05).
+
+**Progress.** Each row marks a combination whose timed pilot has completed, qualified in both modes, and passed `report_problems`. The diagnostics reruns run after all 8 timed pilots.
+
+| Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
+| --- | --- | --- | --- |
+| dbgen, clustered | stock | done | pending |
+| dbgen, clustered | budgets-m64 | running | pending |
+| dbgen, scattered | stock | pending | pending |
+| dbgen, scattered | budgets-m64 | pending | pending |
+| uuid, clustered | stock | pending | pending |
+| uuid, clustered | budgets-m64 | pending | pending |
+| uuid, scattered | stock | pending | pending |
+| uuid, scattered | budgets-m64 | pending | pending |
+
+**The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later, with base `base_ms` p50 (amortized) last:**
+
+| Keys, layout | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index | base p50 RF1 / RF2, native | base p50 RF1 / RF2, merged-index |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | 3.81 / 7.84 / 9.62 | 5.77 / 9.76 / 12.02 | 2.13 / 8.13 / 9.92 | 4.84 / 7.99 / 9.72 | 2.94 / 6.52 | 4.27 / 17.32 |
+
+**Reads per transaction** (`compare_arms.py`). The scan's reads are shared by both views.
+
+| Keys, layout | Arm | worker device reads, native RF1 / RF2 | worker device reads, merged-index RF1 / RF2 | index per-run seeks RF1 / RF2 | runs skipped by the filter RF1 / RF2 | index device reads RF1 / RF2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | 10.7 / 25.9 | 10.0 / 64.0 | 2.5 / 6.3 | 7.8 / 23.7 | 6.34 / 1.54 |
+
+**Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate.
+
+| Keys, layout | Arm | Phase | V3 C+ | V3 O- | V3 J+ | V3 L- | V12 O+ | V12 L- |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | RF1 | 1.0 / 0 / 1.0 / 1.0 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
+| dbgen, clustered | stock | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
+
+**Pressure and memory** (after each refresh; window peak / end RSS, MiB).
+
+| Keys, layout | Arm | Mode | Pressure | Merges (merger real time) | RSS peak / end |
+| --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | native | low low critical critical critical | 33,464 (633 s) | 706 / 693 |
+| dbgen, clustered | stock | merged-index | critical × 5 | 18,973 (1029 s) | 746 / 734 |
+
 ## Synopsis
 
 **How to read the table:**
