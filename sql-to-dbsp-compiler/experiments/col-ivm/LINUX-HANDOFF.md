@@ -132,10 +132,10 @@ rustup toolchain install 1.96.1 --profile minimal -c rustfmt -c clippy
 - **Rust 1.96.1.** Give each component its own `-c`: rustup 1.29 rejects `--component rustfmt clippy` (verified). Every cargo command passes `+1.96.1`. Export `RUSTUP_TOOLCHAIN=1.96.1` too, since some scripts call plain `cargo`.
 - **Java.** JDK 21 and Maven, with `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64` first on `PATH` (verified).
 - **The SQL compiler.** `./build.sh` in `sql-to-dbsp-compiler`. It needs the network for Calcite and Maven, took about two minutes (verified), and ends with "Parser generated successfully". Check that `SQL-compiler/target/sql2dbsp-jar-with-dependencies.jar` exists.
-- **Fetch dependencies once, after the compiler is built.** The runner builds with `--offline --locked`. `q3-ivm-baseline` and `merged-index-col` are separate workspaces. Run `./generate.sh` first, since without it `cargo fetch` fails with "no targets specified in the manifest" (verified):
+- **Fetch dependencies once, after the compiler is built.** The runner builds with `--offline --locked`. `col-ivm` and `merged-index-col` are separate workspaces. Run `./generate.sh` first, since without it `cargo fetch` fails with "no targets specified in the manifest" (verified):
 
   ```bash
-  # in sql-to-dbsp-compiler/experiments/q3-ivm-baseline (compiler built)
+  # in sql-to-dbsp-compiler/experiments/col-ivm (compiler built)
   ./generate.sh
   cargo +1.96.1 fetch --locked
   # in sql-to-dbsp-compiler/experiments/merged-index-col, and at the repository root
@@ -247,7 +247,7 @@ Loading is not measured. It runs once per image set, with no cgroup limit and no
 `linux/build-images.sh <name> [flags]` wraps the command below. It refuses a dirty checkout or an existing set.
 
 ```bash
-# in sql-to-dbsp-compiler/experiments/q3-ivm-baseline; a new directory on the SSD
+# in sql-to-dbsp-compiler/experiments/col-ivm; a new directory on the SSD
 python3 measure.py --build-images "$R5_OUT/images-v27" \
   --customer "$DBGEN_OUT/customer.tbl" --orders "$DBGEN_OUT/orders.tbl" \
   --lineitem "$DBGEN_OUT/lineitem.tbl" \
@@ -319,7 +319,7 @@ The first move needs `sudo`, since the source and destination share only the rea
 
 `linux/run-pilot.sh <workload> <rows>` runs it. That script moves itself into the cgroup, refuses existing outputs and a dirty checkout, and takes the arm from `R5_IMAGES`, `R5_TAG`, `R5_EXTRA` and `R5_CACHE_BYTES`. `linux/run-arms.sh` runs a list of arms, then their diagnostics reruns.
 
-By hand: run from `sql-to-dbsp-compiler/experiments/q3-ivm-baseline`, inside the cgroup tree (see above), with fresh `--report` and `--storage-path` values each time. The current baseline pilot:
+By hand: run from `sql-to-dbsp-compiler/experiments/col-ivm`, inside the cgroup tree (see above), with fresh `--report` and `--storage-path` values each time. The current baseline pilot:
 
 ```bash
 python3 measure.py \

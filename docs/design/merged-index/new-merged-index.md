@@ -18,7 +18,7 @@ Q9, Q14, Q16, Q17, Q19, and Q20.
 | Design | [general-definition.md](general-definition.md), [shared-traversal.md](shared-traversal.md), [reconstruction.md](reconstruction.md) | The spec language, the scan and the readers, how partner reads replace traces |
 | Decisions | [decisions.md](decisions.md) | Generic decisions that bind MI_P too |
 
-The Q3 directories (`merged-index-col/`, `q3-ivm-baseline/`) are worked examples, not rules.
+The Q3 directories (`merged-index-col/`, `col-ivm/`) are worked examples, not rules.
 
 ## What exists and is generic
 
@@ -40,7 +40,7 @@ MI_P needs its own versions of these. Use Q3's as models.
 | --- | --- | --- |
 | `col.mi`, `generate.sh`, `src/generated.rs` | [`merged-index-col/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | The index definition, generated and committed |
 | `ColTransaction`, `ColQuery`, `Q3State`; the Q3 and Q12 readers | same | COL's one scan, to which each query contributes its readers. Q3's four partner reads are `C⁺`, `O⁻`, `J⁺`, `L⁻`; Q12's two have no hook. Q3's routing hook computes `J` and `ΔJ`, since generic `route` has no notion of a join; the before and after state of a reader is generic since 2026-12-04 (`ReaderDefinition::STATE`), so an after reader needs no hook. [deferred.md](deferred.md) ("Generic readers") plans to replace what remains of the hook with declared join readers |
-| `q3-trie-view-circuit` | [`q3-ivm-baseline/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The hand-written view circuit, with `TrieInputs` input handles |
+| `q3-trie-view-circuit` | [`col-ivm/CLAUDE.md`](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The hand-written view circuit, with `TrieInputs` input handles |
 | `ManualIndex`, `reconstruction::prepare`, `OrphanLines` | same | Index upkeep on an auxiliary thread; completing `Dlt` with the before and after owners of each change; the side store for rows that have no owner |
 | `base.sql`, `q3.sql`, `verify.sh`, `measure.py` | same | The base and native view circuits, the transcript comparison, and R5 measurement |
 
@@ -104,7 +104,7 @@ A second query on an index that already exists (Q12 on COL, Q19 on MI_P) changes
 
 ## Adding a view to an existing index
 
-A further view over an index that already serves one (Q12 beside Q3 on COL; a Q4 view would be the third) shares the scan, the publication, and the view transaction, and adds only what is its own. It is a new query on the index, so first follow "Adding a query to an existing index" if the view needs columns the index lacks. Q12 is the worked example ([decision of 2026-12-04](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07); code in [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs)):
+A further view over an index that already serves one (Q12 beside Q3 on COL; a Q4 view would be the third) shares the scan, the publication, and the view transaction, and adds only what is its own. It is a new query on the index, so first follow "Adding a query to an existing index" if the view needs columns the index lacks. Q12 is the worked example ([decision of 2026-12-04](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07); code in [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs)):
 
 1. **One reader per delta term.** For `ΔV = ΔR ⋈ S⁺ + R⁻ ⋈ ΔS`, a reader of `S` after the transaction (`STATE = After`, driven by `ΔR`) and a reader of `R` before it (`STATE = Before`, driven by `ΔS`). `ΔR` and `ΔS` are `Dlt`'s rows of the two streams. A view that joins no derived rows needs no hook: its `ColQuery::visit` is `route` of its readers.
 2. **A `ColQuery` in the one scan.** The query holds its readers and the `Delta` of each driving stream. `Q3State::collect` scans every query together, so a position's payloads of `Old` are decoded once for all keepers (`Position::decoded`), and the sealed readers join the state's `CollectedReaders`.

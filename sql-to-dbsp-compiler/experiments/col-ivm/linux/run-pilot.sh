@@ -37,7 +37,7 @@ report="$R5_OUT/$name/manifest.json"
 if [[ -e "$report" || -e "$storage" ]]; then
   echo "refusing: $report or $storage already exists" >&2; exit 2
 fi
-cd "$REPO/sql-to-dbsp-compiler/experiments/q3-ivm-baseline"
+cd "$REPO/sql-to-dbsp-compiler/experiments/col-ivm"
 # The manifest records git_status_short, which must be empty: edit docs in another worktree.
 [[ -z "$(git status --short)" ]] || { echo "refusing: the checkout is dirty" >&2; exit 2; }
 mkdir -p "$(dirname "$report")"

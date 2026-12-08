@@ -27,6 +27,9 @@ Nothing here infers an unmeasured quantity.
 ## Current state
 
 - **The next run is version 27** (`V3` and `V12`, wide payloads): the full K = 10 cross, stock against budgets × {dbgen, uuid} × {clustered, scattered}, 8 combinations, on `images-v27` and `images-v27-uuid`. It has run on Linux since 2026-12-07, and no results are recorded yet.
+  - **The host** is the second CloudLab node (Ubuntu, kernel 6.8.0, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD and Toshiba AL14SEB120N hard disk, both with 512-byte sectors). It expires at **2026-12-08 13:10** (local time), and its raw artifacts go with it. Each result is recorded here as it lands.
+  - **Order.** The runs come from revision `909bf06cd`: release builds, `images-v27`, then `images-v27-uuid`. Then all 8 timed pilots run (dbgen clustered, dbgen scattered, uuid clustered, uuid scattered; stock, then budgets-m64, in each), and only then the 8 `--diagnostics` reruns in the same order. A driver script outside the checkout runs it all (`/mnt/ssd/r5-arms/cross-v27.sh`), with the arms files retagged locally to `v27-*`.
+  - **If the host expires first,** the cells still marked pending below need a new Linux host. That host rebuilds the inputs and both image sets ([handoff](LINUX-HANDOFF.md#quick-start-for-an-agent)) and runs only the missing pilots.
 - **Its baseline** is the version 23 K = 10 cross in [NARROW-PAYLOAD-RESULTS.md](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05). The two do not compare: the payloads are wide and two views are maintained.
 - **Undecided:** K = 100 and 1,000 (the user, 2026-12-07).
 - **Not run:** the hard-disk probe.
@@ -61,6 +64,58 @@ Nothing here infers an unmeasured quantity.
 - `StorageCacheConfig::to_custom_open_flags` (`crates/feldera-types/src/config.rs`) returns `O_DIRECT` for `FelderaCache` on Linux. `cache_flags` (`crates/dbsp/src/storage/backend.rs`) applies it when the POSIX backend opens a file. The driver selects `FelderaCache`.
 - The `.tbl` inputs are read with `BufReader` over `File`, so they use the page cache. The runner evicts them inside the run's cgroup, so their reads are charged to it.
 - `FBuf::ALIGNMENT` is 512 (`crates/storage/src/fbuf.rs`). A 4Kn disk, tmpfs or an overlay filesystem may fail. Use local ext4 or xfs.
+
+## Version 27: the K = 10 cross, V3 and V12 (2026-12-08, in progress)
+
+**Settings.**
+- **The cross:** stock and budgets-m64 × {dbgen, uuid order keys} × {clustered, scattered}, 8 combinations ([decided 2026-12-04](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), rerun at version 27 per [2026-12-07](DECISIONS.md#2026-12-07-the-directory-is-col-ivm-and-the-k--10-cross-reruns-at-version-27)).
+- **Code and images.** Revision `909bf06cd`, a clean checkout, measurement version 27. The images are `images-v27` and `images-v27-uuid`, built on this host. In `images-v27`, native-A is 29.7 GB and merged-index-A 30.3 GB.
+- **Run settings.** A-seek, K = 10, 3 refresh pairs, target 512 MiB, cgroup 1 GiB, one repetition. stock is `rss` with a 512 MiB cache. budgets is a 448 MiB cache with a 64 MiB memtable and a pool of 2 compaction jobs.
+- **Arms files.** `linux/arms/memory-model-2026-12-03.txt` and `k10-cross-uuid-2026-12-04.txt`, retagged locally to `v27-*`.
+- **Not comparable with version 23.** `views_ms`, and so `ivm_ms`, times `V3` and `V12` together. The payloads are also COL's full columns. Do not compare these figures with [the version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05).
+
+**Progress.** Each row marks a combination whose timed pilot has completed, qualified in both modes, and passed `report_problems`. The diagnostics reruns run after all 8 timed pilots.
+
+| Keys, layout | Arm | Timed pilot | `--diagnostics` rerun |
+| --- | --- | --- | --- |
+| dbgen, clustered | stock | done | pending |
+| dbgen, clustered | budgets-m64 | done | pending |
+| dbgen, scattered | stock | running | pending |
+| dbgen, scattered | budgets-m64 | pending | pending |
+| uuid, clustered | stock | pending | pending |
+| uuid, clustered | budgets-m64 | pending | pending |
+| uuid, scattered | stock | pending | pending |
+| uuid, scattered | budgets-m64 | pending | pending |
+
+**The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later, with base `base_ms` p50 (amortized) last:**
+
+| Keys, layout | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index | base p50 RF1 / RF2, native | base p50 RF1 / RF2, merged-index |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | 3.81 / 7.84 / 9.62 | 5.77 / 9.76 / 12.02 | 2.13 / 8.13 / 9.92 | 4.84 / 7.99 / 9.72 | 2.94 / 6.52 | 4.27 / 17.32 |
+| dbgen, clustered | budgets-m64 | 2.23 / 2.51 / 2.61 | 2.40 / 3.34 / 4.91 | 2.28 / 2.87 / 3.40 | 2.00 / 3.00 / 3.55 | 3.16 / 7.04 | 3.10 / 12.68 |
+
+**Reads per transaction** (`compare_arms.py`). The scan's reads are shared by both views.
+
+| Keys, layout | Arm | worker device reads, native RF1 / RF2 | worker device reads, merged-index RF1 / RF2 | index per-run seeks RF1 / RF2 | runs skipped by the filter RF1 / RF2 | index device reads RF1 / RF2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | 10.7 / 25.9 | 10.0 / 64.0 | 2.5 / 6.3 | 7.8 / 23.7 | 6.34 / 1.54 |
+| dbgen, clustered | budgets-m64 | 10.0 / 24.2 | 10.0 / 40.9 | 3.5 / 8.4 | 1.9 / 4.0 | 4.12 / 1.33 |
+
+**Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate. The counters depend on the workload, not on the memory model: budgets-m64's are identical to stock's in each combination checked, so one row pair per keys and layout is shown.
+
+| Keys, layout | Arms | Phase | V3 C+ | V3 O- | V3 J+ | V3 L- | V12 O+ | V12 L- |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | both | RF1 | 1.0 / 0 / 1.0 / 1.0 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
+| dbgen, clustered | both | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
+
+**Pressure and memory** (after each refresh; window peak / end RSS, MiB).
+
+| Keys, layout | Arm | Mode | Pressure | Merges (merger real time) | RSS peak / end |
+| --- | --- | --- | --- | --- | --- |
+| dbgen, clustered | stock | native | low low critical critical critical | 33,464 (633 s) | 706 / 693 |
+| dbgen, clustered | stock | merged-index | critical × 5 | 18,973 (1029 s) | 746 / 734 |
+| dbgen, clustered | budgets-m64 | native | low × 5 | 2 (37 s) | 330 / 282 |
+| dbgen, clustered | budgets-m64 | merged-index | critical × 5 | 2 (37 s) | 716 / 686 |
 
 ## Synopsis
 

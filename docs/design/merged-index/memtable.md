@@ -1,6 +1,6 @@
 # A memtable for DBSP spines
 
-**Status:** phase 1 is built (2026-11-20); phase 2, the measurement, is logged in [Phases](#phases). This doc describes the design as built. Earlier versions and the alternatives considered are in [history.md](history.md#2026-11-20-memtable-design-history-and-alternatives). The measurements that motivate it are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/NARROW-PAYLOAD-RESULTS.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19) (writes by kind at critical pressure) and in [compaction.md](compaction.md).
+**Status:** phase 1 is built (2026-11-20); phase 2, the measurement, is logged in [Phases](#phases). This doc describes the design as built. Earlier versions and the alternatives considered are in [history.md](history.md#2026-11-20-memtable-design-history-and-alternatives). The measurements that motivate it are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/NARROW-PAYLOAD-RESULTS.md#one-budget-at-512-mib-base-tables-evicted-2026-11-19) (writes by kind at critical pressure) and in [compaction.md](compaction.md).
 
 **Goal.**
 
@@ -171,9 +171,9 @@ The build has two phases. The plan for phase 1 lists its stages; phase 2 is logg
 2. **Phase 2: measurement, on Linux** (per `LINUX-HANDOFF.md`).
    - **Done (2026-11-20): the adapters crate compiles**, with no warnings. The check was `cargo check -p dbsp_adapters` with every default feature but `with-kafka`. This host also lacks librdkafka, but `controller.rs`'s memtable metrics are not behind that feature.
    - **Done: `measure.py --memtable-mib N`.** It passes the budget to the driver, records it in `configuration.memtable_mib`, and checks it against the driver's report. It refuses a budget of half the memory target or more, and refuses the flag with `--build-images`.
-   - **Done: `spill_kinds.py` in `q3-ivm-baseline/`.** It classes the files of a `--diagnostics` window by write kind, the flush kinds included, with each memtable flush's seal time.
+   - **Done: `spill_kinds.py` in `col-ivm/`.** It classes the files of a `--diagnostics` window by write kind, the flush kinds included, with each memtable flush's seal time.
    - **Done: the images**, `images-v18-pf`, prefix filters on. Measurement version 18 changed `spine_async.rs` and `trace/ord/**`, which are in the image digest.
-   - **Done (2026-11-20): the three arms** of the run below (**Run**), with diagnostics reruns for writes by kind. Results: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20).
+   - **Done (2026-11-20): the three arms** of the run below (**Run**), with diagnostics reruns for writes by kind. Results: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20).
      - The merged index's view p99 fell 27 to 36% at the same median, and every arm was `critical`.
      - Writes per transaction fell from about 300 to 400 KiB to 18 KiB, since background compaction nearly stopped. Step-built files remain.
      - The budget was reached once, in refresh 4, so only one round of seals was measured. Native with the memtable stayed at `low` pressure.
@@ -193,7 +193,7 @@ Run with `cargo +1.96.1 test --offline -p dbsp --lib memtable`.
 - **Cursor and batch** (`cursor_test.rs`): conformance against `VecIndexedWSet` and `VecWSet` under random operations, read counts included; mixed Vec, File and Memtable runs in `CursorList` and `ListMerger`; a sealed copy reads like a built file, with compression on and off; the `persisted` round trip.
 - **Budget** (`circuit/memtable_budget.rs`, `circuit/runtime.rs`): largest first, a memtable that stopped inserting is still chosen, flushing and empty ones are skipped; startup validation.
 - **Spine** (`trace::spine_async::memtable_test`): no memtable without the knob or on an accumulator; interleaving transactions live in the memtable with no runs; a held snapshot is unchanged by later inserts; the bypass; the budget seals into a file run, or keeps an in-memory run where merges stay in memory; `complete_merges`, `consolidate` and `fork` include the memtable.
-- **Harness** (`q3-ivm-baseline/src/verification.rs`): `transcripts_do_not_depend_on_the_memtable`, in both modes, whole and split by an image (so a save and a restore with a non-empty memtable).
+- **Harness** (`col-ivm/src/verification.rs`): `transcripts_do_not_depend_on_the_memtable`, in both modes, whole and split by an image (so a save and a restore with a non-empty memtable).
 
 Not covered in phase 1: forced critical pressure with a memtable; the `trace/test.rs` spine proptests with the knob on.
 

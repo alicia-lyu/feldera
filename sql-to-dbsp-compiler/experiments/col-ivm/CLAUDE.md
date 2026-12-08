@@ -1,4 +1,4 @@
-# CLAUDE.md: the Q3 driver
+# CLAUDE.md: the Q3 driver (`col-ivm`, formerly `q3-ivm-baseline`; Q3 and Q12)
 
 This directory's driver (`src/main.rs`) maintains `V3 = Customer ⋈ Orders ⋈ Lineitem` (TPC-H Q3 without its predicates) and, since measurement version 27, `V12` (Q12's view), in two modes, native and reconstructed from the COL merged index. It is the one program that implements the rules in [../CLAUDE.md](../CLAUDE.md), which holds the two-circuit, accounting, transaction, placement, and general-delta rules for any merged index; the research-wide rules are in the root `CLAUDE.md`. This file holds only the Q3 names. Landing page: [README.md](README.md). Siblings: [MEASUREMENT.md](MEASUREMENT.md), [LINUX-HANDOFF.md](LINUX-HANDOFF.md), [CIRCUIT.md](CIRCUIT.md), [DECISIONS.md](DECISIONS.md).
 

@@ -10,7 +10,7 @@
 -- Adding a query adds its columns here and in col.mi, then regenerates
 -- src/generated.rs ("Adding a query to an existing index" in
 -- docs/design/merged-index/new-merged-index.md). Q3's own view definition stays
--- in ../q3-ivm-baseline/query.sql.
+-- in ../col-ivm/query.sql.
 
 CREATE TABLE Customer (
     c_custkey BIGINT NOT NULL PRIMARY KEY,

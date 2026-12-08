@@ -1,6 +1,6 @@
-# Q3 harness decisions
+# Q3 and Q12 decisions (`col-ivm`, formerly `q3-ivm-baseline`)
 
-This file records the user's confirmed decisions for the Q3 harness (`q3-ivm-baseline/`) and its measurement: the Linux arms, the SSD and hard disk, images, inputs, the counters as measured, the smoke defaults, the `measure.py` gates, the hand-written Q3 view circuit, `delta_ms`, and the COL crate. Each entry is dated and sorted ascending.
+This file records the user's confirmed decisions for the Q3 harness (`col-ivm/`) and its measurement: the Linux arms, the SSD and hard disk, images, inputs, the counters as measured, the smoke defaults, the `measure.py` gates, the hand-written Q3 view circuit, `delta_ms`, and the COL crate. Each entry is dated and sorted ascending.
 
 Split rule (user decision of 2026-11-17): decisions are split by owner. Rules that apply to any merged index or IVM harness (the trie and spec syntax, encodings, the session, the readers, the one runtime, placement, and the process and terminology) are in the generic log, [decisions.md](../../../docs/design/merged-index/decisions.md). When in doubt, an entry stays there. A decision elsewhere without an entry in either file is unconfirmed.
 
@@ -16,13 +16,13 @@ An open question remains; see [Open questions](#open-questions).
 
 ### 2026-10-12: Drop the R1 measurement table
 
-The R1 table in `q3-ivm-baseline/RESULTS.md` has no raw artifact behind it, and its results are not actionable. It is removed.
+The R1 table in `col-ivm/RESULTS.md` has no raw artifact behind it, and its results are not actionable. It is removed.
 
 ### 2026-10-21: Pin and retire the typed and rkyv value measurements
 
 At roadmap Step 5, record the final typed (`SourcePayload`) and rkyv value-level bytes in [storage-layout.md](../../../docs/design/merged-index/storage-layout.md), then retire those parts of `layout_tests.rs`. Only the packed measurement remains. Generated types keep plain derives. This replaces the last sentence of the 2026-10-20 plain-derives entry.
 
-Summing spine run bytes instead (`layer_file_block_bytes` per spine file, as `q3-ivm-baseline/src/diagnostics.rs` does) was considered and does not help. It changes how bytes are counted, not what is stored, so the typed and rkyv encodings would still need their rkyv and DBData derives.
+Summing spine run bytes instead (`layer_file_block_bytes` per spine file, as `col-ivm/src/diagnostics.rs` does) was considered and does not help. It changes how bytes are counted, not what is stored, so the typed and rkyv encodings would still need their rkyv and DBData derives.
 
 ### 2026-10-21: COL re-exports its generated module and keeps only `build_batch`
 
@@ -80,7 +80,7 @@ The user confirmed on 2026-11-10:
 
 The user decided on 2026-11-10 (roadmap step 4). The hook that this entry keeps was removed on 2026-11-13 (user decision; see that day's entry):
 
-- The hand-written circuit (`q3-ivm-baseline/q3-trie-view-circuit`) replaces the generated reconstructed circuit in the `merged-index` build. This amends 2026-10-29's "the compiler hook stays": the hook (`--q3-merged-index`, `Q3MergedIndexBinding.java`) stayed in Java, unused, until its removal on 2026-11-13.
+- The hand-written circuit (`col-ivm/q3-trie-view-circuit`) replaces the generated reconstructed circuit in the `merged-index` build. This amends 2026-10-29's "the compiler hook stays": the hook (`--q3-merged-index`, `Q3MergedIndexBinding.java`) stayed in Java, unused, until its removal on 2026-11-13.
 - Both modes now build the view circuit from different sources: native from `q3.sql`, reconstructed from the committed crate. `generate.sh` takes no option, and `verify.sh` no longer regenerates for the reconstructed run.
 - The circuit meets (A1) and (A2): `J` joins on `(custkey)` and keeps `(custkey, orderkey)`, `V` joins on `(custkey, orderkey)`, and the inputs are keyed by their full trie paths.
 
@@ -280,6 +280,12 @@ The user decided on 2026-12-04 that Q12 is a second view in Q3's program, mainta
 - **Per-reader counters.** Every reader reports the requests it ended with, the driving entries its filter dropped, the entries it kept, and the values it took; the driver reports them per view and per reader (`reader_counts`, measurement version 27). The scan's positions, seeks, and run reads are shared by the views and cannot be split.
 - **Transcripts.** Decided 2026-12-07 (confirmed by the user): each entry is `{"transaction", "V3": {"delta", "view"}, "V12": {"delta", "view"}}`, one object per view. A `V3` object holds exactly what a one-view entry held, so Plan A's transcripts and these agree on `V3` (checked on the first 13 entries of the RF1/RF2 and the general transcript: byte-identical once re-wrapped).
 - **The view phase is one number.** `q3_ms` is renamed `views_ms` (and the profiler's `q3` is `views`), because the two views run in one transaction, and `ivm_ms = delta_ms + views_ms`. The per-view figures a report can give are the readers' counters and the rows of each view.
+
+### 2026-12-07: The directory is `col-ivm`, and the K = 10 cross reruns at version 27
+
+- **The name.** The user renamed `q3-ivm-baseline/` to `col-ivm/`. The program maintains the COL views (`V3` and `V12`, and later the other COL queries) in both modes, so "q3" was too narrow and "-baseline" described neither mode. The Cargo package and its binary are `col-ivm`. The crates `q3-base-circuit`, `q3-view-circuit` and `q3-trie-view-circuit`, and Q3-named symbols such as `Q3State`, keep their names. `history.md` and the trash logs keep the old path, as do permalinks to old commits. `q14-ivm-baseline/` belongs to the MI_P contributor and keeps its name.
+- **Images.** `image_sources_sha256` hashes relative paths, so the rename invalidates every earlier image set. That changes nothing here, because version 26 images were already invalid at version 27. The measurement version stays 27.
+- **The cross.** The user asked for the K = 10 cross of [2026-12-04](#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first) to be rerun at version 27, with both views. That is the same 8 combinations (stock and budgets-m64 × {dbgen, uuid} × {clustered, scattered}), 3 pairs, one timed pilot and one `--diagnostics` rerun each, on new images `images-v27` and `images-v27-uuid`.
 
 ## Superseded and withdrawn
 

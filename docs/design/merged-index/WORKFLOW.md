@@ -6,8 +6,8 @@ DBSP and Java test filters, regenerating an index module, and inspecting the com
 [README.md](README.md) for the architecture and the code map.
 
 The Q3 driver commands (generate, test, `verify.sh`, the driver, `measure.py`) are in
-[q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md). The Linux measurement handoff is in
-[LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md). Rules for any index and experiment are in
+[col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md). The Linux measurement handoff is in
+[LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md). Rules for any index and experiment are in
 [experiments/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md).
 
 Raw artifacts (logs, graph exports, reports) go in ignored `target/` directories. They are
@@ -102,7 +102,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 RUN_DIR="$REPO/target/q3-ivm-runs/$(date -u +%Y%m%dT%H%M%SZ)"
 COMPILER="$REPO/sql-to-dbsp-compiler/SQL-compiler/sql-to-dbsp"
 mkdir -p "$RUN_DIR/graphs" "$RUN_DIR/incremental"
-cp "$REPO/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/query.sql" "$RUN_DIR/query.sql"
+cp "$REPO/sql-to-dbsp-compiler/experiments/col-ivm/query.sql" "$RUN_DIR/query.sql"
 cd "$RUN_DIR/incremental"
 ```
 
@@ -134,9 +134,9 @@ To export the compiler's expanded logical graph, captured by `MonotoneAnalyzer` 
   -o circuit-expanded.rs > "$RUN_DIR/graphs/compiler.log" 2>&1
 ```
 
-Runtime graphs come from the driver's `--dump-runtime-circuit` (see [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md)). State
+Runtime graphs come from the driver's `--dump-runtime-circuit` (see [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)). State
 colors, text markers, and layout in the styled SVGs are presentation only; they add no nodes or
 edges. The generated operators and their state reads are explained in
-[CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md).
+[CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md).
 The hooks that render these graphs are `ToDot.exportArtifacts` and `StateDotNodesVisitor` in the
 compiler and `dump_runtime_circuit` and `runtime_node_styles` in `src/main.rs`.

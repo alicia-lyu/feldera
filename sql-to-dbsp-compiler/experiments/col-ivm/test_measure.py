@@ -493,9 +493,9 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.status_path(" M ../../../crates/dbsp/src/lib.rs"),
                          "crates/dbsp/src/lib.rs")
         self.assertEqual(measure.status_path(" M src/main.rs"),
-                         "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/main.rs")
+                         "sql-to-dbsp-compiler/experiments/col-ivm/src/main.rs")
         self.assertEqual(measure.status_path("R  old.rs -> src/workload.rs"),
-                         "sql-to-dbsp-compiler/experiments/q3-ivm-baseline/src/workload.rs")
+                         "sql-to-dbsp-compiler/experiments/col-ivm/src/workload.rs")
 
     def test_adopting_image_sources_needs_unchanged_sources(self) -> None:
         images = self.root / "adopt"
@@ -1234,7 +1234,7 @@ class MeasureTest(unittest.TestCase):
 
         release = self.root / "cargo" / "release"
         release.mkdir(parents=True)
-        (release / "q3-ivm-baseline").write_bytes(b"binary")
+        (release / "col-ivm").write_bytes(b"binary")
         with patch.dict(measure.os.environ, {"CARGO_TARGET_DIR": str(self.root / "cargo")}), \
              patch.object(measure.subprocess, "run", side_effect=process):
             binaries = measure.build_executables(self.root / "executables")

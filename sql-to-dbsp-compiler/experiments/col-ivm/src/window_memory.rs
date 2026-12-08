@@ -544,7 +544,7 @@ impl WindowMemory {
 mod tests {
     use super::*;
 
-    const STATUS: &str = "Name:\tq3-ivm-baseline\nVmPeak:\t  900000 kB\nVmSize:\t  800000 kB\nVmHWM:\t  123456 kB\nVmRSS:\t   65432 kB\nRssAnon:\t   60000 kB\nThreads:\t12\n";
+    const STATUS: &str = "Name:\tcol-ivm\nVmPeak:\t  900000 kB\nVmSize:\t  800000 kB\nVmHWM:\t  123456 kB\nVmRSS:\t   65432 kB\nRssAnon:\t   60000 kB\nThreads:\t12\n";
 
     const MEMORY_STAT: &str = "anon 1000\nfile 2000\nkernel 300\npgfault 40\npgmajfault 5\npgscan 600\npgsteal 70\nworkingset_refault_anon 8\nworkingset_refault_file 9\nworkingset_activate_anon 1\n";
 

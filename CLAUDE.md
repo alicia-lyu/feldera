@@ -77,7 +77,7 @@ Each code directory has a short `CLAUDE.md` that Claude loads when it works ther
 | [`.../experiments/merged-index-col/`](sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | COL's definition, its own `schema.sql` (the union of eleven queries' columns), the shared owner derivation, the one COL scan (`col_transaction`), and the Q3 and Q12 readers |
 | [`.../experiments/merged-index-p/`](sql-to-dbsp-compiler/experiments/merged-index-p/CLAUDE.md) | MI_P's definition (Part > Partsupp > Lineitem), steps 1 to 3: spec, generated module, encoding and storage tests, the Q14 readers |
 | [`.../experiments/q14-ivm-baseline/`](sql-to-dbsp-compiler/experiments/q14-ivm-baseline/CLAUDE.md) | The Q14 correctness experiment (MI_P steps 4 and 5): base and native view circuits from SQL, the hand-written `q14-trie-view-circuit`, `Pipeline`, `ManualIndex`, `verify.sh` |
-| [`.../experiments/q3-ivm-baseline/`](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The Q3 experiment, which maintains `V3` and Q12's `V12`: circuits, `ManualIndex`, `verify.sh`, `measure.py`; siblings `MEASUREMENT.md`, `NARROW-PAYLOAD-RESULTS.md` (the pilots of versions 14 to 23), `LINUX-HANDOFF.md`, `DECISIONS.md`, `CIRCUIT.md` |
+| [`.../experiments/col-ivm/`](sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 experiment, which maintains `V3` and Q12's `V12`: circuits, `ManualIndex`, `verify.sh`, `measure.py`; siblings `MEASUREMENT.md`, `NARROW-PAYLOAD-RESULTS.md` (the pilots of versions 14 to 23), `LINUX-HANDOFF.md`, `DECISIONS.md`, `CIRCUIT.md` |
 | [`docs/design/merged-index/slides-oct-8/`](docs/design/merged-index/slides-oct-8/README.md) | The advisor deck; its README holds the editing rules |
 
 ### Research-wide rules
@@ -103,14 +103,14 @@ Lessons from the 2026-11-17 to 2026-11-21 sessions. The user corrected each of t
 - **A request to update or reorganize a doc means a full pass** for consistency and tightness: one fact in one place, stale facts fixed, and a note on where future changes go. Settled items read "Decided ‹date›: ‹setting›", never "archived".
 - **Combinations are the user's to drop.** Before a matrix, list the full cross of the active dimensions and say how many combinations will run; leaving one out, or gating breadth behind another question, needs the user's decision (2026-12-04).
 - **Reuse images across versions.** If a new version's image change is orthogonal or adjacent to what the runs test, measure on the existing images from a checkout at their version instead of reloading; rebuild only when the change is under test or the user asks (decided 2026-12-04, [decisions.md](docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test)).
-- **Settings are the user's to choose.** Measure, report, and stop. Decided 2026-12-03: the prefix filter is on, and the one open A/B is the memory model, `stock` (`rss`, no memtable) against `budgets`, both kept for the paper; `budgets` runs with a 64 MiB memtable (2026-12-04); `rss` with the memtable is dropped ([Q3 decisions](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)).
+- **Settings are the user's to choose.** Measure, report, and stop. Decided 2026-12-03: the prefix filter is on, and the one open A/B is the memory model, `stock` (`rss`, no memtable) against `budgets`, both kept for the paper; `budgets` runs with a 64 MiB memtable (2026-12-04); `rss` with the memtable is dropped ([Q3 decisions](sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)).
 
 ### Collaborating on this fork
 
 Two people push to `main`: the user, and the MI_P contributor (GitHub `HarukiMoriarty`). Decided 2026-12-03 (see `decisions.md`):
 
 - **Owned directories take direct pushes.** The MI_P contributor commits straight to `main` inside `experiments/merged-index-p/` and `experiments/q14-ivm-baseline/`, docs and `CLAUDE.md` files there included.
-- **Shared code takes a pull request.** Open one for any change outside those directories (`crates/dbsp/`, `merged-index-col/`, `q3-ivm-baseline/`, the SQL compiler, `decisions.md`, this file) and for any change that turns on a user decision, such as a default or a measurement claim.
+- **Shared code takes a pull request.** Open one for any change outside those directories (`crates/dbsp/`, `merged-index-col/`, `col-ivm/`, the SQL compiler, `decisions.md`, this file) and for any change that turns on a user decision, such as a default or a measurement claim.
 - **A decision already given needs no review.** The pull request is for a decision the user has not yet made. Work that carries out a decision the user gave, in planning or in chat, goes straight to `main` once its checks pass (clarified 2026-12-03).
 - **Merge on approval.** Whoever approves, or the author, merges at once. Stack pull requests at most two deep, and keep them current with `main`.
 - **Review after the fact otherwise.** Comment on the commit; fix with a new commit, not a revert war.
@@ -119,5 +119,5 @@ Two people push to `main`: the user, and the MI_P contributor (GitHub `HarukiMor
 ### Trusting the docs
 
 - Prefer code and tests. Docs cite code by symbol name, since line anchors drift.
-- The user's confirmed decisions are dated and split by owner. Generic design and process decisions are in [`docs/design/merged-index/decisions.md`](docs/design/merged-index/decisions.md). Q3 experiment and measurement decisions are in [`q3-ivm-baseline/DECISIONS.md`](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md). A "decision" without an entry in one of them is unconfirmed. Record new decisions in the file that owns them.
+- The user's confirmed decisions are dated and split by owner. Generic design and process decisions are in [`docs/design/merged-index/decisions.md`](docs/design/merged-index/decisions.md). Q3 experiment and measurement decisions are in [`col-ivm/DECISIONS.md`](sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md). A "decision" without an entry in one of them is unconfirmed. Record new decisions in the file that owns them.
 - R1–R5 is the only numbering scheme. `history.md` and `TRASH/` hold superseded material and are not authoritative.
