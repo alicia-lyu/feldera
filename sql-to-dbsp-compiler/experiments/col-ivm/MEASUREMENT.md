@@ -216,15 +216,15 @@ The [version 23 cross](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-20
 | dbgen, clustered | budgets-m64 | done | done |
 | dbgen, scattered | stock | done | done |
 | dbgen, scattered | budgets-m64 | done | done |
-| uuid, clustered | stock | done | started 16:51 UTC; may not finish before the host expires |
-| uuid, clustered | budgets-m64 | done | pending: needs a new host |
+| uuid, clustered | stock | done | **failed**: native OOM-killed at 2 GiB after 5 refreshes |
+| uuid, clustered | budgets-m64 | done | started 17:27 UTC; may not finish before the host expires |
 | uuid, scattered | stock | done | pending: needs a new host |
 | uuid, scattered | budgets-m64 | done | pending: needs a new host |
 
-**What a new host must run.** The open items are the `--diagnostics` reruns of the four uuid combinations, which feed only the writes-by-kind table.
+**What a new host must run.** The open items are the `--diagnostics` reruns of the four uuid combinations, which feed only the writes-by-kind table. The first attempt (uuid, clustered, stock; 2026-12-08) failed: native's run was OOM-killed at the 2 GiB limit (`memory.events` `oom_kill 1`, `memory.peak` 2 GiB) after 5 refreshes, though its timed run qualified at 1 GiB. The dbgen reruns fit in 2 GiB. So the uuid reruns need a larger limit, or a look at what `--diagnostics` holds in memory with uuid keys; the limit is the user's to choose.
 - **Setup.** Follow [the handoff](LINUX-HANDOFF.md#quick-start-for-an-agent) at revision `909bf06cd`, or at a later revision whose image sources digest is unchanged: `images-v27` recorded `image_sources_sha256` `e0b24256d5a4…`.
 - **Inputs and images.** Prepare `uuid-k10` (`--order-keys uuid --seed 1 --pairs 3 --warm-up --transaction-rows 10`). Then build `images-v27-uuid` from its `base/` (`R5_BASE=$R5_INPUTS/uuid-k10/base linux/build-images.sh images-v27-uuid`, about 2.2 h).
-- **Runs.** Rerun each pending combination with `--diagnostics` in a 2 GiB cgroup. Use the tags `v27-uuid-t512-c512-diag` (cache 512 MiB) and `v27-uuid-t512-c448-m64-budgets-diag` (cache 448 MiB, `--memory-model budgets --memtable-mib 64 --compaction-jobs 2`). Each takes about 1.5 to 2 h.
+- **Runs.** Rerun each pending combination with `--diagnostics` in a cgroup above 2 GiB (`R5_TOTAL_BYTES`; see above). Use the tags `v27-uuid-t512-c512-diag` (cache 512 MiB) and `v27-uuid-t512-c448-m64-budgets-diag` (cache 448 MiB, `--memory-model budgets --memtable-mib 64 --compaction-jobs 2`). Each takes about 1.5 to 2 h.
 - **Analysis.** `python3 spill_kinds.py <manifest.json>`, then add its rows to the writes table above.
 
 ## Synopsis
