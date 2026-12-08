@@ -81,8 +81,8 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | stock | done | pending |
 | dbgen, clustered | budgets-m64 | done | pending |
 | dbgen, scattered | stock | done | pending |
-| dbgen, scattered | budgets-m64 | running | pending |
-| uuid, clustered | stock | pending | pending |
+| dbgen, scattered | budgets-m64 | done | pending |
+| uuid, clustered | stock | running | pending |
 | uuid, clustered | budgets-m64 | pending | pending |
 | uuid, scattered | stock | pending | pending |
 | uuid, scattered | budgets-m64 | pending | pending |
@@ -94,6 +94,7 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | stock | 3.81 / 7.84 / 9.62 | 5.77 / 9.76 / 12.02 | 2.13 / 8.13 / 9.92 | 4.84 / 7.99 / 9.72 | 2.94 / 6.52 | 4.27 / 17.32 |
 | dbgen, clustered | budgets-m64 | 2.23 / 2.51 / 2.61 | 2.40 / 3.34 / 4.91 | 2.28 / 2.87 / 3.40 | 2.00 / 3.00 / 3.55 | 3.16 / 7.04 | 3.10 / 12.68 |
 | dbgen, scattered | stock | 3.76 / 8.99 / 11.09 | 7.59 / 11.98 / 15.21 | 2.23 / 9.20 / 11.54 | 4.72 / 7.61 / 9.27 | 3.10 / 6.60 | 3.96 / 17.85 |
+| dbgen, scattered | budgets-m64 | 2.24 / 2.62 / 2.80 | 3.97 / 6.08 / 7.44 | 2.22 / 2.74 / 3.14 | 1.99 / 2.96 / 3.46 | 3.33 / 7.20 | 3.20 / 12.10 |
 
 **Reads per transaction** (`compare_arms.py`). The scan's reads are shared by both views.
 
@@ -102,6 +103,7 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | stock | 10.7 / 25.9 | 10.0 / 64.0 | 2.5 / 6.3 | 7.8 / 23.7 | 6.34 / 1.54 |
 | dbgen, clustered | budgets-m64 | 10.0 / 24.2 | 10.0 / 40.9 | 3.5 / 8.4 | 1.9 / 4.0 | 4.12 / 1.33 |
 | dbgen, scattered | stock | 11.2 / 25.6 | 10.0 / 70.6 | 5.9 / 6.0 | 25.7 / 22.4 | 14.10 / 1.54 |
+| dbgen, scattered | budgets-m64 | 10.0 / 24.0 | 10.0 / 40.9 | 8.3 / 8.4 | 5.1 / 4.0 | 9.74 / 1.33 |
 
 **Readers per view** (merged-index runs, per transaction: requests, entries filtered, keys kept, values taken). `V12.O+` filters the `ΔL` lines that fail Q12's predicate. The counters depend on the workload, not on the memory model: budgets-m64's are identical to stock's in each combination checked, so one row pair per keys and layout is shown.
 
@@ -109,8 +111,8 @@ Nothing here infers an unmeasured quantity.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | dbgen, clustered | both | RF1 | 1.0 / 0 / 1.0 / 1.0 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
 | dbgen, clustered | both | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
-| dbgen, scattered | stock | RF1 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
-| dbgen, scattered | stock | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
+| dbgen, scattered | both | RF1 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 2.5 / 2.5 | 2.5 / 0 / 0 / 0 | 0.9 / 8.8 / 0.9 / 0.9 | 2.5 / 0 / 0 / 0 |
+| dbgen, scattered | both | RF2 | 2.5 / 0 / 2.5 / 2.5 | 0 / 0 / 0 / 0 | 2.5 / 0 / 0 / 0 | 2.5 / 0 / 10.0 / 10.0 | 0.9 / 8.8 / 0.9 / 1.9 | 2.5 / 0 / 10.0 / 10.0 |
 
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
@@ -122,6 +124,8 @@ Nothing here infers an unmeasured quantity.
 | dbgen, clustered | budgets-m64 | merged-index | critical × 5 | 2 (37 s) | 716 / 686 |
 | dbgen, scattered | stock | native | low low critical critical critical | 33,384 (676 s) | 701 / 696 |
 | dbgen, scattered | stock | merged-index | critical × 5 | 18,914 (1068 s) | 765 / 736 |
+| dbgen, scattered | budgets-m64 | native | low × 5 | 2 (40 s) | 331 / 272 |
+| dbgen, scattered | budgets-m64 | merged-index | critical × 5 | 2 (36 s) | 721 / 690 |
 
 ## Synopsis
 
