@@ -402,3 +402,5 @@ s15 = s10.join_balanced(s14)   with s10 = Orders.map_index(o_orderkey → (o_ord
 The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. Whether the two joins hold one integral of `s10` or two was not inspected here.
 
 The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
+
+The TPC-H workbook writes Q4's view as `O ⋉ L`, with two partner reads (`L⁺`, `O⁻`); `V4` follows the native plan above instead. Whether to reconcile them is open ([DECISIONS.md](DECISIONS.md#2026-12-07-q4-is-the-third-view-in-the-program)).

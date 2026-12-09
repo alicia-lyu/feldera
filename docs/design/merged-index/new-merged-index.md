@@ -104,7 +104,29 @@ A second query on an index that already exists (Q12 on COL, Q19 on MI_P) changes
 
 ## Adding a view to an existing index
 
-A further view over an index that already serves one (Q12 and Q4 beside Q3 on COL) shares the scan, the publication, and the view transaction, and adds only what is its own. It is a new query on the index, so first follow "Adding a query to an existing index" if the view needs columns the index lacks. Q12 is the worked example ([decision of 2026-12-04](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07); code in [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs)):
+A further view over an index that already serves one (Q12 and Q4 beside Q3 on COL) shares the scan, the publication, and the view transaction, and adds only what is its own. It is a new query on the index, so first follow "Adding a query to an existing index" if the view needs columns the index lacks. Q12 is the worked example ([decision of 2026-12-04](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07); code in [`q12.rs`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/src/q12.rs)).
+
+### Workflow
+
+How V12 and V4 were added, with the user's feedback from those sessions (2026-12-07 and 2026-12-08). The steps after this list are the mechanics.
+
+1. **Start from the workbook's view, and review it with the user before adopting it.** Each served query's view and its partner reads are in the TPC-H workbook (`merged_index_vldb2026_slides/docs/key-trie-tpch-workbook.tex`; one section per query in `key-trie-tpch-entries.tex`, the SQL in `qNN_view.sql`). Read the section closely, compare its view, delta terms, and partner reads with the native plan (step 2), and bring the differences to the user. Q4 shows why: the workbook writes `O ⋉ L` with two partner reads, and `V4` was built from the native plan with three; that gap is still open ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-07-q4-is-the-third-view-in-the-program)).
+2. **Check the facts while planning, not in a later step.** Compile the view's native plan (`generate.sh` into a scratch directory) and read it before writing the design. `V4`'s `EXISTS` compiled to an aggregate, not a `distinct`, which changed the design. List each DBSP operator's traced reads: the relation, the state (before or after), and what drives the read.
+3. **Reconstruct by component swap.** Keep DBSP's operator, and give each traced read a `with_snapshot_reader` with an empty placeholder trace, as the join does. Write no new algorithm.
+4. **One reader per traced read.** Two reads share a reader only when they read the same relation in the same state (`V4`'s `D⁻` serves the upsert and the join). Never fold two relations into one reader: the native structure stays ([decisions.md](decisions.md#2026-12-08-the-native-structure-stays)).
+5. **Name each reader by relation and state** (`N⁺`, `D⁻`, `O⁺`), and say what drives its requests: a join partner, an aggregate's groups, or a superset that the scan can know (`V4`'s `O⁺` is requested by the orders of `σ(ΔL)`).
+6. **Shape the plan in three parts after the algorithm.** The algorithm comes first: the native plan, its reconstruction, the readers, and the correctness cases. Then:
+
+   - **What mirrors existing views**, touchpoint by touchpoint: the base path, readers, join, native SQL, and driver. Take each piece from whichever view already has it (V3, V12, V4, or MI_P's Q14). `V4` took its join and driver from V12, and its hook-built readers from V3's `J⁺`.
+   - **What differs**, each difference generalized rather than special-cased: a DBSP component swap, a new hook shape, a rename.
+   - **Supporting work:** tests, fixtures, the measurement version, docs.
+
+   Then the order of work and the verification.
+7. **Write the derivation with its correctness cases**, and make each case a fixture (for `V4`: first late line, last removed, a line that is not late, a flip, an order deleted, moved, or arriving for orphan lines).
+8. **Rename what the new view outgrows.** `Q3State` became `ColViews` when it held every view. Names the plan keeps, such as `q3.sql` and the program names, stay.
+9. **Land it as one change.** Work in the order DBSP operator, generalization, the query's readers and hook, then circuit, driver, and docs; in one worktree, one build at a time. Squash onto `main` once `verify.sh` passes and the earlier views' transcript fields are unchanged. List the choices the plan did not settle for the user. Record the decisions (`col-ivm/DECISIONS.md` for the view, [decisions.md](decisions.md) for generic rules), bump the measurement version with the image rebuild in `LINUX-HANDOFF.md`, and clean the worktree's build output.
+
+### Mechanics
 
 1. **One reader per delta term.** For `ΔV = ΔR ⋈ S⁺ + R⁻ ⋈ ΔS`, a reader of `S` after the transaction (`STATE = After`, driven by `ΔR`) and a reader of `R` before it (`STATE = Before`, driven by `ΔS`). `ΔR` and `ΔS` are `Dlt`'s rows of the two streams. A view that joins no derived rows needs no hook: its `ColQuery::visit` is `route` of its readers.
 2. **A `ColQuery` in the one scan.** The query holds its readers and the `Delta` of each driving stream. `ColViews::collect` scans every query together, so a position's payloads of `Old` are decoded once for all keepers (`Position::decoded`), and the sealed readers join the state's `CollectedReaders`.
@@ -112,7 +134,7 @@ A further view over an index that already serves one (Q12 and Q4 beside Q3 on CO
 4. **The circuit.** One more join on the view circuit's input handles (`TrieInputs` gains the view's driving deltas), registered in the catalog beside the other views.
 5. **Native.** One more `CREATE MATERIALIZED VIEW` in the native view circuit's SQL. Its tables widen to the union of the views' columns, not to all of the index's. Regenerate with `generate.sh`.
 6. **The driver.** A row type (`Q3Row`, `Q12Row`) and a reference evaluator per view. The checks, `republish`, and the transcripts name each view; a transcript entry is one object per view.
-7. **A non-join operator reads the index too** (Q4 is the example, [decisions.md](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator)). A view whose plan has an aggregate or an `EXISTS` keeps DBSP's operators, and the readers supply their traces' state: for `aggregate_linear`, `dyn_aggregate_linear_with_snapshot_readers` takes a reader of the input integral after the step and one of the output integral before it ([crates/dbsp/CLAUDE.md](../../../crates/dbsp/CLAUDE.md#aggregate-with-supplied-snapshot-readers)). The readers are built by the hook (`PARTNER_STREAM = None`), because the state is a function of an entry's children, known only after its last child: the hook opens the parent at its position, counts at each child, and closes it at the next parent, the next group, or `ColQuery::finish`. Read the native plan first (`CIRCUIT.md`'s [V4 section](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md#v4-native)), list each operator's traced reads with the state each reads, and give one reader to each read, sharing only two reads of the same relation in the same state ([decisions.md](decisions.md#2026-12-08-the-native-structure-stays)).
+7. **A non-join operator reads the index too** (Q4 is the example, [decisions.md](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator)). A view whose plan has an aggregate or an `EXISTS` keeps DBSP's operators, and the readers supply their traces' state: for `aggregate_linear`, `dyn_aggregate_linear_with_snapshot_readers` takes a reader of the input integral after the step and one of the output integral before it ([crates/dbsp/CLAUDE.md](../../../crates/dbsp/CLAUDE.md#aggregate-with-supplied-snapshot-readers)). The readers are built by the hook (`PARTNER_STREAM = None`), because the state is a function of an entry's children, known only after its last child: the hook opens the parent at its position, counts at each child, and closes it at the next parent, the next group, or `ColQuery::finish`. The readers follow workflow steps 2 to 5; `V4`'s are in `CIRCUIT.md`'s [V4 section](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md#v4-native).
 8. **Measurement.** The views run in one transaction, so the view phase is one figure (`views_ms`). Only the per-reader counters (`ReaderCounts`: `requests`, `entries_filtered`, `keys_kept`, `values_taken`) split by view. Bump the measurement version, say what changed in the image sources, and note that results of earlier versions do not compare directly.
 
 ## Open questions
@@ -122,8 +144,9 @@ own decision log if it is driver-specific.
 
 - Whether MI_P's measurement shares code with the Q3 driver. (Its index crate is `merged-index-p/`, and its first query is Q14: decision of 2026-11-19. Its readers live in that crate, on DBSP's generic `merged_index::transaction`; its Q14 view circuit and correctness driver, are in `q14-ivm-baseline/`: decisions of 2026-11-20.)
 - How one view circuit mixes index reads with native trace reads. Q3's program has no trace reads.
-- How an aggregation on a key of the trie (Q17's `A`) or an antijoin (Q16) reads the index. The
-  generic readers serve join partners only. The appendix's last section also proposes storing such
+- How an aggregation on a key of the trie (Q17's `A`) or an antijoin (Q16) reads the index. An
+  `EXISTS` aggregate does (`V4`, decision of 2026-12-08), through hook-built readers; Q17's average
+  and Q16's antijoin are not built. The appendix's last section also proposes storing such
   aggregates in the index, which turns their range reads into path reads.
 - Whether the generic join readers of [deferred.md](deferred.md) come before MI_P, or MI_P writes
   its own hook first.
