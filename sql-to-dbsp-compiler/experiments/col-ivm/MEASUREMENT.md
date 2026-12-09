@@ -33,7 +33,7 @@ Nothing here infers an unmeasured quantity.
   - Under stock with dbgen keys it lost ground. It now loses RF2 by 53 to 56%, where it won by 17% (clustered) or tied (scattered). Its p50 grew 39 to 62% while native's RF2 p50 fell about 40%, which is not explained.
   - With uuid keys the merged index still wins RF2 everywhere, by 58 to 61%. Native still wins the base RF2 everywhere, by 40 to 63%.
   - Several things changed at once: wide payloads (version 25), `Dlt` in the scan (26), `V12` (27), and the host. The comparison cannot attribute the shift to `V12` alone.
-- **Undecided** (the user's): K = 100 and 1,000, `--runs 3`, the hard-disk probe, and whether to isolate `V12`'s cost ([Pending](#pending-linux-campaign), item 2).
+- **Undecided** (the user's): K = 100 and 1,000, `--runs 3`, the hard-disk probe, and how to isolate one view's cost, `V12`'s or `V4`'s ([Pending](#pending-linux-campaign), item 2).
 
 ## Pending: Linux campaign
 
@@ -52,7 +52,7 @@ Nothing here infers an unmeasured quantity.
 
 **Remaining, by active dimension:**
 1. **The memory model, the one open A/B.** The `rss` arms are [measured](NARROW-PAYLOAD-RESULTS.md#memtable-at-512-mib-2026-11-20). `budgets` (decided 2026-11-23) is built (v20), with compaction memory as a pool of merge permits (v22, `--compaction-jobs`; the charge is deferred, decided 2026-12-03). The arms are `stock` (`rss`, memtable off) and `budgets`; `rss` with the memtable is dropped (decided 2026-12-03, [the entry](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)). Decided 2026-12-04 ([the entry](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first)): `budgets` uses a 64 MiB memtable, and the matrix is the full K = 10 cross, both arms × {dbgen, uuid} × {clustered, scattered}, 8 combinations. On version 23 images it is [measured](NARROW-PAYLOAD-RESULTS.md#memory-model-the-k--10-cross-2026-12-05) (2026-12-05), and at version 27 [measured again](#version-27-the-k--10-cross-v3-and-v12-2026-12-08) (2026-12-08); four uuid `--diagnostics` reruns remain ([open items](#open-items-of-the-version-27-cross)).
-2. **Isolating `V12`'s cost (not decided).** The shift from version 23 to 27 mixes wide payloads, the scan change and `V12`. A version 26 run (wide payloads, `V3` alone) of the same cross would separate `V12`'s cost and explain native's dbgen RF2 p50 drop under stock. It needs its own images from a version 26 checkout.
+2. **Isolating one view's cost (not decided).** The shift from version 23 to 27 mixes wide payloads, the scan change and `V12`. A version 26 run (wide payloads, `V3` alone) of the same cross would separate `V12`'s cost and explain native's dbgen RF2 p50 drop under stock. It needs its own images from a version 26 checkout. `V4` (version 28) adds a third view to `views_ms`, so the question grows with each query; the general options are a switch that disables a view or a build from an earlier version (open question in [new-merged-index.md](../../../docs/design/merged-index/new-merged-index.md#open-questions)).
 3. **K = 100 and 1,000 (not decided).** Scattered and uuid at K = 10 are in the cross (item 1). Each K needs its own inputs, and uuid its own images.
 4. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
 5. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.

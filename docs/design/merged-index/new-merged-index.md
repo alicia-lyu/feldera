@@ -124,7 +124,13 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
    Then the order of work and the verification.
 7. **Write the derivation with its correctness cases**, and make each case a fixture (for `V4`: first late line, last removed, a line that is not late, a flip, an order deleted, moved, or arriving for orphan lines).
 8. **Rename what the new view outgrows.** `Q3State` became `ColViews` when it held every view. Names the plan keeps, such as `q3.sql` and the program names, stay.
-9. **Land it as one change.** Work in the order DBSP operator, generalization, the query's readers and hook, then circuit, driver, and docs; in one worktree, one build at a time. Squash onto `main` once `verify.sh` passes and the earlier views' transcript fields are unchanged. List the choices the plan did not settle for the user. Record the decisions (`col-ivm/DECISIONS.md` for the view, [decisions.md](decisions.md) for generic rules), bump the measurement version with the image rebuild in `LINUX-HANDOFF.md`, and clean the worktree's build output.
+9. **Land it as one change.** Work in the order DBSP operator, generalization, the query's readers and hook, then circuit, driver, and docs; in one worktree, one build at a time. Squash onto `main` once `verify.sh` passes and the earlier views' transcript fields are unchanged. List the choices the plan did not settle for the user. Record the decisions (`col-ivm/DECISIONS.md` for the view, [decisions.md](decisions.md) for generic rules), bump the measurement version with the image rebuild in `LINUX-HANDOFF.md` (step 10), and clean the worktree's build output.
+10. **Sweep the handoff for the new version.** The Linux agent runs from `LINUX-HANDOFF.md`, so a stale line there costs a host's time. V4 updated the top of the file and left the old view list and version further down (Linux agent's feedback of 2026-12-09).
+
+    - **Grep, then fix every hit.** Search `LINUX-HANDOFF.md`, `MEASUREMENT.md` and `linux/` for the previous view and version (`grep -n 'V12\|27'` for V4). Fix the image set names in the commands, the version gate in the pass criterion, the view lists, and what "Report back" says `views_ms` covers.
+    - **Name the new readers in the pass criterion,** with the check that shows a healthy counter, as `V12.O+` has "`entries_filtered` above 0". Without it, nobody knows what the view's counters should look like.
+    - **Say "unmeasured" for every estimate the change can move:** image time and size, input preparation, load time. The Linux agent records the measured number; a stale estimate misleads (the uuid input preparation took 15 min against a documented 100 s).
+    - **Pin the transcript hashes.** Record the SHA-256 and entry count of the RF1/RF2 and general transcripts in the version's entry of `col-ivm/CLAUDE.md`, so the next host compares them in one line.
 
 ### Mechanics
 
@@ -135,7 +141,7 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
 5. **Native.** One more `CREATE MATERIALIZED VIEW` in the native view circuit's SQL. Its tables widen to the union of the views' columns, not to all of the index's. Regenerate with `generate.sh`.
 6. **The driver.** A row type (`Q3Row`, `Q12Row`) and a reference evaluator per view. The checks, `republish`, and the transcripts name each view; a transcript entry is one object per view.
 7. **A non-join operator reads the index too** (Q4 is the example, [decisions.md](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator)). A view whose plan has an aggregate or an `EXISTS` keeps DBSP's operators, and the readers supply their traces' state: for `aggregate_linear`, `dyn_aggregate_linear_with_snapshot_readers` takes a reader of the input integral after the step and one of the output integral before it ([crates/dbsp/CLAUDE.md](../../../crates/dbsp/CLAUDE.md#aggregate-with-supplied-snapshot-readers)). The readers are built by the hook (`PARTNER_STREAM = None`), because the state is a function of an entry's children, known only after its last child: the hook opens the parent at its position, counts at each child, and closes it at the next parent, the next group, or `ColQuery::finish`. The readers follow workflow steps 2 to 5; `V4`'s are in `CIRCUIT.md`'s [V4 section](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md#v4-native).
-8. **Measurement.** The views run in one transaction, so the view phase is one figure (`views_ms`). Only the per-reader counters (`ReaderCounts`: `requests`, `entries_filtered`, `keys_kept`, `values_taken`) split by view. Bump the measurement version, say what changed in the image sources, and note that results of earlier versions do not compare directly.
+8. **Measurement.** The views run in one transaction, so the view phase is one figure (`views_ms`). Only the per-reader counters (`ReaderCounts`: `requests`, `entries_filtered`, `keys_kept`, `values_taken`) split by view. Bump the measurement version, say what changed in the image sources, and note that results of earlier versions do not compare directly. Each view joins the one transaction, so `views_ms` grows with every query and no single view's cost can be read from it; how to isolate one is an open question (below).
 
 ## Open questions
 
@@ -143,6 +149,9 @@ These are not decided. Record each answer in [decisions.md](decisions.md), or in
 own decision log if it is driver-specific.
 
 - Whether MI_P's measurement shares code with the Q3 driver. (Its index crate is `merged-index-p/`, and its first query is Q14: decision of 2026-11-19. Its readers live in that crate, on DBSP's generic `merged_index::transaction`; its Q14 view circuit and correctness driver, are in `q14-ivm-baseline/`: decisions of 2026-11-20.)
+- How to measure one view's cost when every view runs in one transaction (`views_ms` covers
+  `V3`, `V12`, and `V4`): a switch that disables a view, or a build from an earlier version.
+  The user's to decide, best before COL's fourth view ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#pending-linux-campaign), Pending item 2).
 - How one view circuit mixes index reads with native trace reads. Q3's program has no trace reads.
 - How an aggregation on a key of the trie (Q17's `A`) or an antijoin (Q16) reads the index. An
   `EXISTS` aggregate does (`V4`, decision of 2026-12-08), through hook-built readers; Q17's average
