@@ -24,7 +24,7 @@ The commands for running R5 on a Linux machine, in the order they are run. It is
 Version 28 adds Q4's view `V4` (measurement version 28, [DECISIONS.md](DECISIONS.md#2026-12-07-q4-is-the-third-view-in-the-program)). It changes the native view circuit (the aggregate's traces and the join's), `merged-index-col/src` and `q3-trie-view-circuit/src`, all image sources, so every image set built at version 27 or earlier is refused (`image_sources_problems`), and the change is under test, so the image-reuse rule does not apply. On the Linux host:
 
 1. Pull the branch, and regenerate the native circuits: `./generate.sh` in `col-ivm` (JDK 21; the generated crates are not tracked).
-2. Build the image sets as [Build the images](#build-the-images) describes, named `images-v28` and, for uuid order keys, `images-v28-uuid`. The time and size are unmeasured: version 27's `V12` traces added to `native-A`, and `V4`'s add to it again.
+2. Build the image sets as [Build the images](#build-the-images) describes, named `images-v28` and, for uuid order keys, `images-v28-uuid`. On the host of 2026-12-09 each set took about 2.3 h (two release builds, then the two loads at once: native 107 min, merged-index 134 min) and about 62 GB: each image about 31 GB, in both key orders.
 3. Run `./verify.sh`; its transcripts have a `V4` object per entry, and the native and merged-index transcripts must still match byte for byte. At version 28 (revision `37c004ea1`, 2026-12-09) the RF1/RF2 transcript is 13 entries, SHA-256 `5ae88b6e4eb5941f…`, and the general one 24 entries, `66ec872379c6f233…`; a later revision that changes neither the views nor the fixtures must reproduce them. `verify.sh` took 28 min on the host of 2026-12-09, beside an image build.
 4. Rerun the pilots or the K = 10 cross at version 28 only if the user asks. Version 27's cross compares `V3` and `V12`; version 28's numbers are not comparable with it. The user asked on 2026-12-09, for clustered customers only ([DECISIONS.md](DECISIONS.md#2026-12-09-the-version-28-cross-runs-clustered-customers-only)): stock and budgets-m64 × {dbgen, uuid}, four timed pilots, with `linux/run-arms.sh … clustered`.
 
@@ -37,7 +37,7 @@ The scripts in [`linux/`](linux/) are what ran on the first host, set to the dec
 3. **Toolchain:** about 1 h cold. `cp linux/r5-env.sh.example ~/r5-env.sh` and edit the paths. A fresh agent shell has no `cargo` on `PATH`, so every command starts with `. ~/r5-env.sh`.
 4. **Inputs:** dbgen takes about 10 min, then `prepare_inputs.py` per transaction size ("Generate TPC-H inputs", "Prepare the workloads").
 5. **The cgroup tree:** `linux/setup-cgroup.sh` (`sudo`). Rerun it after every reboot.
-6. **Images:** `linux/build-images.sh images-v28` (the current version), about 1.5 h and 35 GB as of version 24; `V12`'s and `V4`'s native traces add to `native-A`, unmeasured.
+6. **Images:** `linux/build-images.sh images-v28` (the current version), about 2.3 h and 62 GB at version 28 (2026-12-09). Build the sets one after the other: each load takes a share of `MemAvailable`, so two sets at once oversubscribe the host.
 7. **Arms:** list them in a file like [`linux/arms/memtable-2026-11-20.txt`](linux/arms/memtable-2026-11-20.txt), then run `linux/run-arms.sh "$R5_OUT/<images>" <arms file>`. Three arms with their diagnostics reruns took about 6 h. One pilot alone is `linux/run-pilot.sh clustered 10`, with `R5_IMAGES` set.
 8. **Analysis:**
    - `python3 compare_arms.py <manifest.json>...` gives the view-first tables: latency per phase, reads, index seeks and skips, base, pressure, merges, runs, the memtable and RSS.
@@ -267,11 +267,11 @@ python3 measure.py --build-images "$R5_OUT/images-v28" \
   - **The refresh program reopens only an image with its own storage settings** (`ImageSettings`: mode, workers, the two encodings, the prefix filter); `measure.py` always loads and refreshes with the same ones.
   - **A failed load** is reported only after every load finishes, and each completed image is kept.
 - **Load settings** (`LOAD_MEMORY_SHARE`, `LOAD_BATCH`, `LOAD_COMPACTION_TIMEOUT_SECS`, `LOAD_MODE_WEIGHTS`; decisions of 2026-11-17 and 2026-11-18).
-  - **Cache.** Each load's cache is 75% of `MemAvailable`, split by mode weight: merged-index twice native.
+  - **Cache.** 75% of `MemAvailable`, split evenly between the two loads (`load_cache_bytes`; 64 GiB each on a 187 GiB host). Only `--complete-images` splits by mode weight, merged-index twice native (`LOAD_MODE_WEIGHTS`).
   - **Transactions.** 1,000,000 rows, with a 3600 s wait for merges.
   - **Overrides.** Don't pass the campaign's `--cache-bytes` or `--batch` here: no full compaction follows loading, so the batch shapes the runs, and every image of a set must use the same settings.
 - **Why the cache is sized from the host.** A merged-index load reads customer groups scattered over the index while it loads in `orderkey` order. With a small cache it read the SSD (17 to 29 GB at 16 GiB per load) and slowed to under 1% of `lineitem.tbl` per minute (verified).
-- **Time and size.** About 1.5 h for a set of two (2026-11-20). A set takes about 35 GB: `native-A` about 19.5 GB, `merged-index-A` about 17.4 GB.
+- **Time and size.** Version 28 (2026-12-09): about 2.3 h for a set of two, and about 62 GB, each image about 31 GB in either key order. Version 27's `images-v27` was 29.7 and 30.3 GB; version 23's about 19.5 and 17.4 GB.
 - **`--complete-images DIR`** loads, at once, the images that `images.json` lacks, with the executables recorded there. An empty image directory keeps it from starting that load.
 - **`images.json`** records the settings, revision, input hashes, executables' SHA-256, `image_sources_sha256`, and each image's size and load time.
   - **The image.** Each image is `storage/` (one DBSP checkpoint of both circuits, plus the merged index and its orphan lines) and `image.json`. The checkpoint writes every in-memory run to a file.

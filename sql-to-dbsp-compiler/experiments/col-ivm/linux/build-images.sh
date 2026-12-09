@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build one image set (native-A and merged-index-A) with measure.py --build-images.
-# About 1.5 h on the first host (two cold release builds of about 13 and 9 min, then the two
-# loads at once, 66 and 74 min) and about 35 GB. Run it as a background job.
+# About 2.3 h and 62 GB at version 28 (2026-12-09: warm release builds of 3 min, then the two
+# loads at once, 107 and 134 min). Run it as a background job, one set at a time.
 # Usage: linux/build-images.sh <name> [measure.py flags...]
 #   name:  the set's directory under $R5_OUT, by the convention images-v<version>[-<keys>]
 #   flags: for another --order-keys arm, pass
