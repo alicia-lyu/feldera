@@ -305,10 +305,26 @@ impl<C> TransactionViews<C> {
         K: DBData,
         V: DBData,
     {
+        self.partner_for_keys(reader, || requested_keys(delta), prefix, reader_name)
+    }
+
+    /// Like [`partner`](Self::partner), for an operator whose keys are not a delta snapshot, such
+    /// as the upserts of an aggregate. `keys` is called only with the contract check on.
+    pub fn partner_for_keys<R, K>(
+        &self,
+        reader: impl Fn(&C) -> &SealedReader<R>,
+        keys: impl FnOnce() -> Vec<K>,
+        prefix: impl Fn(&K) -> (Vec<u8>, String),
+        reader_name: &str,
+    ) -> Result<SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>>, String>
+    where
+        R: ReaderDefinition,
+        K: DBData,
+    {
         let published = self.published()?;
         let reader = reader(published.collected()?);
         if self.check_contract.load(Ordering::Relaxed) {
-            for key in requested_keys(delta) {
+            for key in keys() {
                 let (prefix, what) = prefix(&key);
                 require_requested(reader, &prefix, &what, reader_name)?;
             }

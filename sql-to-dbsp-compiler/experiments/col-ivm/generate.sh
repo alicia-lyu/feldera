@@ -54,9 +54,10 @@ generate_circuit() {
     echo "$0: could not remove the allocator preamble from ${sql}'s circuit" >&2
     exit 1
   fi
-  # The compiler emits redundant conversions and dereferences in generated Rust.
+  # The compiler emits redundant conversions, dereferences, and closures in generated Rust
+  # (`init(move || Tup0::new())` for V4's unit value).
   # Keep their Clippy allowances scoped to this file so handwritten code remains strict.
-  perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity)]\n}' "${scratch}/lib.rs"
+  perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity, clippy::redundant_closure)]\n}' "${scratch}/lib.rs"
   mv -- "${scratch}/lib.rs" "${crate}/src/lib.rs"
   if [[ -f "${scratch}/stubs.rs" ]]; then
     mv -- "${scratch}/stubs.rs" "${crate}/src/stubs.rs"

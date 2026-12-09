@@ -4,12 +4,14 @@
 //! re-exported here; this file adds only `build_batch`.
 
 pub mod col_transaction;
+pub mod col_views;
 /// The definition, generated from `col.mi` by `generate.sh`. Do not edit it.
 pub mod generated;
 pub mod owners;
 pub mod placeholder;
 pub mod q12;
 pub mod q3;
+pub mod q4;
 
 pub use generated::*;
 

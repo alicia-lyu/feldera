@@ -1,8 +1,9 @@
 # Generated native circuit for `V3`
 
-`q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, and its tables carry the columns
-of both views. This note analyzes the circuit generated for `V3` alone (before 2026-12-07); the
-circuit is not regenerated or re-analyzed yet, and `V12`'s reconstructed side is pending. In the
+`q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, and `V4`, Q4's view (the orders
+with a late line), and its tables carry the columns of the three views. This note analyzes the
+circuit generated for `V3` alone (before 2026-12-07); the circuit is not re-analyzed, except for
+`V4`'s operators, which [the last section](#v4-native) reads from the generated code. In the
 formulas, `V` stands for `V3`.
 
 ## Two chained circuits
@@ -17,7 +18,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
   replaces a row is a `-1` of the old row and a `+1` of the new one, and a deletion
   carries the complete old row.
 - **View circuit** (`q3-view-circuit/`, from [q3.sql](q3.sql)). It has the same tables
-  without keys, so they are Z-set inputs (`add_input_zset`), and it has `V3` and, since measurement version 27, `V12` (Q12's view). The rest of this note describes `V3`'s joins; its captures and tally were made before `V12` joined the circuit. The
+  without keys, so they are Z-set inputs (`add_input_zset`), and it has `V3`, `V12` (Q12's view; measurement version 27), and `V4` (Q4's view; version 28). The rest of this note describes `V3`'s joins; its captures and tally were made before `V12` joined the circuit. The
   driver feeds it the base circuit's net delta, with complete rows for deletions.
   This forwarding is driver overhead: a single DBSP circuit passes deltas between
   views as in-memory streams, so the JSON hop has no counterpart in a deployed
@@ -25,7 +26,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
   The reconstructed view circuit is hand-written (`q3-trie-view-circuit`). Everything below, from the
   compiler-expanded graph to the generated joins, describes the generated (native) view circuit.
 
-The driver times the two circuits separately, so `views_ms` is the view circuit's transaction, for both views
+The driver times the two circuits separately, so `views_ms` is the view circuit's transaction, for the three views
 (`ivm_ms` adds `delta_ms`, the preparation of its input delta) and `base_ms` is the base circuit plus, in reconstructed mode, the merged index's upkeep;
 [MEASUREMENT.md](MEASUREMENT.md) defines the phases.
 The runtime graphs captured before the split (under `target/q3-circuit-exports/`) show
@@ -378,3 +379,26 @@ The mixed old-line/new-segment tuple cancels. `V3⁺` contains the new segment
 and price; no BUILDING filter runs in this circuit. The unchanged order
 belongs to both `O⁻` and `O⁺`. Projecting either replacement delta to its
 unchanged identity and summing would yield zero, although its payload changes.
+
+## V4, native
+
+The operators of `V4` in the generated view circuit (`q3-view-circuit/src/lib.rs`, from `q3.sql`, measurement version 28). `V4` selects the orders that have a line committed before it was received (`EXISTS`). Calcite plans the `EXISTS` as an aggregate over the late lines, not as a `distinct`; the generated program is:
+
+```text
+s13 = Lineitem.flat_map_index(late → (l_orderkey, ()))                       -- stateless
+s14 = s13.aggregate_linear_postprocess_persistent(|_| 1, |_| ()).mark_distinct()
+s15 = s10.join_balanced(s14)   with s10 = Orders.map_index(o_orderkey → (o_orderpriority, o_orderdate))
+```
+
+`aggregate_linear` is `weigh` (stateless: one weight per key, the change of the late-line count) followed by `aggregate`, so the plan holds four traced reads:
+
+| Operator | Its trace | Read for | State read |
+| --- | --- | --- | --- |
+| `AggregateIncremental` | input integral (`shard_accumulate_trace`): late lines per order | each key of the weighed delta | after (includes this step's delta) |
+| `Upsert` | output integral (`AccumulateZ1Trace`): `D`, the orders with a late line | the same keys, to take back the old value | before |
+| `join_balanced` | `O`, the integral of `s10` | each key of `ΔD` | after |
+| `join_balanced` | `D`, the integral of `s14` | each key of `ΔO` | before |
+
+The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. Whether the two joins hold one integral of `s10` or two was not inspected here.
+
+The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).

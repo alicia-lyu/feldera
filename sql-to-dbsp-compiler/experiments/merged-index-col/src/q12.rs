@@ -40,7 +40,9 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlString};
 
 use super::{
-    col_transaction::ColQuery, q3::Q3State, CustomerOrdersLineitemDefinition, Key, Payload,
+    col_transaction::ColQuery,
+    col_views::{order_request, ColViews, NamedReaderCounts},
+    CustomerOrdersLineitemDefinition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
@@ -228,17 +230,19 @@ pub(crate) struct Q12Readers {
     pub(crate) lines: SealedReader<LineitemsBefore>,
 }
 
-// ---- The state's partner reads and the join ----
-
-/// The request prefix of an order node, and its description for errors.
-fn order_request(&Tup2(customer, order): &Tup2<i64, i64>) -> (Vec<u8>, String) {
-    (
-        super::prefix_custkey_orderkey(customer, order),
-        format!("order ({customer}, {order})"),
-    )
+impl Q12Readers {
+    /// What each reader did, for the view `V12`.
+    pub(crate) fn counts(&self) -> Vec<NamedReaderCounts> {
+        vec![
+            NamedReaderCounts::new("V12", "O+", self.orders.counts()),
+            NamedReaderCounts::new("V12", "L-", self.lines.counts()),
+        ]
+    }
 }
 
-impl Q3State {
+// ---- The state's partner reads and the join ----
+
+impl ColViews {
     /// Q12's `O⁺`: the orders after the transaction at the nodes of the lines of `ΔL` that
     /// passed σ, each with `Old`'s row and `Dlt`'s, consolidated.
     pub fn q12_orders_after(
@@ -278,7 +282,7 @@ impl Q3State {
 pub fn join_lineitems_orders<F, OV>(
     lines: &Stream<RootCircuit, Q12LineitemVector>,
     orders: &Stream<RootCircuit, OrderPriorityByNodeVector>,
-    state: Q3State,
+    state: ColViews,
     join: F,
 ) -> Stream<RootCircuit, OrdZSet<OV>>
 where

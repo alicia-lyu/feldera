@@ -28,14 +28,19 @@ use crate::{
     },
     operator::{
         async_stream_operators::{StreamingBinaryOperator, StreamingBinaryWrapper},
-        dynamic::upsert::UpsertFactories,
+        dynamic::{
+            trace::TraceBounds,
+            upsert::{Upsert, UpsertFactories, UpsertSnapshotReader},
+        },
     },
+    storage::attribution::Component,
     time::Timestamp,
     trace::{
         Batch, BatchReader, BatchReaderFactories, Builder, Cursor, Filter, OrdWSet,
-        OrdWSetFactories, Spine,
-        cursor::CursorGroup,
-        spine_async::{SpineCursor, WithSnapshot},
+        OrdWSetFactories, Spine, SpineSnapshot,
+        cursor::{CursorGroup, ReadOwnerCursor},
+        spine_async::WithSnapshot,
+        with_read_owner,
     },
 };
 
@@ -46,6 +51,8 @@ mod chain_aggregate;
 mod fold;
 mod max;
 mod min;
+#[cfg(all(test, feature = "backend-mode"))]
+mod supplied_snapshot_tests;
 
 use crate::{
     dynamic::{BSet, ClonableTrait},
@@ -229,8 +236,11 @@ impl<R: WeightTrait + ?Sized, O: DataTrait + ?Sized> WeightedCount<R, O> {
     }
 }
 
-impl<T, R, O> DynAggregator<DynUnit, T, R> for WeightedCount<R, O>
+/// It sums weights and never looks at a value, so the cursor's values can be of any type: a
+/// weighted batch has none (`DynUnit`), and a supplied snapshot of one may keep an erased unit.
+impl<V, T, R, O> DynAggregator<V, T, R> for WeightedCount<R, O>
 where
+    V: DataTrait + ?Sized,
     T: Timestamp,
     R: WeightTrait + ?Sized,
     O: DataTrait + ?Sized,
@@ -250,11 +260,7 @@ where
         &|left: &mut R, right: &R| left.add_assign(right)
     }
 
-    fn aggregate(
-        &self,
-        cursor: &mut dyn Cursor<DynUnit, DynUnit, T, R>,
-        aggregate: &mut DynOpt<R>,
-    ) {
+    fn aggregate(&self, cursor: &mut dyn Cursor<V, DynUnit, T, R>, aggregate: &mut DynOpt<R>) {
         let mut weight = self.weight_factory.default_box();
 
         cursor.map_times(&mut |_t, w| weight.add_assign(w));
@@ -272,15 +278,15 @@ where
 
     fn aggregate_and_finalize(
         &self,
-        cursor: &mut dyn Cursor<DynUnit, DynUnit, T, R>,
+        cursor: &mut dyn Cursor<V, DynUnit, T, R>,
         output: &mut DynOpt<Self::Output>,
     ) {
         self.option_weight_factory.with(&mut |w| {
-            self.aggregate(cursor, w);
+            DynAggregator::<V, T, R>::aggregate(self, cursor, w);
             match w.get_mut() {
                 None => output.set_none(),
                 Some(w) => {
-                    output.set_some_with(&mut |o| DynAggregator::<_, T, _>::finalize(self, w, o))
+                    output.set_some_with(&mut |o| DynAggregator::<V, T, R>::finalize(self, w, o))
                 }
             }
         })
@@ -567,7 +573,9 @@ where
         self.dyn_weigh_generic::<OrdWSet<_, _>>(output_factories, f)
     }
 
-    /// Like [`Self::dyn_weigh`], but can return any batch type.
+    /// Like [`Self::dyn_weigh`], but can return any batch type. The output's values carry no
+    /// information: each key has one value, the default of its type, which is a unit for a
+    /// weighted set (`DynUnit`) and an erased unit for an indexed Z-set that stands in for one.
     pub fn dyn_weigh_generic<O>(
         &self,
         output_factories: &O::Factories,
@@ -575,7 +583,7 @@ where
     ) -> Stream<C, O>
     where
         Z: IndexedZSet,
-        O: Batch<Key = Z::Key, Val = DynUnit, Time = ()>,
+        O: Batch<Key = Z::Key, Time = ()>,
     {
         let output_factories = output_factories.clone();
 
@@ -585,6 +593,7 @@ where
                 let mut agg = output_factories.weight_factory().default_box();
                 let mut agg_delta = output_factories.weight_factory().default_box();
                 let mut input_weight = batch.factories().weight_factory().default_box();
+                let mut unit = output_factories.val_factory().default_box();
 
                 let mut delta = <O::Builder>::with_capacity(
                     &output_factories,
@@ -607,7 +616,7 @@ where
                         cursor.step_val();
                     }
                     if !agg.is_zero() {
-                        delta.push_val_diff_mut(().erase_mut(), &mut agg);
+                        delta.push_val_diff_mut(unit.as_mut(), &mut agg);
                         delta.push_key(cursor.key());
                     }
                     cursor.step_key();
@@ -639,6 +648,135 @@ where {
             agg_func,
             out_func,
         )
+    }
+}
+
+/// Factories of [`Stream::dyn_aggregate_linear_with_snapshot_readers`]. `W` is the batch of
+/// the weights (one erased unit value per key), `O` the output.
+pub struct SnapshotAggregateLinearFactories<W: Batch<Time = ()>, O: IndexedZSet> {
+    pub out_factory: &'static dyn Factory<O::Val>,
+    pub agg_factory: &'static dyn Factory<W::R>,
+    pub option_agg_factory: &'static dyn Factory<DynOpt<W::R>>,
+    pub aggregate_factories: IncAggregateFactories<W, O, ()>,
+}
+
+impl<W, O> SnapshotAggregateLinearFactories<W, O>
+where
+    W: Batch<Time = ()>,
+    O: IndexedZSet<Key = W::Key>,
+{
+    pub fn new<KType, VType, RType, OType>() -> Self
+    where
+        KType: DBData + Erase<W::Key>,
+        <KType as Deserializable>::ArchivedDeser: Ord,
+        VType: DBData + Erase<W::Val>,
+        RType: DBWeight + Erase<W::R>,
+        OType: DBData + Erase<O::Val>,
+    {
+        Self {
+            out_factory: WithFactory::<OType>::FACTORY,
+            agg_factory: WithFactory::<RType>::FACTORY,
+            option_agg_factory: WithFactory::<Option<RType>>::FACTORY,
+            aggregate_factories: IncAggregateFactories::new::<KType, VType, RType, OType>(),
+        }
+    }
+}
+
+impl<Z> Stream<RootCircuit, Z>
+where
+    Z: IndexedZSet,
+{
+    /// [`Self::dyn_aggregate_linear_generic`] with the state of its two integrals supplied by
+    /// readers, in place of the traces: the aggregate's input trace and the output trace of its
+    /// upsert. The operators are the same, in the same order: `weigh`, `AggregateIncremental`,
+    /// `Upsert`; only the traces they read are replaced, each by a snapshot that a caller
+    /// supplies at the flush. As for [`Stream::dyn_join_generic_with_snapshot_readers`], the
+    /// caller keeps the state behind each snapshot valid through the flush, and the operators
+    /// hold no state of their own.
+    ///
+    /// * `read_input_after` gets the complete delta of the weighed input, `W` with one erased
+    ///   unit value per key, and returns the weighed input after the step: the aggregate's input
+    ///   integral, at least at the delta's keys.
+    /// * `read_output_before` gets the upserts of the step, one per key of the delta, and returns
+    ///   the output before the step at those keys: the upsert's output integral.
+    ///
+    /// Each reader's snapshot is read under the requested-slice read owner.
+    #[allow(clippy::type_complexity)]
+    pub fn dyn_aggregate_linear_with_snapshot_readers<W, O>(
+        &self,
+        factories: &SnapshotAggregateLinearFactories<W, O>,
+        agg_func: Box<dyn Fn(&Z::Key, &Z::Val, &Z::R, &mut W::R)>,
+        out_func: Box<dyn WeightedCountOutFunc<W::R, O::Val>>,
+        read_input_after: AggregateSnapshotReader<W, SpineSnapshot<W>>,
+        read_output_before: UpsertSnapshotReader<SpineSnapshot<O>>,
+    ) -> Stream<RootCircuit, O>
+    where
+        W: Batch<Key = Z::Key, Time = ()>,
+        O: IndexedZSet<Key = Z::Key, Time = ()>,
+    {
+        let circuit = self.circuit();
+        circuit
+            .region("aggregate_linear_with_snapshot_readers", || {
+                let aggregate_factories = &factories.aggregate_factories;
+                let weighed =
+                    self.dyn_weigh_generic::<W>(&aggregate_factories.input_factories, agg_func);
+                let delta = weighed
+                    .dyn_shard_accumulate(&aggregate_factories.input_factories)
+                    .into_enabled_stream();
+
+                // The aggregate evaluates each key of the delta against the input state that
+                // `read_input_after` supplies at the flush. This empty state only keeps the
+                // operator's binary scheduling, as in the join with snapshot readers.
+                let input_factories = aggregate_factories.input_factories.clone();
+                let empty_input_state = delta
+                    .apply_named("Empty aggregate input state", move |_| {
+                        SpineSnapshot::<W>::new(input_factories.clone())
+                    });
+                let upserts = circuit
+                    .add_binary_operator(
+                        StreamingBinaryWrapper::new(
+                            AggregateIncremental::new(
+                                aggregate_factories.keys_factory,
+                                aggregate_factories.output_pair_factory,
+                                aggregate_factories.output_pairs_factory,
+                                &WeightedCount::new(
+                                    factories.out_factory,
+                                    factories.agg_factory,
+                                    factories.option_agg_factory,
+                                    out_func,
+                                ),
+                                circuit.clone(),
+                            )
+                            .with_snapshot_reader(read_input_after),
+                        ),
+                        &delta,
+                        &empty_input_state,
+                    )
+                    .mark_sharded();
+
+                // The upsert takes back each key's old value from the output state that
+                // `read_output_before` supplies.
+                let output_factories = aggregate_factories.upsert_factories.trace_factories.clone();
+                let empty_output_state = upserts
+                    .apply_named("Empty aggregate output state", move |_| {
+                        SpineSnapshot::<O>::new(output_factories.clone())
+                    });
+                let output = circuit
+                    .add_binary_operator(
+                        Upsert::<SpineSnapshot<O>, O, _>::new(
+                            &aggregate_factories.upsert_factories.batch_factories,
+                            TraceBounds::unbounded(),
+                            circuit.clone(),
+                        )
+                        .with_snapshot_reader(read_output_before),
+                        &empty_output_state,
+                        &upserts,
+                    )
+                    .mark_distinct();
+                output.mark_sharded();
+                output
+            })
+            .clone()
     }
 }
 
@@ -798,7 +936,7 @@ struct AggregateIncremental<Z, IT, Acc, Out, Clk>
 where
     Acc: DataTrait + ?Sized,
     Out: DataTrait + ?Sized,
-    Z: BatchReader,
+    Z: Batch,
     IT: WithSnapshot,
 {
     keys_factory: &'static dyn Factory<DynSet<Z::Key>>,
@@ -814,6 +952,8 @@ where
                 Output = Out,
             >,
     >,
+    // Supplies the input state, in place of the input trace, for the keys of the delta.
+    snapshot_reader: Option<AggregateSnapshotReader<Z, IT>>,
     // The last input batch was empty - used in fixedpoint computation.
     empty_input: Cell<bool>,
     // The last output batch was empty - used in fixedpoint computation.
@@ -830,10 +970,15 @@ where
     _type: PhantomData<fn(&Z, &IT)>,
 }
 
+/// Supplies the aggregate's input state after the current update, for the keys of the update's
+/// delta ([`AggregateIncremental::with_snapshot_reader`]).
+pub type AggregateSnapshotReader<Z, IT> =
+    Box<dyn Fn(&SpineSnapshot<Z>) -> SpineSnapshot<<IT as WithSnapshot>::Batch>>;
+
 impl<Z, IT, Acc, Out, Clk> AggregateIncremental<Z, IT, Acc, Out, Clk>
 where
     Clk: WithClock<Time = <IT::Batch as BatchReader>::Time>,
-    Z: BatchReader<Time = ()>,
+    Z: Batch<Time = ()>,
     IT: WithSnapshot,
     IT::Batch: BatchReader<Key = Z::Key, Val = Z::Val, R = Z::R>,
     Acc: DataTrait + ?Sized,
@@ -858,6 +1003,7 @@ where
             output_pairs_factory,
             clock,
             aggregator: clone_box(aggregator),
+            snapshot_reader: None,
             empty_input: Cell::new(false),
             empty_output: Cell::new(false),
             keys_of_interest: RefCell::new(BTreeMap::new()),
@@ -865,6 +1011,15 @@ where
             output_batch_stats: RefCell::new(BatchSizeStats::new()),
             _type: PhantomData,
         }
+    }
+
+    /// Takes the input state from `reader` in place of the input trace: it gets the complete
+    /// delta of the step at the flush, and returns the input state after the step. The reader and
+    /// the reads of its snapshot count for the requested-slice read owner. The caller keeps the
+    /// state behind the snapshot valid through the flush.
+    pub fn with_snapshot_reader(mut self, reader: AggregateSnapshotReader<Z, IT>) -> Self {
+        self.snapshot_reader = Some(reader);
+        self
     }
 
     /// Compute output of the operator for `key`.
@@ -904,7 +1059,7 @@ where
     fn eval_key(
         self: &Rc<Self>,
         key: &Z::Key,
-        input_cursor: &mut SpineCursor<IT::Batch>,
+        input_cursor: &mut impl Cursor<Z::Key, Z::Val, <IT::Batch as BatchReader>::Time, Z::R>,
         output: &mut DynPairs<Z::Key, DynOpt<Out>>,
         time: &Clk::Time,
         // Temporary variable.
@@ -978,7 +1133,7 @@ where
 impl<Z, IT, Acc, Out, Clk> Operator for AggregateIncremental<Z, IT, Acc, Out, Clk>
 where
     Clk: WithClock<Time = <IT::Batch as BatchReader>::Time> + 'static,
-    Z: BatchReader,
+    Z: Batch,
     IT: WithSnapshot + 'static,
     Acc: DataTrait + ?Sized,
     Out: DataTrait + ?Sized,
@@ -1080,7 +1235,26 @@ where
             result.try_reserve(chunk_size);
 
             let mut delta_cursor = delta.cursor();
-            let mut input_trace_cursor = input_trace.unwrap().cursor();
+
+            // A supplied input state replaces the trace. The reader and the reads of its state
+            // are the requested slice's; the delta's reads stay with the current owner.
+            let supplied_state;
+            let trace_state;
+            let mut input_trace_cursor: Box<
+                dyn Cursor<Z::Key, Z::Val, <IT::Batch as BatchReader>::Time, Z::R> + '_,
+            > = match &self.snapshot_reader {
+                Some(reader) => {
+                    supplied_state = with_read_owner(Component::RequestedSlice, || reader(&delta));
+                    Box::new(ReadOwnerCursor::new(
+                        Component::RequestedSlice,
+                        supplied_state.cursor(),
+                    ))
+                }
+                None => {
+                    trace_state = input_trace.unwrap();
+                    Box::new(trace_state.cursor())
+                }
+            };
 
             let time = self.clock.time();
 

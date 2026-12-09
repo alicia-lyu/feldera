@@ -77,10 +77,11 @@ fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
     combined
 }
 
-/// Both views of a reference, as the independent full joins evaluate them.
+/// The three views of a reference, as the independent full joins evaluate them.
 struct ViewStates {
     v3: BTreeMap<Q3Row, i64>,
     v12: BTreeMap<Q12Row, i64>,
+    v4: BTreeMap<Q4Row, i64>,
 }
 
 impl ViewStates {
@@ -88,6 +89,7 @@ impl ViewStates {
         Self {
             v3: reference.evaluate(),
             v12: reference.evaluate_q12(),
+            v4: reference.evaluate_q4(),
         }
     }
 }
@@ -169,12 +171,12 @@ fn discount(value: i64) -> Result<SqlDecimal<4, 2>> {
 /// pipeline's for the view circuit.
 #[cfg(feature = "merged-index")]
 fn check_readers(
-    q3: &Q3State,
+    q3: &ColViews,
     before: &Reference,
     after: &Reference,
     change: &Change,
 ) -> Result<()> {
-    let readers = Q3State::default();
+    let readers = ColViews::default();
     readers.enable_contract_check();
     readers
         .publish(
@@ -259,7 +261,7 @@ fn differing_nodes<K: Ord + Clone, V: PartialEq>(
 
 #[cfg(feature = "merged-index")]
 fn check_collected_readers(
-    q3: &Q3State,
+    q3: &ColViews,
     before: &Reference,
     after: &Reference,
     _change: &Change,
@@ -410,14 +412,15 @@ fn check_collected_readers(
         ),
         expected_lines
     );
-    check_q12_readers(q3, &old, &new)
+    check_q12_readers(q3, &old, &new)?;
+    check_q4_readers(q3, &old, &new)
 }
 
 /// Q12's two readers against brute force over the two index states. `O⁺` is read at the nodes
 /// of the lines of `ΔL` that pass σ in the entry's old or new row (a line that fails it in both
 /// makes no request), and `L⁻` at the nodes of `ΔO`, whatever σ says of the lines.
 #[cfg(feature = "merged-index")]
-fn check_q12_readers(q3: &Q3State, old: &IndexState, new: &IndexState) -> Result<()> {
+fn check_q12_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
     let passes =
         |line: &Line| line.commit_date < line.receipt_date && line.ship_date < line.commit_date;
     let nodes_of_passing_delta_lines: BTreeSet<(i64, i64)> = old
@@ -505,6 +508,107 @@ fn check_q12_readers(q3: &Q3State, old: &IndexState, new: &IndexState) -> Result
     Ok(())
 }
 
+/// Q4's readers against brute force over the two index states. `N⁺` and `O⁺` are read at the
+/// nodes of the lines of `ΔL` that are late in the entry's old or new row (a line that is late in
+/// neither makes no request), and `D⁻` at the nodes of `ΔO`, among the requests of both.
+#[cfg(feature = "merged-index")]
+fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    let is_late = |line: &Line| line.commit_date < line.receipt_date;
+    let late_delta_nodes: BTreeSet<(i64, i64)> = old
+        .lines
+        .keys()
+        .chain(new.lines.keys())
+        .filter(|key| old.lines.get(*key) != new.lines.get(*key))
+        .filter(|key| {
+            old.lines.get(*key).is_some_and(is_late) || new.lines.get(*key).is_some_and(is_late)
+        })
+        .map(|(c, o, _)| (*c, *o))
+        .collect();
+    let order_delta_nodes = differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o));
+    // The late lines of each order node.
+    let late_counts = |state: &IndexState| {
+        let mut counts: BTreeMap<(i64, i64), i64> = BTreeMap::new();
+        for ((c, o, _), line) in &state.lines {
+            if is_late(line) {
+                *counts.entry((*c, *o)).or_default() += 1;
+            }
+        }
+        counts
+    };
+    let (late_before, late_after) = (late_counts(old), late_counts(new));
+
+    let late_delta = snapshot(
+        late_delta_nodes
+            .iter()
+            .map(|(c, o)| (Tup2(*c, *o), (), 1))
+            .collect(),
+    );
+    let orders_delta = snapshot(
+        order_delta_nodes
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    Tup2(Date::from_days(0), SqlString::from("request")),
+                    1,
+                )
+            })
+            .collect(),
+    );
+
+    // N⁺: the late lines after the change, at the nodes of the late lines of `ΔL`.
+    let expected_counts: Vec<_> = late_delta_nodes
+        .iter()
+        .filter_map(|node| {
+            late_after
+                .get(node)
+                .map(|count| (Tup2(node.0, node.1), (), *count))
+        })
+        .collect();
+    assert_eq!(
+        tuples(
+            &q3.q4_late_line_counts_after(&late_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_counts
+    );
+
+    // O⁺: the orders after the change, at the same nodes.
+    let mut expected_orders = Vec::new();
+    for ((c, o), order) in &new.orders {
+        if late_delta_nodes.contains(&(*c, *o)) {
+            expected_orders.push((
+                Tup2(*c, *o),
+                Tup2(date(&order.date)?, SqlString::from(order.priority.as_str())),
+                1,
+            ));
+        }
+    }
+    expected_orders.sort();
+    assert_eq!(
+        tuples(
+            &q3.q4_orders_after(&late_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_orders
+    );
+
+    // D⁻: the orders that had a late line before the change, at the nodes of both requests.
+    let expected_before: Vec<_> = late_delta_nodes
+        .union(&order_delta_nodes)
+        .filter(|node| late_before.contains_key(*node))
+        .map(|node| (Tup2(node.0, node.1), (), 1))
+        .collect();
+    assert_eq!(
+        tuples(
+            &q3.q4_late_orders_before(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_before
+    );
+    Ok(())
+}
+
 /// Checks one view's emitted delta and materialized state against the independent join, and
 /// returns the view's part of a transcript entry: its delta and its state.
 fn verify_view<R: ViewRow + serde::Serialize>(
@@ -535,7 +639,8 @@ fn verify_view<R: ViewRow + serde::Serialize>(
 /// One transcript entry: the transaction's name and, for each view, its delta and its state. The
 /// layout (one object per view, keyed by the view's name) was confirmed by the user on 2026-12-07;
 /// a view's object holds exactly what a one-view entry held before `V12`, so the `V3` objects of
-/// the old entries are these entries' `V3` fields.
+/// the old entries are these entries' `V3` fields, and the `V12` objects of the entries of
+/// measurement version 27 are these entries' `V12` fields.
 fn verify_output(
     catalog: &impl CircuitCatalog,
     before: &ViewStates,
@@ -546,6 +651,7 @@ fn verify_output(
         "transaction": name,
         "V3": verify_view(catalog, "V3", &before.v3, &after.v3, name)?,
         "V12": verify_view(catalog, "V12", &before.v12, &after.v12, name)?,
+        "V4": verify_view(catalog, "V4", &before.v4, &after.v4, name)?,
     }))
 }
 
@@ -704,6 +810,7 @@ fn replay_with_image(
         let reached = ViewStates::of(&state);
         assert_eq!(reached.v3, after_view.v3, "{name}: fixture state of V3");
         assert_eq!(reached.v12, after_view.v12, "{name}: fixture state of V12");
+        assert_eq!(reached.v4, after_view.v4, "{name}: fixture state of V4");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1020,7 +1127,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 16);
+    assert_eq!(transcript.len(), 24);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -1095,6 +1202,60 @@ fn v12_is_populated_follows_its_predicate_and_ignores_the_customer() -> Result<(
     assert!(transcript_rows(&transcript, "order-moves", "V12", "delta").is_empty());
     assert!(!transcript_rows(&transcript, "order-moves", "V12", "view").is_empty());
     Ok(())
+}
+
+/// `V4` is not empty, in either set of fixtures, and follows its rule: an order is in it with its
+/// first late line and leaves it with its last (not with a second late line, nor with a change to
+/// a line that is not late), a line that flips between late and not late is one of those two, an
+/// order deleted with its late lines leaves it, and an order that only changes customer does not
+/// change it (it has no customer column).
+#[test]
+fn v4_is_populated_and_follows_the_first_and_the_last_late_line() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V4"]["view"].as_array().unwrap().is_empty()),
+            "V4 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V4", "delta");
+
+    // The order arrives with an on-time line only: not in V4. Its first late line adds it.
+    assert!(delta("q4-order-arrives-with-on-time-line").is_empty());
+    let added = delta("q4-first-late-line");
+    assert_eq!(added.len(), 1);
+    assert_eq!(
+        (added[0][0]["order_key"].clone(), added[0][1].clone()),
+        (json!(200), json!(1))
+    );
+    // A second late line, a change to an on-time line, and the loss of one of two late lines
+    // leave V4 alone.
+    assert!(delta("q4-second-late-line").is_empty());
+    assert!(delta("q4-on-time-line-changes").is_empty());
+    assert!(delta("q4-one-of-two-late-lines-removed").is_empty());
+    // The last late line takes the order out; a flip brings it back; deleting the order, whose
+    // line is late, takes it out again.
+    let removed = delta("q4-last-late-line-removed");
+    assert_eq!((removed.len(), removed[0][1].clone()), (1, json!(-1)));
+    let flipped = delta("q4-line-flips-to-late");
+    assert_eq!((flipped.len(), flipped[0][1].clone()), (1, json!(1)));
+    let deleted = delta("q4-order-deleted-with-a-late-line");
+    assert_eq!((deleted.len(), deleted[0][1].clone()), (1, json!(-1)));
+
+    // Order 20 moves to another customer with its lines: V4 does not change.
+    assert!(delta("order-moves").is_empty());
+    assert!(!transcript_rows(&transcript, "order-moves", "V4", "view").is_empty());
+    // Order 20 arrives for its orphan lines, which are late: it enters V4.
+    assert!(!delta("order-arrives").is_empty());
+    Ok(())
+}
+
+/// `line` received before it was committed: it is not late.
+fn on_time(order_key: i64, number: i32) -> Line {
+    with_dates(order_key, number, "1996-03-30", "1996-03-27")
 }
 
 fn general_fixtures() -> Vec<Fixture> {
@@ -1289,6 +1450,87 @@ fn general_fixtures() -> Vec<Fixture> {
                         true,
                     ),
                 ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Q4's rule, on a new order 200: it arrives with a line that is not late, so it is not
+        // in V4.
+        (
+            "q4-order-arrives-with-on-time-line",
+            Change {
+                orders: vec![(order(200, 2), true)],
+                lines: vec![(on_time(200, 1), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Its first late line adds it to V4.
+        (
+            "q4-first-late-line",
+            Change {
+                lines: vec![(line(200, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A second late line changes nothing.
+        (
+            "q4-second-late-line",
+            Change {
+                lines: vec![(line(200, 3), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The line that is not late changes its dates and stays so: V4 does not change.
+        (
+            "q4-on-time-line-changes",
+            Change {
+                lines: vec![
+                    (on_time(200, 1), false),
+                    (with_dates(200, 1, "1996-03-31", "1996-03-27"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // One of two late lines goes: nothing changes.
+        (
+            "q4-one-of-two-late-lines-removed",
+            Change {
+                lines: vec![(line(200, 2), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The last late line goes: the order leaves V4.
+        (
+            "q4-last-late-line-removed",
+            Change {
+                lines: vec![(line(200, 3), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The line that is not late becomes late: the order returns.
+        (
+            "q4-line-flips-to-late",
+            Change {
+                lines: vec![
+                    (with_dates(200, 1, "1996-03-31", "1996-03-27"), false),
+                    (line(200, 1), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order is deleted with its late line: it leaves V4.
+        (
+            "q4-order-deleted-with-a-late-line",
+            Change {
+                orders: vec![(order(200, 2), false)],
+                lines: vec![(line(200, 1), false)],
                 ..Change::default()
             },
             false,

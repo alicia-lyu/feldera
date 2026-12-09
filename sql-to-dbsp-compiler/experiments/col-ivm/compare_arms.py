@@ -19,10 +19,10 @@ the end per spine, the memtable fields (measurement version 18; "—" before), a
 window peak and end RSS. A run whose status is not `complete` is listed, not measured.
 
 Last, for merged-index runs from measurement version 27, one row per phase, view and reader
-(`reader_counts`: `V3`'s `C+`, `O-`, `J+`, `L-` and `V12`'s `O+`, `L-`), per transaction: the
-requests, the driving-delta entries the request filter dropped, the keys kept, and the values
-taken. The scan's reads are shared by both views; only these counters split by view. The
-table is left out when no run has them.
+(`reader_counts`: `V3`'s `C+`, `O-`, `J+`, `L-`, `V12`'s `O+`, `L-`, and, from version 28,
+`V4`'s `N+`, `D-`, `O+`), per transaction: the requests, the driving-delta entries the request
+filter dropped, the keys kept, and the values taken. The scan's reads are shared by the views;
+only these counters split by view. The table is left out when no run has them.
 
 Writes by kind come from `spill_kinds.py MANIFEST` on a `--diagnostics` rerun.
 """

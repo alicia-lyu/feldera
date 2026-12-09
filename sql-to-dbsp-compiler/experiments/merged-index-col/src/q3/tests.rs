@@ -1,8 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use super::*;
 use crate::{
-    build_batch, prefix_custkey, CustomerByCustkeyKey, CustomerByCustkeyPayload,
+    build_batch,
+    col_views::{CollectedReaders, SessionReads, SourceSnapshot},
+    prefix_custkey, CustomerByCustkeyKey, CustomerByCustkeyPayload,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
 };
@@ -11,7 +16,10 @@ use dbsp::{
     dynamic::{DowncastTrait, DynData, Erase},
     storage::attribution::Component,
     trace::{
-        merged_index::{DecodedEntry, MergedIndexDefinition, Pass, ScanSession, SessionCounts},
+        merged_index::{
+            DecodedEntry, MergedIndexBatch, MergedIndexDefinition, Pass, Published, ScanSession,
+            SessionCounts,
+        },
         with_read_owner, Batch, BatchLocation, BatchReader as DynamicBatchReader,
         BatchReaderFactories, Builder, Cursor, OrdIndexedWSetFactories, RunReads, WithSnapshot,
     },
@@ -134,23 +142,23 @@ fn line_value(
 
 /// A state whose partner reads check their contract, as the tests and the validation runs do;
 /// the measured driver's state does not.
-fn checked_state() -> Q3State {
-    let state = Q3State::default();
+fn checked_state() -> ColViews {
+    let state = ColViews::default();
     state.enable_contract_check();
     state
 }
 
 /// Publishes `old` and `dlt` and collects their groups with the `Seek` pass.
 /// Returns the state and the driving deltas that the collection handed over.
-fn published(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> (Q3State, DrivingDeltas) {
+fn published(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> (ColViews, DrivingDeltas) {
     let state = checked_state();
     state.publish(source(old), run(dlt)).unwrap();
-    let driving = state.collect(Pass::Seek).unwrap().driving;
+    let driving = state.collect(Pass::Seek).unwrap().q3;
     (state, driving)
 }
 
 /// [`published`], for a test that does not use the driving deltas.
-fn published_state(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> Q3State {
+fn published_state(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> ColViews {
     published(old, dlt).0
 }
 
@@ -282,10 +290,10 @@ fn snap<K: DBData, V: DBData>(batch: OrdIndexedZSet<K, V>) -> SpineSnapshot<OrdI
 }
 
 /// The readers of a published and collected `state`.
-fn with_readers<T>(state: &Q3State, f: impl FnOnce(&CollectedReaders) -> T) -> T {
+fn with_readers<T>(state: &ColViews, f: impl FnOnce(&Q3Readers) -> T) -> T {
     let views = state.views().unwrap();
     let readers = views.collected().unwrap();
-    f(readers)
+    f(&readers.q3)
 }
 
 fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
@@ -537,7 +545,7 @@ fn the_after_read_is_the_requested_slice_of_old_and_dlt() {
         &state.old().unwrap().batches()[0],
         &old.batches()[0]
     ));
-    let driving = state.collect(Pass::Seek).unwrap().driving;
+    let driving = state.collect(Pass::Seek).unwrap().q3;
     // `ΔC` holds all three customers' changes, and goes whole to the circuit.
     assert_eq!(tuples(&driving.customers).len(), 5);
     // `C⁺` holds the customers that `ΔO` requests (2 and 4), not customer 3
@@ -1093,7 +1101,7 @@ fn delta_joined_requests_follow_customer_changes_and_moved_orders() {
 /// requests then returns the batch, and the partner read walks nothing of the circuit's delta.
 #[test]
 fn the_contract_check_is_off_unless_enabled() {
-    let state = Q3State::default();
+    let state = ColViews::default();
     state
         .publish(source(vec![]), run(vec![order(2, 20, 10, 1)]))
         .unwrap();
@@ -1171,9 +1179,9 @@ fn an_inserted_order_is_stepped_between_the_orders_of_old() {
 
 /// The run reads that `collect` makes on this thread for the merged index, and
 /// for every other owner together.
-fn collect_reads_of(state: &Q3State, pass: Pass) -> (DrivingDeltas, RunReads, RunReads) {
+fn collect_reads_of(state: &ColViews, pass: Pass) -> (DrivingDeltas, RunReads, RunReads) {
     let (collection, index, other) = run_reads_of(|| state.collect(pass).unwrap());
-    (collection.driving, index, other)
+    (collection.q3, index, other)
 }
 
 /// `collect` is one pass over `Dlt` and one scan session over the worked

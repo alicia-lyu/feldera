@@ -1,12 +1,15 @@
 # Range-aligned incremental view maintenance
 
-This directory documents a prototype that maintains TPC-H joins incrementally in Feldera. Two views
-are maintained together, in one circuit and from one scan of the index (measurement version 27):
+This directory documents a prototype that maintains TPC-H joins incrementally in Feldera. Three views
+are maintained together, in one circuit and from one scan of the index (measurement version 28):
 
 - `V3 = Customer ⋈ Orders ⋈ Lineitem`, Q3 without predicates. The consuming query applies Q3's
   filters, revenue aggregation, ordering, and limit to `V3` (residual execution).
 - `V12`, Q12's Orders–Lineitem join, which keeps Q12's predicate on lineitem
   ([decision](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07)).
+- `V4`, Q4's orders that have a late line (an `EXISTS`, planned as an aggregate over the late lines
+  joined to `Orders`; the index supplies the aggregate's state
+  ([decision](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator))).
 
 **Building a second merged index?** Start with [new-merged-index.md](new-merged-index.md),
 "Building a second merged index": what exists generically, what is Q3- or COL-only and must be
@@ -48,7 +51,7 @@ git-ignored `target/` directories and are local only.
 | R2 | COL library and state-read bindings | Implemented. The library and the native state-read contracts are documented. | `merged-index-col` tests; [merged_index/CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md); [CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md); [dbsp-background.md](dbsp-background.md) |
 | R3 | Reconstruction | Implemented behind the `merged-index` Cargo feature, with a hand-written view circuit, for general deltas. | [reconstruction.md](reconstruction.md); `q3-trie-view-circuit`; `col-ivm/src/reconstruction.rs` |
 | R4 | Verification | Complete. `verify.sh` compares native and reconstructed transcripts byte for byte, for RF1/RF2 and for general deltas. | [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md); [reconstruction.md](reconstruction.md) |
-| R5 | Maintenance measurement | `measure.py` implemented through version 27 (both views). One-repetition pilots at versions 14 to 18 were measured on a Linux host that expired on 2026-11-21; only the tables in MEASUREMENT.md remain. Version 23's K = 10 cross (`V3` alone) and version 27's (`V3` and `V12`, wide payloads; 8 of 8 timed pilots, 2026-12-08) are measured as one-repetition pilots, with [the comparison between them](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#against-the-version-23-cross); four uuid `--diagnostics` reruns of version 27 remain. Versions 20 to 22 (the `budgets` memory model) were never measured on their own. | [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md); [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md) |
+| R5 | Maintenance measurement | `measure.py` implemented through version 28 (three views; version 28 is not yet run). One-repetition pilots at versions 14 to 18 were measured on a Linux host that expired on 2026-11-21; only the tables in MEASUREMENT.md remain. Version 23's K = 10 cross (`V3` alone) and version 27's (`V3` and `V12`, wide payloads; 8 of 8 timed pilots, 2026-12-08) are measured as one-repetition pilots, with [the comparison between them](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#against-the-version-23-cross); four uuid `--diagnostics` reruns of version 27 remain. Versions 20 to 22 (the `budgets` memory model) were never measured on their own. | [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md); [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md) |
 
 ### Acceptance criteria
 
@@ -88,8 +91,8 @@ hold for any merged index or experiment sit one level up; each tier links the ti
 | [`crates/dbsp/src/trace/merged_index/`](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md) | The reusable machinery: key trie, encoders, folded keys, batches, `RunMerge`, `ScanSession`, generic readers |
 | [`sql-to-dbsp-compiler/SQL-compiler/`](../../../sql-to-dbsp-compiler/SQL-compiler/CLAUDE.md) | The `.mi` parser and validator, the Rust emitter and its flags, `SqlCircuit::build`, `GeneratedRustNames` |
 | [`sql-to-dbsp-compiler/experiments/`](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md) | Rules for any index and experiment: accounting, transaction order, general deltas, run placement |
-| [`.../experiments/merged-index-col/`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | COL's key and payload table, `schema.sql` (the union of eleven queries' columns, [col-columns.md](col-columns.md)), the shared owner derivation (`owners`), the one COL scan (`col_transaction`), the Q3 readers and routing hook, the Q12 readers (a second view of the same scan, no hook), regeneration of `generated.rs` |
-| [`.../experiments/col-ivm/`](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 driver, which maintains `V3` and `V12`: `reconstruction::prepare` (converts Q3's rows to COL's), `Pipeline`, `ManualIndex`, images, commands |
+| [`.../experiments/merged-index-col/`](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | COL's key and payload table, `schema.sql` (the union of eleven queries' columns, [col-columns.md](col-columns.md)), the shared owner derivation (`owners`), the one COL scan (`col_transaction`), the Q3 readers and routing hook, the Q12 readers (a second view of the same scan, no hook), the Q4 readers and closing hook (a third view, whose plan has an aggregate), the state of every COL view (`col_views`), regeneration of `generated.rs` |
+| [`.../experiments/col-ivm/`](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 driver, which maintains `V3`, `V12` and `V4`: `reconstruction::prepare` (converts Q3's rows to COL's), `Pipeline`, `ManualIndex`, images, commands |
 
 The Q3 driver's directory has siblings: [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md) (R5 definitions and
 the pending campaign), [NARROW-PAYLOAD-RESULTS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/NARROW-PAYLOAD-RESULTS.md) (the pilots of versions 14 to 23), [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md), [DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md)

@@ -161,3 +161,4 @@ sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - moved to TRASH/sql-to-
 sql-to-dbsp-compiler/experiments/q3-ivm-baseline/__pycache__ - deleted (safe: regenerable) - Regenerable build output and bytecode left by the col-ivm rename
 TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - restored to /Users/alicialyu/Local/feldera/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - found useful
 sql-to-dbsp-compiler/experiments/q3-ivm-baseline - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - Leftover of the col-ivm rename after its debug build was cleaned: generated circuit sources and plan.json (regenerable)
+sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - seed written by the first failing run of the q4 proptest (reader width bug, fixed)

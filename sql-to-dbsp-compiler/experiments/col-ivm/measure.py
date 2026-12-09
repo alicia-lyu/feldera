@@ -71,8 +71,13 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # maintain both, so `q3_ms` becomes `views_ms` (the combined view phase) and the profiler's
 # `profiled_cpu_ms.q3` becomes `.views`; each refresh gains `reader_counts` (per view and
 # reader: requests, filtered entries, keys kept, values taken). The view circuit's tables widen
-# and its native checkpoint gains V12's traces, and COL gains Q12's readers: new images.
-MEASUREMENT_VERSION = 27
+# and its native checkpoint gains V12's traces, and COL gains Q12's readers: new images. 28 adds
+# Q4's view `V4` as the third view (decided 2026-12-07 and 2026-12-08): the same one scan and one
+# transaction maintain all three, `views_ms` covers three views, and `reader_counts` gains V4's
+# three readers (`N+`, `D-`, `O+`). Native's view circuit gains V4's aggregate and its two
+# traces, the reconstructed circuit supplies the aggregate's two integrals from the index, and
+# COL gains Q4's readers: new images.
+MEASUREMENT_VERSION = 28
 # The pool's limit on the merges open at once under `budgets`, DBSP's default
 # (`--compaction-jobs`). Compaction memory is the pool alone: the runner does not offer the
 # driver's `--compaction-memory charge`, which is deferred until `budgets` has been measured.

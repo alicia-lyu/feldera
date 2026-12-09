@@ -20,7 +20,7 @@ Rules for any index and experiment: the root `CLAUDE.md` and `sql-to-dbsp-compil
 | Merging cursor | `run_merge.rs`: `RunMerge` |
 | Scan session | `session.rs` (tests in `session/`): `ScanSession`, `Pass`, `SessionCounts` |
 | Generic readers | `reader.rs` (tests in `reader/`) |
-| A query's transaction state | `transaction.rs`: `TransactionViews`, `Published`, `SessionReads`, `measure_collection`, `consolidate`, `multiply_weights` |
+| A query's transaction state | `transaction.rs`: `TransactionViews` (`partner` and, for keys that are not a delta snapshot, `partner_for_keys`), `Published`, `SessionReads`, `measure_collection`, `consolidate`, `multiply_weights` |
 | Test helpers | `testing.rs` (`check_against_trie` ties the generated fold constants to the trie) |
 
 ## The key trie
@@ -126,8 +126,8 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 
 | Symbol | Role |
 | --- | --- |
-| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07) |
-| `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or the output of a join that the index-specific hook evaluates during the scan (`Reader::request`) |
+| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07); `REQUEST_PATH_STREAM`, for a reader with neither a partner nor a driving stream, to give its request width (Q4's `D⁻`, decision of 2026-12-08) |
+| `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or requests that the index-specific hook computes during the scan (`Reader::request`): the output of a join (Q3's `L⁻`) or the orders that two sources mention (Q4's `D⁻`) |
 | `Delta<R>` | The driving delta; owned by the caller of `build_deltas`; `into_batch` moves it out |
 | `capture` | Reads `Dlt` once: touched groups, requests (through `DeltaReader`, implemented by `Reader`), and one decode per payload of each stream that some reader drives or reads in the after state; returns the decoded entries in `Captured` |
 | `build_deltas` | After the scan: consumes the decoded entries one at a time into the driving deltas (`DeltaSink`, implemented by `Delta`) |
@@ -147,7 +147,7 @@ before and after state is generic since measurement version 26 (decision of 2026
 reader needs no hook, since `route` gives it `Old`'s values and `Dlt`'s. An index-specific hook is
 needed only where rows are combined by a join rather than copied. Q3's hook (`Q3Query::visit` in
 `merged-index-col/src/q3.rs`) computes `J` (the customer after times the order after, and `ΔJ`);
-MI_P's Q14 and COL's Q12 need none. Decided 2026-12-07: such terms over intermediate results stay
+MI_P's Q14 and COL's Q12 need none. COL's Q4 has a hook that closes its parent after the last child (`merged-index-col/src/q4.rs`, with `ColQuery::finish`). Decided 2026-12-07: such terms over intermediate results stay
 hand-written in the query's hook ([decisions.md](../../../../../docs/design/merged-index/decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook)).
 
 ## Test filters

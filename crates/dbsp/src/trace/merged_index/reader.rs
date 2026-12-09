@@ -135,6 +135,12 @@ pub trait ReaderDefinition {
 
     const DRIVING_DELTA: DrivingDelta;
 
+    /// A stream whose path gives the width of a request prefix, for a reader that has neither a
+    /// partner stream nor a driving stream (a hook-built partner whose requests the hook
+    /// computes, such as Q4's `D⁻`). Any stream on the path to the request node will do; it is
+    /// ignored when the reader has a partner or a driving stream.
+    const REQUEST_PATH_STREAM: Option<u8> = None;
+
     /// Whether [`requests_row`](Self::requests_row) can say no. A reader that
     /// keeps every row leaves it `false`, so the capture unfolds no driving row
     /// for it.
@@ -496,8 +502,11 @@ impl<R: ReaderDefinition> Reader<R> {
                 ));
             }
         }
-        let request_width = partner_width.or(delta_width).ok_or(
-            "a reader needs a partner stream or a driving stream to know its request width",
+        let path_width = R::REQUEST_PATH_STREAM
+            .map(|stream| trie.prefix_width(stream, R::REQUEST_DEPTH))
+            .transpose()?;
+        let request_width = partner_width.or(delta_width).or(path_width).ok_or(
+            "a reader needs a partner stream, a driving stream, or a request path stream to know its request width",
         )?;
         Ok(Self {
             request_width,

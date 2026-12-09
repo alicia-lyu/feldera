@@ -4,6 +4,8 @@ mod diagnostics;
 mod measurement;
 #[cfg(test)]
 mod q12_reference;
+#[cfg(test)]
+mod q4_reference;
 #[cfg(feature = "merged-index")]
 mod reconstruction;
 mod run_counts;
@@ -53,9 +55,13 @@ use feldera_types::checkpoint::CheckpointMetadata;
 use feldera_types::config::{CompactionMemory, MemoryModel};
 use feldera_types::program_schema::SqlIdentifier;
 #[cfg(feature = "merged-index")]
+use merged_index_col::col_views::{ColViews, Collection, NamedReaderCounts, SessionReads};
+#[cfg(feature = "merged-index")]
 use merged_index_col::q12::Q12DrivingDeltas;
 #[cfg(feature = "merged-index")]
-use merged_index_col::q3::{Collection, DrivingDeltas, NamedReaderCounts, Q3State, SessionReads};
+use merged_index_col::q3::DrivingDeltas;
+#[cfg(feature = "merged-index")]
+use merged_index_col::q4::Q4DrivingDeltas;
 #[cfg(feature = "merged-index")]
 use reconstruction::{ManualIndex, OrphanLines};
 use serde_json::{json, Value};
@@ -184,6 +190,35 @@ impl Q12Row {
     }
 }
 
+/// A row of `V4`, Q4's view: the orders that have a late line, with the columns that the
+/// residual query reads (its date window and its count per priority).
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q4Row {
+    order_key: i64,
+    order_date: String,
+    order_priority: String,
+}
+
+impl ViewRow for Q4Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            order_key: integer(row, "o_orderkey")?,
+            order_date: string(row, "o_orderdate")?,
+            order_priority: string(row, "o_orderpriority")?,
+        })
+    }
+}
+
+impl Q4Row {
+    fn new(o: &Order) -> Self {
+        Self {
+            order_key: o.key,
+            order_date: o.date.clone(),
+            order_priority: o.priority.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     customers: HashMap<i64, Customer>,
@@ -216,6 +251,22 @@ impl Reference {
             }
             if let Some(order) = self.orders.get(&line.order_key) {
                 *result.entry(Q12Row::new(order, line)).or_default() += 1;
+            }
+        }
+        result
+    }
+
+    /// `V4`: the orders that have a line committed before it was received, each once however
+    /// many such lines it has (an `EXISTS`). Dates are ISO strings, so lexicographic order is
+    /// date order.
+    fn evaluate_q4(&self) -> BTreeMap<Q4Row, i64> {
+        let mut result = BTreeMap::new();
+        for line in self.lines.values() {
+            if line.commit_date >= line.receipt_date {
+                continue;
+            }
+            if let Some(order) = self.orders.get(&line.order_key) {
+                result.insert(Q4Row::new(order), 1);
             }
         }
         result
@@ -427,7 +478,7 @@ struct Pipeline {
     #[cfg(feature = "merged-index")]
     orphans: OrphanLines,
     #[cfg(feature = "merged-index")]
-    q3_state: Q3State,
+    q3_state: ColViews,
     /// How the view phase's scan session passes untouched groups. The driver always seeks;
     /// `Pass::Step` is the tests' oracle (`transcripts_do_not_depend_on_the_session_pass`).
     #[cfg(feature = "merged-index")]
@@ -457,7 +508,7 @@ impl Pipeline {
     #[cfg_attr(not(feature = "merged-index"), allow(unused_variables))]
     fn new(config: CircuitConfig, index_prefix_filter: bool) -> Result<Self> {
         #[cfg(feature = "merged-index")]
-        let q3_state = Q3State::default();
+        let q3_state = ColViews::default();
         let base_constructor = CircuitConstructor::new(|circuit: &mut RootCircuit| {
             q3_base_circuit::circuit::SqlCircuit::build(circuit).map_err(anyhow::Error::from)
         });
@@ -504,7 +555,7 @@ impl Pipeline {
         view.circuit.enable_cpu_profiler()?;
         // The index is secondary storage of the base relations: its upkeep is base maintenance
         // (its thread binds the runtime's buffer cache). The view circuit reads it only through
-        // the snapshots that `Q3State` publishes.
+        // the snapshots that `ColViews` publishes.
         #[cfg(feature = "merged-index")]
         let index = ManualIndex::new(base.circuit.runtime(), index_prefix_filter)?;
         #[cfg(feature = "merged-index")]
@@ -639,14 +690,24 @@ impl Pipeline {
 
     /// Hands the prepared transaction delta to the view circuit: the part of `delta_ms` after
     /// the collection (phase A's part is in the `Collection` that `collect_groups` returned).
-    fn build_view_delta(&self, driving: DrivingDeltas, q12: Q12DrivingDeltas) -> Result<()> {
-        self.feed_driving_deltas(driving, q12)
+    fn build_view_delta(
+        &self,
+        driving: DrivingDeltas,
+        q12: Q12DrivingDeltas,
+        q4: Q4DrivingDeltas,
+    ) -> Result<()> {
+        self.feed_driving_deltas(driving, q12, q4)
     }
 
-    /// Hands the driving deltas of both views, which the collection moved out of `Q3State`, to
-    /// the view circuit's input handles.
-    fn feed_driving_deltas(&self, driving: DrivingDeltas, q12: Q12DrivingDeltas) -> Result<()> {
-        self.view_inputs.set(driving, q12);
+    /// Hands the driving deltas of the three views, which the collection moved out of `ColViews`,
+    /// to the view circuit's input handles.
+    fn feed_driving_deltas(
+        &self,
+        driving: DrivingDeltas,
+        q12: Q12DrivingDeltas,
+        q4: Q4DrivingDeltas,
+    ) -> Result<()> {
+        self.view_inputs.set(driving, q12, q4);
         Ok(())
     }
 }
@@ -761,10 +822,10 @@ struct Measurements {
     /// it, and acquiring the snapshots (reconstructed mode). The index is base storage, so this
     /// is a part of `base_ms`.
     index: Duration,
-    /// The view circuit's transaction, for both views: delta accumulation, the joins, `V3` and
-    /// `V12`. In reconstructed mode it starts with the scan session's one collection of the
-    /// touched groups. The transaction delta's preparation (`delta`) is not in it. The two
-    /// views run in one transaction, so their time cannot be split.
+    /// The view circuit's transaction, for the three views: delta accumulation, the joins, the
+    /// aggregate, `V3`, `V12`, and `V4`. In reconstructed mode it starts with the scan session's
+    /// one collection of the touched groups. The transaction delta's preparation (`delta`) is
+    /// not in it. The views run in one transaction, so their time cannot be split.
     view_circuit: Duration,
     discovery: Duration,
     publication_cleanup: Duration,
@@ -780,6 +841,10 @@ struct Measurements {
     v12_delta_positive: Option<i64>,
     v12_delta_negative: Option<i64>,
     v12_view_rows: Option<i64>,
+    /// The same three, for `V4`.
+    v4_delta_positive: Option<i64>,
+    v4_delta_negative: Option<i64>,
+    v4_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions, by view and reader name
     /// (reconstructed mode; measurement version 27).
     #[cfg(feature = "merged-index")]
@@ -851,6 +916,10 @@ fn transact_inner(
     let before_q12 = state
         .as_ref()
         .map(|state| state.evaluate_q12())
+        .unwrap_or_default();
+    let before_q4 = state
+        .as_ref()
+        .map(|state| state.evaluate_q4())
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -958,8 +1027,9 @@ fn transact_inner(
         let collection = view_started.elapsed().saturating_sub(delta_preparation);
         delta += delta_preparation;
         let delta_started = Instant::now();
-        let delta_result = collection_result
-            .and_then(|collection| pipeline.build_view_delta(collection.driving, collection.q12));
+        let delta_result = collection_result.and_then(|collection| {
+            pipeline.build_view_delta(collection.q3, collection.q12, collection.q4)
+        });
         delta += delta_started.elapsed();
         let transaction_started = Instant::now();
         let transaction_result = delta_result.and_then(|()| {
@@ -1044,6 +1114,7 @@ fn transact_inner(
         update_reference(state, change);
         let after = state.evaluate();
         let after_q12 = state.evaluate_q12();
+        let after_q4 = state.evaluate_q4();
         let (positive, negative) = check_view(pipeline, "V3", &before, &after)?;
         *stats.delta_positive.get_or_insert(0) += positive;
         *stats.delta_negative.get_or_insert(0) += negative;
@@ -1052,6 +1123,10 @@ fn transact_inner(
         *stats.v12_delta_positive.get_or_insert(0) += positive;
         *stats.v12_delta_negative.get_or_insert(0) += negative;
         stats.v12_view_rows = Some(after_q12.values().sum());
+        let (positive, negative) = check_view(pipeline, "V4", &before_q4, &after_q4)?;
+        *stats.v4_delta_positive.get_or_insert(0) += positive;
+        *stats.v4_delta_negative.get_or_insert(0) += negative;
+        stats.v4_view_rows = Some(after_q4.values().sum());
     } else {
         let cleanup_started = Instant::now();
         for name in VIEWS {
@@ -1073,7 +1148,7 @@ fn transact_inner(
 }
 
 /// The view circuit's output views, in the order the report and the transcripts list them.
-const VIEWS: [&str; 2] = ["V3", "V12"];
+const VIEWS: [&str; 3] = ["V3", "V12", "V4"];
 
 /// Checks one view's emitted delta and materialized state against the independent join
 /// (`before` and `after` are the reference's evaluation of that view around the transaction).
@@ -1223,7 +1298,7 @@ fn run_view(pipeline: &mut Pipeline, net_delta: Change, stepped: bool) -> Result
     {
         drop(net_delta);
         let collection = pipeline.collect_groups()?;
-        pipeline.build_view_delta(collection.driving, collection.q12)?;
+        pipeline.build_view_delta(collection.q3, collection.q12, collection.q4)?;
         if stepped {
             pipeline.view.circuit.start_transaction()?;
             for _ in 0..3 {
@@ -3047,7 +3122,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 27,
+        "measurement_version": 28,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -3776,6 +3851,8 @@ mod general_delta_tests {
         let (mut moves_with_lines, mut orphan_lines_seen) = (0, 0);
         // Transactions after which `V12` was not empty, and in which it changed.
         let (mut v12_nonempty, mut v12_changed) = (0, 0);
+        // The same for `V4`.
+        let (mut v4_nonempty, mut v4_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
@@ -3802,14 +3879,18 @@ mod general_delta_tests {
                     .filter(|(order, _)| !state.orders.contains_key(order))
                     .count();
                 v12_nonempty += usize::from(stats.v12_view_rows.is_some_and(|rows| rows > 0));
+                v4_nonempty += usize::from(stats.v4_view_rows.is_some_and(|rows| rows > 0));
             }
             assert_eq!(stats.transactions, 30);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
+            v4_changed += usize::from(stats.v4_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
         assert!(v12_nonempty > 0, "V12 was never populated");
         assert!(v12_changed > 0, "V12 never changed");
+        assert!(v4_nonempty > 0, "V4 was never populated");
+        assert!(v4_changed > 0, "V4 never changed");
         Ok(())
     }
 }
@@ -3896,13 +3977,21 @@ mod reconstructed_tests {
         )?;
         assert_eq!(stats.view_rows, Some(1));
         assert_eq!(stats.transactions, 5);
-        // The view circuit has no historical join traces (the check covers `V12`'s join too, which
-        // is in the same graph), and the base circuit has no joins.
+        // The view circuit has no historical join traces (the check covers `V12`'s and `V4`'s
+        // joins too, which are in the same graph) and no aggregate traces, and the base circuit
+        // has no joins.
         let graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!graph.contains("shard_accumulate_trace"));
         assert!(graph.contains("JoinTrace"));
-        // The three joins read their partners from readers: `J`, `V3`'s and `V12`'s.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 3);
+        // The four joins read their partners from readers: `J`, `V3`'s, `V12`'s, and `V4`'s,
+        // and `V4`'s aggregate reads its two integrals from readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 4);
+        assert_eq!(
+            graph
+                .matches("aggregate_linear_with_snapshot_readers")
+                .count(),
+            1
+        );
         let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!base_graph.contains("JoinTrace"));
         Ok(())
@@ -4483,7 +4572,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 27);
+        assert_eq!(output["measurement_version"], 28);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -4650,7 +4739,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 27);
+        assert_eq!(output["measurement_version"], 28);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -5469,6 +5558,7 @@ mod native_worked_transaction_tests {
     /// | `ΔL ⋈ J` after the insert | 2 | 4 | 7 | 6 |
     /// | `ΔJ ⋈ L` before the insert (swapped: L drives and ΔJ is sought) | 2 | 4 | 13 | 13 |
     /// | `V12`'s joins, together | 0 | 2 | 2 | 2 |
+    /// | `V4`'s aggregate and join, together | 4 | 7 | 8 | 8 |
     ///
     /// J's `plus`, and the sought `ΔJ`, compute the view change from the circuit's own
     /// intermediate results; the rest read the old state and the transaction's delta.
@@ -5477,7 +5567,11 @@ mod native_worked_transaction_tests {
     /// are the earlier tally of `V3`'s operators, unchanged; the last row is the reads that the
     /// totals gained when `V12` joined the circuit (the same transaction: its lines fail Q12's
     /// predicate, so no join probes a trace), not itemized by operator.
-    const OPERATOR_TALLY: [OperatorReads; 6] = [
+    ///
+    /// The view circuit also maintains `V4` since measurement version 28. The last row is the
+    /// reads that the totals gained when `V4` joined the circuit (the same transaction), not
+    /// itemized by operator.
+    const OPERATOR_TALLY: [OperatorReads; 7] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -5513,6 +5607,12 @@ mod native_worked_transaction_tests {
             keys: 2,
             values: 2,
             weights: 2,
+        },
+        OperatorReads {
+            probes: 4,
+            keys: 7,
+            values: 8,
+            weights: 8,
         },
     ];
 
@@ -5568,17 +5668,17 @@ mod native_worked_transaction_tests {
         assert_eq!(
             tally_totals(),
             Totals {
-                probes: 7,
-                keys: 18,
-                values: 43,
-                weights: 40
+                probes: 11,
+                keys: 25,
+                values: 51,
+                weights: 48
             }
         );
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
-    /// memory reads and nothing is decoded. The seven probes are seeks; the tally's sums are 7
-    /// seeks and 18 key, 43 value, and 40 weight reads.
+    /// memory reads and nothing is decoded. The eleven probes are seeks; the tally's sums are 11
+    /// seeks and 25 key, 51 value, and 48 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -5586,10 +5686,10 @@ mod native_worked_transaction_tests {
         assert_eq!(
             reads,
             RunReads {
-                seeks: 7,
-                memory_key_reads: 18,
-                memory_value_reads: 43,
-                memory_weight_reads: 40,
+                seeks: 11,
+                memory_key_reads: 25,
+                memory_value_reads: 51,
+                memory_weight_reads: 48,
                 ..RunReads::default()
             }
         );
@@ -5599,10 +5699,11 @@ mod native_worked_transaction_tests {
     /// A 1 MiB target, with the wait for high pressure. The totals are the tally's, as in the
     /// default arm, because the cursors make the same probes and passes. What differs is where
     /// the reads go, which the test prints and does not force: the runtime's pressure puts the
-    /// runs wherever it does. When every run is in a file, the reads are decodes, and one of the
-    /// seven probes is answered by a run's filter, which counts a filtered probe and no seek
-    /// (6 seeks and 1 filtered probe); the test pins that split only then. The filtered probe is
-    /// ΔL's o5 into J's old run, which has no entry of o5.
+    /// runs wherever it does. When every run is in a file, the reads are decodes, and four of
+    /// the eleven probes are answered by a run's filter, which counts a filtered probe and no
+    /// seek (7 seeks and 4 filtered probes); the test pins that split only then. One filtered
+    /// probe is ΔL's o5 into J's old run, which has no entry of o5; the other three came with
+    /// `V4`'s operators (the run counts the split, not which operator's probe a filter answered).
     #[test]
     fn worked_transaction_pressured_arm() -> Result<()> {
         let (reads, pressures, _files) = run_arm(Arm::Pressured)?;
@@ -5616,11 +5717,11 @@ mod native_worked_transaction_tests {
             assert_eq!(
                 reads,
                 RunReads {
-                    seeks: 6,
-                    filtered_probes: 1,
-                    key_decodes: 18,
-                    value_decodes: 43,
-                    weight_decodes: 40,
+                    seeks: 7,
+                    filtered_probes: 4,
+                    key_decodes: 25,
+                    value_decodes: 51,
+                    weight_decodes: 48,
                     ..RunReads::default()
                 }
             );
@@ -5694,7 +5795,7 @@ mod session_worked_transaction_tests {
 
                 // The view circuit takes the same readers' driving deltas, and `V3` must be the
                 // independent join of the new state.
-                pipeline.build_view_delta(collection.driving, collection.q12)?;
+                pipeline.build_view_delta(collection.q3, collection.q12, collection.q4)?;
                 pipeline.view.circuit.transaction()?;
                 let session = pipeline.q3_state.finish().map_err(anyhow::Error::msg)?;
                 let output = pipeline

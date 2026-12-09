@@ -42,6 +42,30 @@ not sample the partner. Its calls on the partner batch, and its reader callback,
 the `RequestedSlice` read owner. Tests: filter `supplied_snapshot_join` (also covers a delta that a
 source emits at the flush).
 
+## Aggregate with supplied snapshot readers
+
+`dyn_aggregate_linear_with_snapshot_readers` (`src/operator/dynamic/aggregate.rs`, typed wrapper
+`aggregate_linear_postprocess_with_snapshot_readers` in `mono.rs`) is the same kind of component
+swap for `aggregate_linear`, which is `weigh` followed by `aggregate`, that is `AggregateIncremental`
+followed by `Upsert`. It builds DBSP's own three operators and replaces the two traces they read:
+
+- `AggregateIncremental::with_snapshot_reader` supplies the aggregate's input integral (the total
+  weight per key, after the step). The reader gets the complete delta of the weighed input.
+- `Upsert::with_snapshot_reader` supplies the output integral before the step. The reader gets the
+  step's upserts (`UpsertedKeys` in the typed wrapper). `Upsert` no longer needs a `Trace`, only a
+  batch reader with a snapshot.
+- Both trace streams become empty placeholders, so the operators keep their scheduling and the
+  circuit holds no state. The reads of each snapshot, and the reader callback, count under the
+  `RequestedSlice` read owner (`ReadOwnerCursor`).
+- The weighed input is an indexed Z-set with one erased unit value per key (`dyn_weigh_generic` no
+  longer requires `DynUnit` values; `WeightedCount` counts any value type), and the weights are
+  `ZWeight`s, so that a merged-index reader's partner batch (an `OrdIndexedZSet`) is the
+  aggregate's trace batch with no conversion.
+
+`TransactionViews::partner_for_keys` is `partner` for keys that are not a delta snapshot (the
+upserts). Tests: filter `supplied_snapshot_aggregate` (a proptest against the native operator with
+the true integrals, and the read owner).
+
 ## Run counters
 
 - `RunReads` (`src/trace/cursor/run_reads.rs`): per-thread seeks, filtered probes (exact probes that
@@ -248,5 +272,5 @@ From the repository root, `cargo +1.96.1 test --offline -p dbsp --lib <filter>`:
 - `merged_index` and its sub-filters (see the merged-index CLAUDE.md);
 - `memtable` (the spine memtable);
 - `budgets`, `no_fill`, `memory_pressure`, `reservation`, `charged`, `compaction_jobs` (the memory model and its compaction memory);
-- `supplied_snapshot_join`, `run_reads`, `read_owner_cursor`;
+- `supplied_snapshot_join`, `supplied_snapshot_aggregate`, `run_reads`, `read_owner_cursor`;
 - `init_circuits`, `separate_runtimes_miss_each_others_blocks`.

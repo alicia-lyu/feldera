@@ -29,12 +29,15 @@ use crate::{
     TypedBox, ZWeight,
     algebra::MulByRef,
     circuit::{WithClock, adaptive_joins_enabled},
-    dynamic::{DowncastTrait, DynData, DynUnit, DynWeight, Erase},
+    dynamic::{DowncastTrait, DynData, DynOpt, DynPairs, DynUnit, DynWeight, Erase},
     operator::{
         Aggregator,
         dynamic::{
             MonoIndexedZSet,
-            aggregate::{DynAggregatorImpl, IncAggregateFactories, IncAggregateLinearFactories},
+            aggregate::{
+                DynAggregatorImpl, IncAggregateFactories, IncAggregateLinearFactories,
+                SnapshotAggregateLinearFactories,
+            },
             controlled_filter::ControlledFilterFactories,
             distinct::{DistinctFactories, HashDistinctFactories},
             join::{AntijoinFactories, JoinFactories},
@@ -46,6 +49,39 @@ use crate::{
     typed_batch::{SpineSnapshot, TypedBatch},
     utils::Tup2,
 };
+
+/// The keys of the upserts that an aggregate hands its output reader
+/// ([`Stream::aggregate_linear_postprocess_with_snapshot_readers`]): a typed view of the
+/// operator's own vector, which costs nothing until the reader walks it.
+pub struct UpsertedKeys<'a, K> {
+    upserts: &'a DynPairs<DynData, DynOpt<DynData>>,
+    keys: std::marker::PhantomData<fn() -> K>,
+}
+
+impl<'a, K: DBData> UpsertedKeys<'a, K> {
+    fn new(upserts: &'a DynPairs<DynData, DynOpt<DynData>>) -> Self {
+        Self {
+            upserts,
+            keys: std::marker::PhantomData,
+        }
+    }
+
+    /// The number of keys.
+    pub fn len(&self) -> usize {
+        self.upserts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.upserts.is_empty()
+    }
+
+    /// The keys, ascending.
+    pub fn iter(&self) -> impl Iterator<Item = &K> + '_ {
+        self.upserts
+            .dyn_iter()
+            .map(|upsert| upsert.fst().downcast_checked::<K>())
+    }
+}
 
 impl<K, V> Stream<RootCircuit, OrdIndexedZSet<K, V>>
 where
@@ -127,6 +163,65 @@ where
                 }),
                 Box::new(move |w, out| unsafe {
                     *out.downcast_mut::<OV>() = of(take(w.downcast_mut::<A>()))
+                }),
+            )
+            .typed()
+    }
+
+    /// [`Self::aggregate_linear_postprocess`] with the state of its two integrals supplied
+    /// by readers, in place of the traces that the aggregate keeps: its input integral and the
+    /// output integral that its upsert reads (see
+    /// [`Stream::dyn_aggregate_linear_with_snapshot_readers`]).
+    ///
+    /// `f` weighs each input row (the weights are `ZWeight`s, so a count is `|_| 1`) and `of`
+    /// turns a key's total into its output value. The aggregate sums the weights per key, so the
+    /// supplied input integral is one row `(key, ())` per key, whose weight is that sum after the
+    /// step.
+    ///
+    /// * `read_input_after` gets the delta of the weighed input and returns the integral after
+    ///   the step, at least at the delta's keys.
+    /// * `read_output_before` gets the keys of the step's upserts ([`UpsertedKeys`]) and returns
+    ///   the output before the step at those keys.
+    ///
+    /// Each reader's snapshot is read under the requested-slice read owner, and the caller keeps
+    /// the state behind it valid through the flush.
+    #[track_caller]
+    pub fn aggregate_linear_postprocess_with_snapshot_readers<F, OF, OV, RI, RO>(
+        &self,
+        f: F,
+        of: OF,
+        read_input_after: RI,
+        read_output_before: RO,
+    ) -> Stream<RootCircuit, OrdIndexedZSet<K, OV>>
+    where
+        OV: DBData,
+        F: Fn(&V) -> ZWeight + Clone + 'static,
+        OF: Fn(ZWeight) -> OV + Clone + 'static,
+        RI: Fn(&SpineSnapshot<OrdIndexedZSet<K, ()>>) -> SpineSnapshot<OrdIndexedZSet<K, ()>>
+            + 'static,
+        RO: Fn(&UpsertedKeys<'_, K>) -> SpineSnapshot<OrdIndexedZSet<K, OV>> + 'static,
+    {
+        let factories = SnapshotAggregateLinearFactories::<MonoIndexedZSet, MonoIndexedZSet>::new::<
+            K,
+            (),
+            ZWeight,
+            OV,
+        >();
+
+        self.inner()
+            .dyn_aggregate_linear_with_snapshot_readers(
+                &factories,
+                Box::new(move |_k, v, r: &DynZWeight, acc: &mut DynZWeight| unsafe {
+                    **acc = f(v.downcast::<V>()).mul_by_ref(&**r)
+                }),
+                Box::new(move |w: &mut DynZWeight, out: &mut DynData| unsafe {
+                    *out.downcast_mut::<OV>() = of(**w)
+                }),
+                Box::new(move |delta| {
+                    read_input_after(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                Box::new(move |upserts| {
+                    read_output_before(&UpsertedKeys::new(upserts)).into_inner()
                 }),
             )
             .typed()

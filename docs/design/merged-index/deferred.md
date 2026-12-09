@@ -15,9 +15,9 @@ The designs and work items here are not implemented. None is a prerequisite for 
 The R3 implementation (see [reconstruction.md](reconstruction.md)) uses no single owner and no atomic append-and-publish step in the circuit. The driver-side `ManualIndex` appends to the Customer–Orders–Lineitem (COL) merged index on a DBSP auxiliary thread, outside the circuit. For each transaction it:
 
 1. appends the transaction delta, which yields `Old` and `Dlt`;
-2. publishes both through `Q3State::publish` and fills the typed readers with `Q3State::collect`;
+2. publishes both through `ColViews::publish` and fills the typed readers with `ColViews::collect`;
 3. runs the DBSP transaction, whose supplied-snapshot join calls its readers once, at the commit flush;
-4. calls `Q3State::finish`.
+4. calls `ColViews::finish`.
 
 `publish` refuses a second publish before `finish`, so one publish covers exactly one transaction. The protocol below is a stronger design: it makes publication, completion, and failure recovery part of a single owner's contract. R3 does not implement it. Where the two disagree, the code and [reconstruction.md](reconstruction.md) govern.
 
@@ -350,7 +350,7 @@ Can one circuit maintain the base relations, the intermediate views, and the fin
 
 ### Why the prototype cannot
 
-`ManualIndex` is maintained outside the circuit and read through snapshots published before each transaction (`Q3State::publish`). Its update must therefore be computed before the step starts, from data the driver already has.
+`ManualIndex` is maintained outside the circuit and read through snapshots published before each transaction (`ColViews::publish`). Its update must therefore be computed before the step starts, from data the driver already has.
 
 ### Why stacking needs more
 
@@ -379,7 +379,7 @@ The Catalog has no batch insert, and its input handles hide the typed `ZSetHandl
 - **Option 2: no JSON.** Return the view circuit's existing typed input handles (`handle_s0` to `handle_s2`, already created in Catalog-mode generated code) beside its Catalog. Generation needs either a post-process step in `generate.sh` or a "Catalog plus input handles" mode in `ToRustVisitor.preorder(DBSPCircuit)` with a `CompilerOptions` flag and a test. The driver gets a typed view feeder (`ZSetHandle::push(tuple, ±1)`), and `DeleteStyle::WholeRow` goes away. The base circuit stays in Catalog mode, and the view keeps its Catalog for V verification, `storage_evidence`, `finish_loading` and the checkpoint test.
 - **Not recommended: plain `--handles`.** It drops the Catalog, which breaks V verification, storage evidence, loading and the checkpoint test, and it drops the base circuit's tables-as-outputs.
 
-Unaffected under both options: `reconstruction::prepare`, `merged-index-col` `q3.rs`, `Q3State`, the `verify.sh` transcript comparison, `measure.py`, `summarize.py` (which keeps `forward_ms`), and the COL `generated.rs`. The "as JSON" wording in col-ivm's MEASUREMENT.md and CIRCUIT.md (formerly RESULTS.md, measurement.md, and WORKFLOW.md) would need updating.
+Unaffected under both options: `reconstruction::prepare`, `merged-index-col` `q3.rs`, `ColViews`, the `verify.sh` transcript comparison, `measure.py`, `summarize.py` (which keeps `forward_ms`), and the COL `generated.rs`. The "as JSON" wording in col-ivm's MEASUREMENT.md and CIRCUIT.md (formerly RESULTS.md, measurement.md, and WORKFLOW.md) would need updating.
 
 ## Decode only the requested columns
 

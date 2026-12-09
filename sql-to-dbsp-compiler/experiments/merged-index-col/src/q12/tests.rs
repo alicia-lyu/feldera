@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use super::*;
 use crate::{
-    build_batch, col_transaction::ColTransaction, prefix_custkey_orderkey, q3::Q3Query,
-    CustomerByCustkeyKey, CustomerByCustkeyPayload, LineitemByCustkeyOrderkeyLinenumberKey,
-    LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
-    OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    build_batch, col_transaction::ColTransaction, col_views::ColViews, prefix_custkey_orderkey,
+    q3::Q3Query, CustomerByCustkeyKey, CustomerByCustkeyPayload,
+    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
+    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
 };
 use dbsp::{
     dynamic::{DowncastTrait, DynData},
@@ -92,8 +92,8 @@ fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
     Arc::new(build_batch(rows).unwrap())
 }
 
-fn checked_state() -> Q3State {
-    let state = Q3State::default();
+fn checked_state() -> ColViews {
+    let state = ColViews::default();
     state.enable_contract_check();
     state
 }
@@ -156,7 +156,7 @@ type V12Row = (i64, Q12LineValue, Tup1<SqlString>);
 
 /// `ΔV12 = ΔO ⋈ σ(L⁻) + O⁺ ⋈ σ(ΔL)`, evaluated over the collected readers and the driving
 /// deltas, as the circuit's join does, with zero sums dropped.
-fn delta_v12(state: &Q3State, driving: Q12DrivingDeltas) -> Result<BTreeMap<V12Row, i64>, String> {
+fn delta_v12(state: &ColViews, driving: Q12DrivingDeltas) -> Result<BTreeMap<V12Row, i64>, String> {
     let orders_delta = tuples(&driving.orders);
     // The circuit filters `ΔL` before its join, so `O⁺` is read for the passing lines only.
     let lines_delta: Vec<_> = tuples(&driving.lines)
@@ -716,21 +716,21 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
             reader_state(&q12_readers.lines),
             "{pass:?}: Q12 L-"
         );
-        let (q3_readers, _) = q3.into_collected(q12_readers).unwrap();
+        let (q3_readers, _) = q3.into_collected().unwrap();
         assert_eq!(
-            reader_state(&shared_readers.customers),
+            reader_state(&shared_readers.q3.customers),
             reader_state(&q3_readers.customers)
         );
         assert_eq!(
-            reader_state(&shared_readers.orders),
+            reader_state(&shared_readers.q3.orders),
             reader_state(&q3_readers.orders)
         );
         assert_eq!(
-            reader_state(&shared_readers.joined),
+            reader_state(&shared_readers.q3.joined),
             reader_state(&q3_readers.joined)
         );
         assert_eq!(
-            reader_state(&shared_readers.lines),
+            reader_state(&shared_readers.q3.lines),
             reader_state(&q3_readers.lines)
         );
         drop(views);

@@ -17,11 +17,11 @@
 //!    (through its readers), and the decoded entries of the streams that some
 //!    reader drives or reads in the after state.
 //! 2. For each touched group, in key order, every key of `Old` or `Dlt`:
-//!    [`ColQuery::visit`] of each query.
+//!    [`ColQuery::visit`] of each query, then [`ColQuery::finish`] after the last group.
 //! 3. [`build_deltas`] consumes the decoded entries into the queries' driving
 //!    deltas.
 //!
-//! Q3 and Q12 are the queries so far ([`crate::q3`], [`crate::q12`]).
+//! Q3, Q12, and Q4 are the queries so far ([`crate::q3`], [`crate::q12`], [`crate::q4`]).
 
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,13 @@ pub trait ColQuery {
     /// A position of the group: a key of `Old`, of `Dlt`, or of both. The query
     /// takes its own steps, then routes the position to its readers.
     fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String>;
+
+    /// The scan is over: no position follows. A query that acts at the end of a group of
+    /// positions (Q4's order, which ends after its last line) closes the last one here. Most
+    /// queries take no step.
+    fn finish(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What a scan did.
@@ -126,6 +133,9 @@ impl<C> ColTransaction<C> {
                 }
                 session.step();
             }
+        }
+        for query in queries.iter_mut() {
+            query.finish()?;
         }
         let counts = SessionCounts {
             payload_decodes_dlt: captured.payload_decodes_dlt,

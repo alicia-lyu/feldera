@@ -1,6 +1,6 @@
 use crate::{
-    Circuit, DBData, Stream, Timestamp, ZWeight,
-    algebra::{AddAssignByRef, HasOne, HasZero, IndexedZSet, PartialOrder, ZTrace},
+    Circuit, DBData, DynZWeight, Stream, Timestamp, ZWeight,
+    algebra::{AddAssignByRef, HasOne, HasZero, IndexedZSet, PartialOrder, ZBatchReader},
     circuit::{
         OwnershipPreference, Scope, WithClock,
         circuit_builder::register_replay_stream,
@@ -15,8 +15,10 @@ use crate::{
         },
         trace::{DelayedTraceId, TraceBounds},
     },
+    storage::attribution::Component,
     trace::{
-        Batch, BatchFactories, BatchReader, BatchReaderFactories, Builder, Cursor, TupleBuilder,
+        Batch, BatchFactories, BatchReader, BatchReaderFactories, Builder, Cursor, SpineSnapshot,
+        TupleBuilder, cursor::ReadOwnerCursor, spine_async::WithSnapshot, with_read_owner,
     },
 };
 use std::{borrow::Cow, marker::PhantomData, ops::Neg};
@@ -165,14 +167,23 @@ where
     }
 }
 
+/// Supplies the output collection's state before an update, in place of the delayed trace, for
+/// the keys of the upserts it is given ([`Upsert::with_snapshot_reader`]).
+pub type UpsertSnapshotReader<T> = Box<
+    dyn Fn(
+        &DynPairs<<T as BatchReader>::Key, DynOpt<<T as BatchReader>::Val>>,
+    ) -> SpineSnapshot<<T as WithSnapshot>::Batch>,
+>;
+
 pub struct Upsert<T, B, C>
 where
     B: Batch,
-    T: BatchReader,
+    T: BatchReader + WithSnapshot,
 {
     batch_factories: B::Factories,
     clock: C,
     bounds: TraceBounds<T::Key, T::Val>,
+    snapshot_reader: Option<UpsertSnapshotReader<T>>,
 
     // Input batch sizes.
     input_batch_stats: BatchSizeStats,
@@ -186,7 +197,7 @@ where
 impl<T, B, C> Upsert<T, B, C>
 where
     B: Batch,
-    T: BatchReader,
+    T: BatchReader + WithSnapshot,
 {
     pub fn new(
         batch_factories: &B::Factories,
@@ -197,16 +208,26 @@ where
             batch_factories: batch_factories.clone(),
             clock,
             bounds,
+            snapshot_reader: None,
             input_batch_stats: BatchSizeStats::new(),
             output_batch_stats: BatchSizeStats::new(),
             phantom: PhantomData,
         }
     }
+
+    /// Takes the output collection's state from `reader`, which gets the upserts of the step and
+    /// returns the output before them, in place of the trace input. The reader and the reads of
+    /// its snapshot count for the requested-slice read owner. The caller keeps the state behind
+    /// the snapshot valid through the step.
+    pub fn with_snapshot_reader(mut self, reader: UpsertSnapshotReader<T>) -> Self {
+        self.snapshot_reader = Some(reader);
+        self
+    }
 }
 
 impl<T, B, C> Operator for Upsert<T, B, C>
 where
-    T: BatchReader,
+    T: BatchReader + WithSnapshot,
     B: Batch,
     C: 'static,
 {
@@ -226,17 +247,23 @@ where
     }
 }
 
-impl<T, B, C> BinaryOperator<T, Box<DynPairs<T::Key, DynOpt<T::Val>>>, B> for Upsert<T, B, C>
+impl<T, B, C> Upsert<T, B, C>
 where
-    T: ZTrace,
+    T: ZBatchReader + WithSnapshot,
+    T::Batch: BatchReader<Key = T::Key, Val = T::Val, Time = T::Time, R = DynZWeight>,
     B: IndexedZSet<Key = T::Key, Val = T::Val>,
     C: WithClock<Time = T::Time> + 'static,
 {
-    async fn eval(&mut self, trace: &T, updates: &Box<DynPairs<T::Key, DynOpt<T::Val>>>) -> B {
-        // Inputs must be sorted by key
-        debug_assert!(updates.is_sorted_by(&|u1, u2| u1.fst().cmp(u2.fst())));
-        self.input_batch_stats.add_batch(updates.len());
-
+    /// Turns `updates` into a batch of changes, reading the collection before them through
+    /// `trace_cursor`.
+    fn updates_to_changes<Cur>(
+        &mut self,
+        trace_cursor: &mut Cur,
+        updates: &DynPairs<T::Key, DynOpt<T::Val>>,
+    ) -> B
+    where
+        Cur: Cursor<T::Key, T::Val, T::Time, T::R>,
+    {
         // ... and contain a single update per key.
         // TODO: implement this check.
         // debug_assert!(updates
@@ -245,8 +272,6 @@ where
 
         let mut key_updates = self.batch_factories.weighted_items_factory().default_box();
         let mut item = self.batch_factories.weighted_item_factory().default_box();
-
-        let mut trace_cursor = trace.cursor();
 
         let builder =
             B::Builder::with_capacity(&self.batch_factories, updates.len(), updates.len() * 2);
@@ -317,6 +342,29 @@ where
         let result = builder.done();
         self.output_batch_stats.add_batch(result.len());
         result
+    }
+}
+
+impl<T, B, C> BinaryOperator<T, Box<DynPairs<T::Key, DynOpt<T::Val>>>, B> for Upsert<T, B, C>
+where
+    T: ZBatchReader + WithSnapshot,
+    T::Batch: BatchReader<Key = T::Key, Val = T::Val, Time = T::Time, R = DynZWeight>,
+    B: IndexedZSet<Key = T::Key, Val = T::Val>,
+    C: WithClock<Time = T::Time> + 'static,
+{
+    async fn eval(&mut self, trace: &T, updates: &Box<DynPairs<T::Key, DynOpt<T::Val>>>) -> B {
+        // Inputs must be sorted by key
+        debug_assert!(updates.is_sorted_by(&|u1, u2| u1.fst().cmp(u2.fst())));
+        self.input_batch_stats.add_batch(updates.len());
+
+        // A supplied state replaces the trace. Its reads, and the reader's, are the requested
+        // slice's, apart from the operator's own.
+        if let Some(reader) = &self.snapshot_reader {
+            let supplied = with_read_owner(Component::RequestedSlice, || reader(updates.as_ref()));
+            let mut cursor = ReadOwnerCursor::new(Component::RequestedSlice, supplied.cursor());
+            return self.updates_to_changes(&mut cursor, updates.as_ref());
+        }
+        self.updates_to_changes(&mut trace.cursor(), updates.as_ref())
     }
 
     fn input_preference(&self) -> (OwnershipPreference, OwnershipPreference) {

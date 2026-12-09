@@ -11,7 +11,7 @@
 //! Both requests are part groups (depth 1), so `P⁺` is a path read and `L⁻` a
 //! range read of the group. The caller maintains the index and publishes a
 //! transaction's `Old` and `Dlt`; [`Q14State::collect`] reads each once, as
-//! `Q3State` does for Q3:
+//! `ColViews` does for Q3:
 //!
 //! 1. [`capture`] reads `Dlt` once: the touched parts, each reader's requests,
 //!    and the decoded entries of `Dlt` (the parts and the line items).
@@ -203,7 +203,7 @@ struct CollectedReaders {
 }
 
 /// One externally prepared transaction's index views and readers, shared by
-/// the view circuit's join. The order of a transaction is `Q3State`'s:
+/// the view circuit's join. The order of a transaction is `ColViews`'s:
 /// [`publish`](Self::publish), [`collect`](Self::collect), the join's
 /// partner reads, then [`finish`](Self::finish) once the view transaction
 /// has committed.
