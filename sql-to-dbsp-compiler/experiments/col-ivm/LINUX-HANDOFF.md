@@ -25,8 +25,8 @@ Version 28 adds Q4's view `V4` (measurement version 28, [DECISIONS.md](DECISIONS
 
 1. Pull the branch, and regenerate the native circuits: `./generate.sh` in `col-ivm` (JDK 21; the generated crates are not tracked).
 2. Build the image sets as [Build the images](#build-the-images) describes, named `images-v28` and, for uuid order keys, `images-v28-uuid`. The time and size are unmeasured: version 27's `V12` traces added to `native-A`, and `V4`'s add to it again.
-3. Run `./verify.sh`; its transcripts have a `V4` object per entry, and the native and merged-index transcripts must still match byte for byte.
-4. Rerun the pilots or the K = 10 cross at version 28 only if the user asks. Version 27's cross compares `V3` and `V12`; version 28's numbers are not comparable with it.
+3. Run `./verify.sh`; its transcripts have a `V4` object per entry, and the native and merged-index transcripts must still match byte for byte. At version 28 (revision `37c004ea1`, 2026-12-09) the RF1/RF2 transcript is 13 entries, SHA-256 `5ae88b6e4eb5941f…`, and the general one 24 entries, `66ec872379c6f233…`; a later revision that changes neither the views nor the fixtures must reproduce them. `verify.sh` took 28 min on the host of 2026-12-09, beside an image build.
+4. Rerun the pilots or the K = 10 cross at version 28 only if the user asks. Version 27's cross compares `V3` and `V12`; version 28's numbers are not comparable with it. The user asked on 2026-12-09, for clustered customers only ([DECISIONS.md](DECISIONS.md#2026-12-09-the-version-28-cross-runs-clustered-customers-only)): stock and budgets-m64 × {dbgen, uuid}, four timed pilots, with `linux/run-arms.sh … clustered`.
 
 ## Quick start for an agent
 
@@ -225,7 +225,7 @@ done
 - **The output.** For each of `clustered/` and `scattered/`: the `rf1-orders-K.tbl`, `rf1-lines-K.tbl` and `rf2-delete-K.tbl` files, and a `refreshes.json` ordered RF1 1, RF2 1, RF1 2, and so on.
   - `prepare-manifest.json` records the seed, the counts, each pair's distinct Customers, and every SHA-256.
   - The script refuses an `--out` that already holds a workload.
-  - At SF 10 one size takes about 100 s (verified).
+  - At SF 10 a dbgen-keyed size takes about 160 s, and a `uuid` one about 15 min, since it re-sorts `lineitem.tbl` (the host of 2026-12-09).
 
 ## Measurement dimensions
 
@@ -244,7 +244,7 @@ How each active dimension is selected, and whether it needs its own images. The 
 | Repetitions | `--runs` (1 for a pilot, 3 for the campaign) | no |
 
 **Images**, which [Build the images](#build-the-images) describes:
-- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v27` or `images-v27-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
+- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v28` or `images-v28-uuid`. Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
 - **When to rebuild.** A campaign refuses an image whose sources changed (`IMAGE_SOURCE_PATHS` in `measure.py`), so a measurement version that touches them needs new sets.
 
 **Decided settings** apply to every run and are not options here: prefix truncation, value-header elision and the index prefix filter on (`measure.py` always passes them to the driver), the seek pass (the driver has no other), compaction memory as the pool, no setup compaction, base eviction, and storage-resident filters ([MEASUREMENT.md](MEASUREMENT.md#decided)).
@@ -257,7 +257,7 @@ Loading is not measured. It runs once per image set, with no cgroup limit and no
 
 ```bash
 # in sql-to-dbsp-compiler/experiments/col-ivm; a new directory on the SSD
-python3 measure.py --build-images "$R5_OUT/images-v27" \
+python3 measure.py --build-images "$R5_OUT/images-v28" \
   --customer "$DBGEN_OUT/customer.tbl" --orders "$DBGEN_OUT/orders.tbl" \
   --lineitem "$DBGEN_OUT/lineitem.tbl" \
   --device-label ssd
@@ -332,7 +332,7 @@ By hand: run from `sql-to-dbsp-compiler/experiments/col-ivm`, inside the cgroup 
 
 ```bash
 python3 measure.py \
-  --images "$R5_OUT/images-v27" \
+  --images "$R5_OUT/images-v28" \
   --refresh-list "$R5_INPUTS/k10/clustered/refreshes.json" \
   --report "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/manifest.json" \
   --storage-path "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/runs" \
@@ -345,7 +345,7 @@ python3 measure.py \
   --device-label ssd
 ```
 
-- **`<tag>`** names the arm, for example `v27-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
+- **`<tag>`** names the arm, for example `v28-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
 - **`--images`:** the image set of the arm. It must have been built by `measure.py --build-images` at a version that has the prefix filter (17 or later, built with `--index-prefix-filter`); the driver refuses an image with other storage settings.
 - **`--refresh-list`:** the dimension's inputs, `k<K>/<workload>` or `<keys>-k<K>/<workload>`.
 - **`--total-memory-bytes`:** a 1 GiB `memory.max`, with no swap. Use 2 GiB with `--diagnostics`, whose logs are held in memory (a 1 GiB diagnostics run was OOM-killed).
@@ -421,8 +421,8 @@ python3 summarize.py "$R5_OUT"/campaign-*/manifest.json --out "$R5_OUT/summary"
   - `manifest.revision`;
   - `git_status_short`, which must be empty: don't edit the checkout during a campaign, and use a separate worktree for edits;
   - `measurement_version`, `storage_device`, and the arm's `configuration`.
-- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized. Say that `views_ms` covers `V3` and `V12` together.
-- **Per view.** `reader_counts` for `V3` and `V12`, merged-index runs only; native has no per-view counters.
+- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized. Say that `views_ms` covers `V3`, `V12` and `V4` together.
+- **Per view.** `reader_counts` for `V3`, `V12` and `V4`, merged-index runs only; native has no per-view counters.
 - **Reads, writes and spines.** The run reads as `summarize.py` prints them (shared by all the views), `block_expansions`, the per-phase and spine tables of `compare_arms.py`, and for diagnostics runs the `spill_kinds.py` table.
 - **Pressure** per refresh, in both modes.
 - **Paths** of the manifests and of `summary.md`. The raw artifacts stay on the machine.

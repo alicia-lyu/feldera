@@ -298,6 +298,11 @@ The user chose Q4 on 2026-12-07 as the third view in Q3's program, maintained fr
 - **Measurement version 28.** `views_ms` covers three views, and `reader_counts` gains `V4`'s three readers. The native view circuit gains the aggregate's two traces, and COL gains Q4's readers, so the image digest changes and the Linux host rebuilds its images ([LINUX-HANDOFF.md](LINUX-HANDOFF.md#version-28-rebuild-the-images)). No measurement of version 28 has been made.
 - **Open: `V4` against the workbook.** The TPC-H workbook (`merged_index_vldb2026_slides/docs/key-trie-tpch-entries.tex`, section Q4) defines Q4's view as `O ⋉ L` with two partner reads, `L⁺` (sub-object instances) and `O⁻` (parent records). `V4` follows the native plan instead, an aggregate and a join with three readers (`N⁺`, `D⁻`, `O⁺`). The user has not decided whether to reconcile them (noted 2026-12-09).
 
+### 2026-12-09: The version 28 cross runs clustered customers only
+
+- **The cross.** The user dropped the scattered customer assignment from the version 28 rerun of the K = 10 cross. It is stock and budgets-m64 × {dbgen, uuid} × clustered: 4 combinations, 3 pairs, one timed pilot each, on new images `images-v28` and `images-v28-uuid`. Version 27's scattered results stay the record for that layout.
+- **The `--diagnostics` reruns.** Their cgroup limit is the user's to confirm. The proposal is 8 GiB, with the memory target and cache unchanged: DBSP reads neither `memory.max` nor any cgroup file, so the limit decides only when the kernel kills the run, not what is flushed or compacted (version 27's uuid stock rerun was OOM-killed at 2 GiB).
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).
