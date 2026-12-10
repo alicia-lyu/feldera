@@ -28,6 +28,8 @@ The prototype compares two modes:
   the supplied-snapshot join, `dyn_join_generic_with_snapshot_readers` in
   `crates/dbsp/src/operator/dynamic/join.rs`; it builds no integrate or delay traces.
   The view circuit of this mode is hand-written (`q3-trie-view-circuit`, since 2026-11-10); the `merged-index` Cargo feature selects it.
+  A view that also reads tables outside the index keeps stock DBSP above a sort boundary
+  ([pipeline-boundary.md](pipeline-boundary.md)).
 
 The workload is one DBSP worker, with initial loading followed by RF1 (insert complete
 order and line groups) and RF2 (delete them). Reconstructed mode supports any delta of the base
@@ -117,6 +119,8 @@ circuit and its state reads). Human landing pages:
   no-extra-decoding rules.
 - [reconstruction.md](reconstruction.md): the generic access path, trace omission, and
   transaction contract, with Q3 as the example.
+- [pipeline-boundary.md](pipeline-boundary.md): views that read tables outside the merged index:
+  the trie pipeline, the sort boundary, and stock DBSP above it, with Q10 as the example.
 - [dbsp-background.md](dbsp-background.md): the trace and cursor interface, how native runs are
   built, leveled, and placed, memory pressure, and snapshot, fetch, and join-wait behavior.
 - [deferred.md](deferred.md): designs not implemented, such as shared scan sessions and generic readers.

@@ -4,7 +4,7 @@ COL's payloads carry the union of the columns that the views of the eleven TPC-H
 
 ## Source
 
-Each query's view is `qNN_view.sql` in the sibling repository `merged_index_vldb2026_slides`, under `figures/feldera/tpch-views/` (the parameter filters move up and stop at the grouping, so the columns they test are columns of the view). A query reads a column if its view selects it, filters on it, or joins on it. Customer, Orders, and Lineitem are COL's trie tables; Supplier, Nation, Region, and Part are separate indexes and out of scope here, but a COL row carries the column that joins to them (`c_nationkey`, `l_suppkey`, `l_partkey`).
+Each query's view is `qNN_view.sql` in the sibling repository `merged_index_vldb2026_slides`, under `figures/feldera/tpch-views/` (the parameter filters move up and stop at the grouping, so the columns they test are columns of the view). A query reads a column if its view selects it, filters on it, or joins on it. Customer, Orders, and Lineitem are COL's trie tables; Supplier, Nation, Region, and Part are outside the index: a view joins them above its pipeline's sort boundary, in stock DBSP ([pipeline-boundary.md](pipeline-boundary.md)). A COL row carries the column that joins to them (`c_nationkey`, `l_suppkey`, `l_partkey`).
 
 Columns that are trie keys (`c_custkey`, `o_custkey`, `o_orderkey`, `l_orderkey`, `l_linenumber`) are in the folded key, not the payload.
 
