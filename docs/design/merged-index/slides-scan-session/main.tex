@@ -94,15 +94,15 @@
   \resizebox{0.62\linewidth}{!}{\twojoincircuit{$\Delta O$}{$\Delta C$}{$\join_{c}$}{$\Delta O \join C^{+}$\\$O^{-} \join \Delta C$}{$\Delta J$}%
     {$\Delta L$}{$\join_{c,o}$}{$\Delta L \join J^{+}$\\$L^{-} \join \Delta J$}{$\Delta V$}}\par\vfill
   \small
-  \begin{tabular}{@{}llll@{}}
-    \toprule Partner read & Version & Driving delta & Kind\\\midrule
-    $C^{+}$ & after & $\Delta O$ & path\\
-    $O^{-}$ & before & $\Delta C$ & range\\
-    $J^{+}$ & after & $\Delta L$ & path\\
-    $L^{-}$ & before & $\Delta J$ & range\\\bottomrule
+  \begin{tabular}{@{}lll@{}}
+    \toprule Partner read & Version & Driving delta\\\midrule
+    $C^{+}$ & after & $\Delta O$\\
+    $O^{-}$ & before & $\Delta C$\\
+    $J^{+}$ & after & $\Delta L$\\
+    $L^{-}$ & before & $\Delta J$\\\bottomrule
   \end{tabular}\par\vfill
   \raggedright\normalsize $\Delta(R \join S) = \Delta R \join S^{+} + R^{-} \join \Delta S$: the driving delta picks the partner rows.
-  \source{\srcpaper{Write-up, sec:ivm, tab:q3reads; DBSP, VLDB 2023, Theorem 3.4.} $J^{+}$ is an intermediate result, read as a path of stored entries.}
+  \source{\srcpaper{Write-up, sec:ivm, tab:q3reads; DBSP, VLDB 2023, Theorem 3.4.} $J^{+}$ is an intermediate result, built from stored entries.}
 \end{frame}
 
 % 4
@@ -110,8 +110,8 @@
   \centering
   {\tikzset{col delta, q3 reader rows}%
    \resizebox{!}{0.7\textheight}{\coltxntree{C6/C6/{}/1.15}}}\par
-  \raggedright\small Path read: entries on the root-to-node path. Range read: the node's subtree.
-  \source{\srcpaper{Write-up, lem:partner, fig:q3deltas.} The transaction replaces $c_5$ by $c_5'$ and inserts $o_5$ with $l_{10}$, $l_{11}$. Red tags: the driving rows; gray tags: what each read takes.}
+  \raggedright\small Red tags: the rows that drive each read. Black tags: the entries it takes.
+  \source{\srcpaper{Write-up, fig:q3deltas.} The transaction replaces $c_5$ by $c_5'$ and inserts $o_5$ with $l_{10}$, $l_{11}$.}
 \end{frame}
 
 % 5
@@ -166,12 +166,12 @@
 % 10
 \begin{frame}{The four requested slices of the running example}
   \vfill\centering\small
-  \begin{tabular}{@{}llll@{}}
-    \toprule Slice & Requested by & Holds & Read\\\midrule
-    $C^{+}$ & $\Delta O$ at $C_5$ & $c_5'$ ($c_5 - c_5 + c_5'$) & path\\
-    $O^{-}$ & $\Delta C$ at $C_5$ & $o_3$, $o_4$ & range\\
-    $J^{+}$ & $\Delta L$ at $(C_5, O_5)$ & $(c_5', o_5)$, built by the hook & path\\
-    $L^{-}$ & $\Delta J$ at $(C_5, O_3)$, $(C_5, O_4)$, $(C_5, O_5)$ & $l_7$, $l_8$, $l_9$ & range\\\bottomrule
+  \begin{tabular}{@{}lll@{}}
+    \toprule Slice & Requested by & Holds\\\midrule
+    $C^{+}$ & $\Delta O$ at $C_5$ & $c_5'$ ($c_5 - c_5 + c_5'$)\\
+    $O^{-}$ & $\Delta C$ at $C_5$ & $o_3$, $o_4$\\
+    $J^{+}$ & $\Delta L$ at $(C_5, O_5)$ & $(c_5', o_5)$, built by the hook\\
+    $L^{-}$ & $\Delta J$ at $(C_5, O_3)$, $(C_5, O_4)$, $(C_5, O_5)$ & $l_7$, $l_8$, $l_9$\\\bottomrule
   \end{tabular}\par\vfill
   \raggedright\normalsize Each join reads its slice in place of an integral trace.
   \source{\srccode{Pinned by q3::tests::collect\_reads\_the\_index\_once\_and\_the\_readers\_not\_at\_all.} $o_5$ has no old lines, so $L^{-}$'s request at $(C_5, O_5)$ keeps nothing.}
@@ -214,7 +214,7 @@
   \vfill\centering\input{figures/prefix-filter.tex}\par\vfill
   \raggedright A whole-key filter cannot reject a run for a group.
   \source{\srcproject{decisions.md, 2026-11-09: group reads use no exact probe; 2026-11-19: group reads skip runs by a prefix filter; on by default since 2026-12-03.}
-    \srccode{RunMerge::seek\_group, Batch::maybe\_contains\_prefix, KeyTrie::root\_prefix\_spec.} Path reads keep their exact probes.}
+    \srccode{RunMerge::seek\_group, Batch::maybe\_contains\_prefix, KeyTrie::root\_prefix\_spec.} A read of one exact key keeps its exact probe.}
 \end{frame}
 
 % 15

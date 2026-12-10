@@ -21,7 +21,7 @@ The running example is the three-table join `V = C ⋈ O ⋈ L` and the worked t
 
 | Slides | Subject |
 | --- | --- |
-| 1–4 | Where partner rows come from; MI_C as an instance tree; the partner reads the IVM program needs; the transaction on the tree (path and range reads) |
+| 1–4 | Where partner rows come from; MI_C as an instance tree; the partner reads the IVM program needs; the transaction on the tree |
 | 5–8 | Touched subtrees; one scan fills the requested slices; one transaction in three steps; the hook builds `ΔJ` and `J⁺` |
 | 9–11 | The scan feeds every partner of the circuit; the four slices; decode only what is requested (both transactions) |
 | 12–14 | Skipping unrequested subtrees (deferred); the scan's merge as compaction-like work, with `Old`'s frozen memtable (an idea); group seeks with a prefix filter |
