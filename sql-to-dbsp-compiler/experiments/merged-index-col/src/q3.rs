@@ -44,8 +44,9 @@
 //! pushed into its batch, and `ΔJ`'s keys are `L⁻`'s requests. `ΔJ` is not
 //! handed to the circuit, which computes its own through its join. The routing
 //! of the three stored readers is [`route`], which gives each reader the values
-//! of its state; this module adds only what `J` needs (a hook of the generic
-//! reader machinery, which has no notion of a join). The hook fires at the
+//! of its state; `Q3Query::visit` adds only what `J` needs, the steps of the reusable
+//! chain `C ⋈ O ⋈ L` ([`ColumnChain`], instantiated here with [`Q3Columns`]; a hook
+//! of the generic reader machinery, which has no notion of a join). The hook fires at the
 //! customer, once, and at the orders where `J⁺` requests the order, `Dlt`
 //! holds it, or `ΔC` makes `O⁻` request its customer; never at a line item.
 //!
@@ -59,11 +60,7 @@
 
 use dbsp::{
     circuit::RootCircuit,
-    trace::merged_index::{
-        consolidate, multiply_weights, route, Delta, DeltaReader, DeltaSink, DrivingDelta,
-        OrderedKey, PartnerState, Position, Reader, ReaderDefinition, SealedReader, StoredReader,
-        Weighted,
-    },
+    trace::merged_index::{route, DeltaReader, DeltaSink, Position, SealedReader},
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3, Tup4},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
@@ -71,11 +68,12 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use super::{
+    col_chain::{self, ChainColumns, ColumnChain},
     col_transaction::ColQuery,
     col_views::{order_request, ColViews, NamedReaderCounts},
-    prefix_custkey, prefix_custkey_orderkey, CustomerOrdersLineitemDefinition, Key, Payload,
-    INDEX_ID_CUSTOMER_BY_CUSTKEY, INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER,
-    INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY, TAG_CUSTKEY, TAG_ORDERKEY,
+    prefix_custkey, CustomerByCustkeyPayload, CustomerOrdersLineitemDefinition,
+    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
+    OrdersByCustkeyOrderkeyPayload,
 };
 
 // A *vector* is DBSP's unit of pipelining: a weighted, key-sorted set of rows
@@ -95,8 +93,6 @@ pub type LineitemByCustkeyOrderkeyVector =
 
 type LineValue = Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date>;
 
-type Definition = CustomerOrdersLineitemDefinition;
-
 /// The driving deltas of one transaction, `ΔC`, `ΔO`, and `ΔL`: the batches
 /// that `build_deltas` made from `Dlt`'s decoded entries, indexed by the joins'
 /// keys. Every row carries its trie keys.
@@ -106,404 +102,122 @@ pub struct DrivingDeltas {
     pub lines: LineitemByCustkeyOrderkeyVector,
 }
 
-// ---- The four reader definitions: the static part of each partner read ----
+// ---- Q3's columns of the chain, and its four reader definitions ----
+
+/// Q3's instance of the chain `C ⋈ O ⋈ L` ([`crate::col_chain`]): the customer's `c_mktsegment`,
+/// the order's `o_orderdate` and `o_shippriority`, the line's `l_extendedprice`, `l_discount`
+/// and `l_shipdate`, and no line predicate.
+pub struct Q3Columns;
+
+impl ChainColumns for Q3Columns {
+    type Customer = Tup1<SqlString>;
+    type Order = Tup2<Date, i32>;
+    type OrderRow = Tup3<i64, Date, i32>;
+    type Line = LineValue;
+    type Joined = Tup3<SqlString, Date, i32>;
+
+    fn customer(payload: &CustomerByCustkeyPayload) -> Self::Customer {
+        Tup1(payload.c_mktsegment.clone())
+    }
+
+    fn order(payload: &OrdersByCustkeyOrderkeyPayload) -> Self::Order {
+        Tup2(payload.o_orderdate, payload.o_shippriority)
+    }
+
+    fn order_row(orderkey: i64, order: &Self::Order) -> Self::OrderRow {
+        Tup3(orderkey, order.0, order.1)
+    }
+
+    fn line(
+        key: &LineitemByCustkeyOrderkeyLinenumberKey,
+        payload: &LineitemByCustkeyOrderkeyLinenumberPayload,
+    ) -> Self::Line {
+        Tup4(
+            key.linenumber,
+            payload.l_extendedprice,
+            payload.l_discount,
+            payload.l_shipdate,
+        )
+    }
+
+    fn joined(customer: &Self::Customer, order: &Self::Order) -> Self::Joined {
+        Tup3(customer.0.clone(), order.0, order.1)
+    }
+}
 
 /// `C⁺`: the customers after the transaction, driven by `ΔO`. A path read of
 /// the Customer stream at `custkey`.
-pub struct CustomersAfter;
-
-impl ReaderDefinition for CustomersAfter {
-    type Index = Definition;
-    type Key = Tup1<i64>;
-    type Val = Tup1<SqlString>;
-    type DeltaKey = Tup1<i64>;
-    type DeltaVal = Tup3<i64, Date, i32>;
-    const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_CUSTOMER_BY_CUSTKEY);
-    const STATE: PartnerState = PartnerState::After;
-    const REQUEST_DEPTH: usize = 1;
-    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
-
-    fn unfold(key: &Key, payload: &Payload) -> Result<(Self::Key, Self::Val), String> {
-        match (key, payload) {
-            (Key::CustomerByCustkey(key), Payload::CustomerByCustkey(payload)) => {
-                Ok((Tup1(key.custkey), Tup1(payload.c_mktsegment.clone())))
-            }
-            other => Err(format!("expected a Customer entry, found {other:?}")),
-        }
-    }
-
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_order_by_custkey(key, payload)
-    }
-}
+pub type CustomersAfter = col_chain::CustomersAfter<Q3Columns>;
 
 /// `O⁻`: the orders before the transaction, driven by `ΔC`. A range read of
 /// the Orders stream below the customer.
-pub struct OrdersBefore;
-
-impl ReaderDefinition for OrdersBefore {
-    type Index = Definition;
-    type Key = Tup1<i64>;
-    type Val = Tup3<i64, Date, i32>;
-    type DeltaKey = Tup1<i64>;
-    type DeltaVal = Tup1<SqlString>;
-    const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
-    const STATE: PartnerState = PartnerState::Before;
-    const REQUEST_DEPTH: usize = 1;
-    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_CUSTOMER_BY_CUSTKEY);
-
-    fn unfold(key: &Key, payload: &Payload) -> Result<(Self::Key, Self::Val), String> {
-        unfold_order_by_custkey(key, payload)
-    }
-
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        CustomersAfter::unfold(key, payload)
-    }
-}
+pub type OrdersBefore = col_chain::OrdersBefore<Q3Columns>;
 
 /// `J⁺`: the joined orders after the transaction, driven by `ΔL`. `J` is not
-/// stored: `Q3Query::visit` builds its rows during the scan, from the customer
+/// stored: `ColumnChain::steps` builds its rows during the scan, from the customer
 /// and the order of each requested `(custkey, orderkey)` after the transaction.
-/// Those two reads are in the after state; `STATE` below is unused, since the
-/// reader stores no partner stream.
-pub struct JoinedAfter;
-
-impl ReaderDefinition for JoinedAfter {
-    type Index = Definition;
-    type Key = Tup2<i64, i64>;
-    type Val = Tup3<SqlString, Date, i32>;
-    type DeltaKey = Tup2<i64, i64>;
-    type DeltaVal = LineValue;
-    const PARTNER_STREAM: Option<u8> = None;
-    const STATE: PartnerState = PartnerState::Before;
-    const REQUEST_DEPTH: usize = 2;
-    const DRIVING_DELTA: DrivingDelta =
-        DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
-
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_line(key, payload)
-    }
-}
+pub type JoinedAfter = col_chain::JoinedAfter<Q3Columns>;
 
 /// `L⁻`: the line items before the transaction, driven by `ΔJ`. A range read
 /// of the Lineitem stream below the order. Its driving delta is a join: only
-/// the requests exist, and `Q3Query::visit` computes them.
-pub struct LineitemsBefore;
+/// the requests exist, and `ColumnChain::steps` computes them.
+pub type LineitemsBefore = col_chain::LinesBefore<Q3Columns>;
 
-impl ReaderDefinition for LineitemsBefore {
-    type Index = Definition;
-    type Key = Tup2<i64, i64>;
-    type Val = LineValue;
-    type DeltaKey = Tup2<i64, i64>;
-    type DeltaVal = Tup3<SqlString, Date, i32>;
-    const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
-    const STATE: PartnerState = PartnerState::Before;
-    const REQUEST_DEPTH: usize = 2;
-    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
+// ---- The query: the chain, as one query of COL's scan ----
 
-    fn unfold(key: &Key, payload: &Payload) -> Result<(Self::Key, Self::Val), String> {
-        unfold_line(key, payload)
-    }
-}
-
-/// A row of a reader's batch, or why the entry is not one.
-type Unfolded<K, V> = Result<(K, V), String>;
-
-fn unfold_order_by_custkey(
-    key: &Key,
-    payload: &Payload,
-) -> Unfolded<Tup1<i64>, Tup3<i64, Date, i32>> {
-    match (key, payload) {
-        (Key::OrdersByCustkeyOrderkey(key), Payload::OrdersByCustkeyOrderkey(payload)) => Ok((
-            Tup1(key.custkey),
-            Tup3(key.orderkey, payload.o_orderdate, payload.o_shippriority),
-        )),
-        other => Err(format!("expected an Orders entry, found {other:?}")),
-    }
-}
-
-fn unfold_line(key: &Key, payload: &Payload) -> Result<(Tup2<i64, i64>, LineValue), String> {
-    match (key, payload) {
-        (
-            Key::LineitemByCustkeyOrderkeyLinenumber(key),
-            Payload::LineitemByCustkeyOrderkeyLinenumber(payload),
-        ) => Ok((
-            Tup2(key.custkey, key.orderkey),
-            Tup4(
-                key.linenumber,
-                payload.l_extendedprice,
-                payload.l_discount,
-                payload.l_shipdate,
-            ),
-        )),
-        other => Err(format!("expected a Lineitem entry, found {other:?}")),
-    }
-}
-
-// ---- Routing: what J needs beyond the generic reader machinery ----
-
-/// The length of a group prefix: the customer field's tag and value.
-const GROUP_WIDTH: usize = 1 + <i64 as OrderedKey>::WIDTH;
-
-/// The customer of a group prefix.
-fn custkey_of_group(group: &[u8]) -> Result<i64, String> {
-    match group {
-        [tag, value @ ..] if *tag == TAG_CUSTKEY => <i64 as OrderedKey>::decode_ordered(value)
-            .ok_or_else(|| format!("group prefix {group:?} has a malformed custkey")),
-        _ => Err(format!(
-            "group prefix {group:?} does not start with the custkey tag"
-        )),
-    }
-}
-
-/// The order of a key below an order node: the customer field, then the
-/// orderkey field.
-fn orderkey_of(key: &[u8]) -> Result<i64, String> {
-    match key.get(GROUP_WIDTH..GROUP_WIDTH + 1 + <i64 as OrderedKey>::WIDTH) {
-        Some([tag, value @ ..]) if *tag == TAG_ORDERKEY => {
-            <i64 as OrderedKey>::decode_ordered(value)
-                .ok_or_else(|| format!("key {key:?} has a malformed orderkey"))
-        }
-        _ => Err(format!("key {key:?} is not below an order node")),
-    }
-}
-
-fn segment_of(payload: &Payload) -> Result<SqlString, String> {
-    match payload {
-        Payload::CustomerByCustkey(payload) => Ok(payload.c_mktsegment.clone()),
-        other => Err(format!("expected a Customer payload, found {other:?}")),
-    }
-}
-
-fn order_day_and_priority(payload: &Payload) -> Result<Tup2<Date, i32>, String> {
-    match payload {
-        Payload::OrdersByCustkeyOrderkey(payload) => {
-            Ok(Tup2(payload.o_orderdate, payload.o_shippriority))
-        }
-        other => Err(format!("expected an Orders payload, found {other:?}")),
-    }
-}
-
-/// One touched customer's group as Q3's steps see it.
-#[derive(Default)]
-struct Group {
-    custkey: i64,
-    prefix: Vec<u8>,
-    /// `ΔC`'s rows of this customer, consolidated: `Dlt`'s values at the
-    /// customer's entry, which `Dlt` alone holds. Empty if `Dlt` has none, or if
-    /// they cancel in the columns Q3 reads.
-    delta_customers: Weighted<Tup1<SqlString>>,
-    /// The customer's rows after the transaction (`Old`'s plus `ΔC`'s), when
-    /// the customer step needed them: `ΔO` or `ΔL` is in the group. Empty
-    /// otherwise, and when the group has no customer entry at all.
-    customer_after: Weighted<SqlString>,
-}
-
-/// Q3 as one query of COL's scan: the four readers, the three driving deltas,
-/// and the steps that compute `J⁺` and `ΔJ`. The deltas are built after the scan.
+/// Q3 as one query of COL's scan: the chain `C ⋈ O ⋈ L` ([`ColumnChain`]) with Q3's columns.
+/// The deltas are built after the scan.
 pub(crate) struct Q3Query {
-    customers: Reader<CustomersAfter>,
-    orders: Reader<OrdersBefore>,
-    joined: Reader<JoinedAfter>,
-    lines: Reader<LineitemsBefore>,
-    /// `ΔO` of `C⁺`, `ΔC` of `O⁻`, and `ΔL` of `J⁺`. `L⁻`'s is a join, so it has
-    /// requests only. The readers keep the requests, not the deltas.
-    delta_orders: Delta<CustomersAfter>,
-    delta_customers: Delta<OrdersBefore>,
-    delta_lines: Delta<JoinedAfter>,
-    group: Group,
+    chain: ColumnChain<Q3Columns>,
 }
 
 impl Q3Query {
     pub(crate) fn new() -> Result<Self, String> {
         Ok(Self {
-            customers: Reader::new()?,
-            orders: Reader::new()?,
-            joined: Reader::new()?,
-            lines: Reader::new()?,
-            delta_orders: Delta::new()?,
-            delta_customers: Delta::new()?,
-            delta_lines: Delta::new()?,
-            group: Group::default(),
+            chain: ColumnChain::new()?,
         })
     }
 
     /// Seals the readers, so that the worker thread can share them, and moves the
     /// driving deltas out, not cloned: no after read shares them.
     pub(crate) fn into_collected(self) -> Result<(Q3Readers, DrivingDeltas), String> {
+        let (readers, deltas) = self.chain.into_collected()?;
         let readers = Q3Readers {
-            customers: self.customers.into_sealed()?,
-            orders: self.orders.into_sealed()?,
-            joined: self.joined.into_sealed()?,
-            lines: self.lines.into_sealed()?,
+            customers: readers.customers,
+            orders: readers.orders,
+            joined: readers.joined,
+            lines: readers.lines,
         };
         let driving = DrivingDeltas {
-            customers: self.delta_customers.into_batch()?,
-            orders: self.delta_orders.into_batch()?,
-            lines: self.delta_lines.into_batch()?,
+            customers: deltas.customers,
+            orders: deltas.orders,
+            lines: deltas.lines,
         };
         Ok((readers, driving))
-    }
-
-    /// The customer's step, at its entry (of `Old`, of `Dlt`, or both): takes
-    /// `ΔC`'s rows from `Dlt`'s values there, and computes the customer's rows
-    /// after the transaction (`Old`'s plus `ΔC`'s) if `ΔO` or `ΔL` is in the
-    /// group. `C⁺` is an after reader, so `route` gives it the same two parts.
-    fn customer(
-        &mut self,
-        position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
-    ) -> Result<(), String> {
-        let mut delta_customers: Weighted<Tup1<SqlString>> = Vec::new();
-        for (payload, weight) in position.dlt() {
-            delta_customers.push((Tup1(segment_of(payload)?), *weight));
-        }
-        self.group.delta_customers = consolidate(delta_customers)?;
-
-        // `C⁺` requests the group exactly if `ΔO` has a row in it.
-        let delta_orders_here = self.customers.requests_mut().has(&self.group.prefix);
-        let lines_here = self.joined.requests_mut().has_below(&self.group.prefix);
-        if !delta_orders_here && !lines_here {
-            return Ok(());
-        }
-
-        let mut rows: Weighted<SqlString> = Vec::new();
-        for (payload, weight) in &position.decoded()?.old {
-            rows.push((segment_of(payload)?, *weight));
-        }
-        for (Tup1(segment), weight) in &self.group.delta_customers {
-            rows.push((segment.clone(), *weight));
-        }
-        self.group.customer_after = consolidate(rows)?;
-        Ok(())
-    }
-
-    /// The order step at an order entry (of `Old`, of `Dlt`, or both): builds
-    /// `J⁺`'s rows if `ΔL` is at the order, and requests the order's line items
-    /// for `L⁻` if `ΔJ` has a row at it. `ΔO`'s rows are `Dlt`'s values at the
-    /// entry. Orders arrive in ascending order, each once, and the step does
-    /// nothing at an order that neither `ΔL`, `ΔO`, nor `ΔC` touches.
-    fn order(
-        &mut self,
-        position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
-    ) -> Result<(), String> {
-        let order = orderkey_of(position.key().ok_or("a routed position has a key")?)?;
-        let prefix = prefix_custkey_orderkey(self.group.custkey, order);
-        let mut delta_here: Weighted<Tup2<Date, i32>> = Vec::new();
-        for (payload, weight) in position.dlt() {
-            delta_here.push((order_day_and_priority(payload)?, *weight));
-        }
-        let delta_here = consolidate(delta_here)?;
-        let lines_here = self.joined.requests_mut().has(&prefix);
-        // `O⁻` requests the customer exactly if `ΔC` has a row in the group, and
-        // `O⁻ ⋈ ΔC` then reaches every order of it.
-        let customer_delta_here = !self.group.delta_customers.is_empty();
-        if !lines_here && !customer_delta_here && delta_here.is_empty() {
-            return Ok(());
-        }
-
-        let mut order_before: Weighted<Tup2<Date, i32>> = Vec::new();
-        if customer_delta_here || lines_here {
-            for (payload, weight) in &position.decoded()?.old {
-                order_before.push((order_day_and_priority(payload)?, *weight));
-            }
-        }
-
-        if lines_here {
-            // `J⁺`: the customer after, times the order after.
-            let order_after = consolidate(
-                order_before
-                    .iter()
-                    .chain(&delta_here)
-                    .map(|(value, weight)| (*value, *weight))
-                    .collect(),
-            )?;
-            for (segment, customer_weight) in &self.group.customer_after {
-                for (Tup2(date, priority), order_weight) in &order_after {
-                    self.joined.push_ordered_row(
-                        Tup2(self.group.custkey, order),
-                        Tup3(segment.clone(), *date, *priority),
-                        multiply_weights(*customer_weight, *order_weight)?,
-                    )?;
-                }
-            }
-        }
-
-        // `ΔJ` at the order: `ΔO ⋈ C⁺` plus `O⁻ ⋈ ΔC`. It has a row there only
-        // if the two terms do not cancel.
-        let mut delta_joined: Weighted<Tup3<SqlString, Date, i32>> = Vec::new();
-        for (Tup2(date, priority), delta_weight) in &delta_here {
-            for (segment, customer_weight) in &self.group.customer_after {
-                delta_joined.push((
-                    Tup3(segment.clone(), *date, *priority),
-                    multiply_weights(*delta_weight, *customer_weight)?,
-                ));
-            }
-        }
-        for (Tup2(date, priority), order_weight) in &order_before {
-            for (Tup1(segment), delta_weight) in &self.group.delta_customers {
-                delta_joined.push((
-                    Tup3(segment.clone(), *date, *priority),
-                    multiply_weights(*order_weight, *delta_weight)?,
-                ));
-            }
-        }
-        if !consolidate(delta_joined)?.is_empty() {
-            self.lines.request(&prefix)?;
-        }
-        Ok(())
     }
 }
 
 impl ColQuery for Q3Query {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<CustomerOrdersLineitemDefinition>> {
-        vec![&mut self.customers, &mut self.orders, &mut self.joined]
+        self.chain.capture_readers()
     }
 
     fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<CustomerOrdersLineitemDefinition>> {
-        vec![
-            &mut self.delta_orders,
-            &mut self.delta_customers,
-            &mut self.delta_lines,
-        ]
+        self.chain.delta_sinks()
     }
 
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
-        self.group = Group {
-            custkey: custkey_of_group(prefix)?,
-            prefix: prefix.to_vec(),
-            ..Group::default()
-        };
-        Ok(())
+        self.chain.enter_group(prefix)
     }
 
-    /// The hook, then the routing of the three stored readers. A line item
-    /// needs no step: `J⁺` and `ΔJ` are built at their order.
+    /// The chain's steps (the hook: `J⁺` and `ΔJ`), then the routing of the three stored
+    /// readers.
     fn visit(
         &mut self,
         position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
     ) -> Result<(), String> {
-        let stream = *position
-            .key()
-            .and_then(|key| key.last())
-            .ok_or("a routed position has a key")?;
-        match stream {
-            INDEX_ID_CUSTOMER_BY_CUSTKEY => self.customer(position)?,
-            INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => self.order(position)?,
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => {}
-            other => return Err(format!("unknown index stream {other}")),
-        }
-        let readers: &mut [&mut dyn StoredReader<CustomerOrdersLineitemDefinition>] =
-            &mut [&mut self.customers, &mut self.orders, &mut self.lines];
-        route(position, readers)
+        self.chain.steps(position)?;
+        route(position, &mut self.chain.stored_readers())
     }
 }
 

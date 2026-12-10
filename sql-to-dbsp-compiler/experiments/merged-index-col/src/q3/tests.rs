@@ -7,9 +7,9 @@ use super::*;
 use crate::{
     build_batch,
     col_views::{CollectedReaders, SessionReads, SourceSnapshot},
-    prefix_custkey, CustomerByCustkeyKey, CustomerByCustkeyPayload,
+    prefix_custkey, prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
 };
 use dbsp::{
     circuit::{CircuitConfig, CircuitStorageConfig},
@@ -17,8 +17,8 @@ use dbsp::{
     storage::attribution::Component,
     trace::{
         merged_index::{
-            DecodedEntry, MergedIndexBatch, MergedIndexDefinition, Pass, Published, ScanSession,
-            SessionCounts,
+            DecodedEntry, MergedIndexBatch, MergedIndexDefinition, Pass, Published,
+            ReaderDefinition, ScanSession, SessionCounts,
         },
         with_read_owner, Batch, BatchLocation, BatchReader as DynamicBatchReader,
         BatchReaderFactories, Builder, Cursor, OrdIndexedWSetFactories, RunReads, WithSnapshot,
