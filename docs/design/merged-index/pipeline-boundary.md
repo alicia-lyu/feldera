@@ -39,7 +39,7 @@ Everything between the boundary and the view is DBSP's own operators with their 
 
 - **Accounting.** `W`'s trace and the separate indexes are view state above the boundary, reported beside native's traces.
 - **One copy of `W`.** `W` is stored once, as the off-trie join's trace. It is not also declared a materialized output, which would make DBSP keep a second integral.
-- **The guard.** The driver refuses a trace inside the pipeline and lists the traces above it ([col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)).
+- **The guard.** The reconstructed circuit builds its pipeline inside one DBSP region, `trie_pipeline`. The driver refuses any trace or integral inside that region and lists the operator traces outside it (`traces_by_region`, [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)). The integrals of the materialized output views lie outside the region in both modes and are not listed.
 
 ## Worked example: Q10
 
@@ -89,7 +89,7 @@ Each is a COL pipeline view `W_q` plus stock DBSP above a sort boundary:
 - **Q8:** `W = C ⋈ O ⋈ L`; above it, Part, Supplier, both Nations, and Region.
 - **Q21:** `W = σ(L₁) ⋈ O` with its semijoin and antijoin on Lineitem inside the pipeline (all on `(custkey, orderkey)`); above it, Supplier and Nation.
 
-Q5, Q7, Q8, and Q10 share the pipeline's shape `C ⋈ O ⋈ σ(L)` with V3, each with its own projected columns and predicate. The COL library holds that chain as one reusable component of the hook ([merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md)).
+Q5, Q7, Q8, and Q10 share the pipeline's shape `C ⋈ O ⋈ σ(L)` with V3, each with its own projected columns and predicate. The COL library holds that chain as one reusable component of the hook, `ColumnChain` over a `ChainColumns` projection with an optional line predicate ([merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md)).
 
 ## Open questions
 

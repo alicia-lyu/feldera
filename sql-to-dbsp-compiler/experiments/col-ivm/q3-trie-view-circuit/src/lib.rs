@@ -37,7 +37,7 @@
 //! built inside one named DBSP region, [`TRIE_PIPELINE_REGION`]. The region groups nodes for the
 //! graph profile only, and does not change evaluation. It marks the boundary below which no
 //! operator keeps a trace of its own: the driver's guard checks that no trace lies inside it
-//! (`col-ivm/src/main.rs`, `traces_in_pipeline`). A view that later needs stock operators
+//! (`col-ivm/src/main.rs`, `traces_by_region`). A view that later needs stock operators
 //! (their own ordinary traces) builds them outside the region, above a sort boundary.
 //!
 //! There is no `ERROR_VIEW`.

@@ -6,7 +6,7 @@ Rules here apply to any merged index and any IVM experiment in this directory. T
 
 | Directory | What it is |
 | --- | --- |
-| `merged-index-col/` | The index library for Customer–Orders–Lineitem (COL, also called MI_C): its spec `col.mi`, its schema `schema.sql` (the union of the eleven COL queries' columns), the generated definition, storage tests, the shared owner derivation (`owners`), the one scan of a COL transaction (`col_transaction`), the state of every COL view (`col_views`), and the Q3, Q12 and Q4 readers. |
+| `merged-index-col/` | The index library for Customer–Orders–Lineitem (COL, also called MI_C): its spec `col.mi`, its schema `schema.sql` (the union of the eleven COL queries' columns), the generated definition, storage tests, the shared owner derivation (`owners`), the one scan of a COL transaction (`col_transaction`), the state of every COL view (`col_views`), the reusable `C ⋈ O ⋈ L` chain of the hook (`col_chain`), and the Q3, Q12 and Q4 readers. |
 | `merged-index-p/` | The index library for Part–Partsupp–Lineitem (MI_P): its spec `mi_p.mi`, the schema `schema.sql`, the generated definition, encoding and storage tests, and the Q14 readers. Payloads serve Q14 for now. |
 | `q14-ivm-baseline/` | The Q14 correctness experiment over MI_P: the circuits (base, native view, hand-written reconstructed view `q14-trie-view-circuit`), the index upkeep thread, and the transcript comparison. No measurement yet. |
 | `col-ivm/` | The Q3 experiment: loading, RF1/RF2 refreshes, the index upkeep thread, measurement, and the circuits (base, native view, hand-written reconstructed view). Its view circuit maintains Q3's `V3`, Q12's `V12`, and Q4's `V4`. |
