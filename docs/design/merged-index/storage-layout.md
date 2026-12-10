@@ -103,6 +103,19 @@ Prefix truncation therefore packs no more items into a block. It shrinks each bl
 
 This is suboptimal, and the user accepted it for now (decision of 2026-11-16). Only reconstructed mode pays it: native's typed rows never qualify for either encoding, so native saves no disk and expands no block. `RunReads` does not count the expansions; measurement version 12 counts them as `block_expansions`, apart from item decodes ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields)). Searching the encoded block without expanding it is deferred ([deferred.md](deferred.md#search-a-prefix-truncated-block-without-expanding-it)).
 
+### Bytes per row against native traces
+
+The two modes encode the same column differently, and that, more than the trie, sets their sizes. At version 28 the merged index and native's operator traces were about equal in size, for this reason ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#disk-space-at-version-28) has the figures):
+
+| | Native trace (rkyv archive) | Merged index (packed, value headers elided) |
+| --- | --- | --- |
+| Value item | the archived tuple and an 8-byte weight | a LEB128 length, the packed payload, and an 8-byte weight |
+| Decimal | 16 bytes, aligned to 16 | the narrowest integer for its precision: 2, 4, 8 or 16 bytes |
+| String | a 16-byte header, holding up to 15 bytes inline | a LEB128 length and the bytes |
+| Date, `INTEGER`, `BIGINT` | 4, 4 and 8 bytes, with alignment padding | 4, 4 and 8 bytes, no padding |
+| Key | one per join-key value, shared by its rows | one folded key per entry, prefix-truncated |
+| Item offsets | none when items have a fixed size | one per item, since items vary in size |
+
 ## Uniqueness of folded keys
 
 At a completed transaction boundary each folded K has at most one active payload. The argument ([decisions.md](decisions.md#2026-10-12-no-folded-key-uniqueness-validator)):

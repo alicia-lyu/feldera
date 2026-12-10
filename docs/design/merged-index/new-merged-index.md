@@ -131,6 +131,10 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
     - **Name the new readers in the pass criterion,** with the check that shows a healthy counter, as `V12.O+` has "`entries_filtered` above 0". Without it, nobody knows what the view's counters should look like.
     - **Say "unmeasured" for every estimate the change can move:** image time and size, input preparation, load time. The Linux agent records the measured number; a stale estimate misleads (the uuid input preparation took 15 min against a documented 100 s).
     - **Pin the transcript hashes.** Record the SHA-256 and entry count of the RF1/RF2 and general transcripts in the version's entry of `col-ivm/CLAUDE.md`, so the next host compares them in one line.
+11. **Account for the view's state in both modes when reporting it.** Both points below were corrected in a report on 2026-12-10:
+
+    - **Count every native trace the view adds,** aggregates' and intermediate results' traces included, not only its join indexes. `V4` shares `Orders`' index with `V12` but adds two traces of 13.75 M rows (0.5 GB). Read them from an image's checkpoint, not from the plan.
+    - **A size comparison states what each side holds.** COL's payloads carry every served query's columns; native's view circuit holds only the measured views'. Say so beside any comparison of the two ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#disk-space-at-version-28)).
 
 ### Mechanics
 
