@@ -188,8 +188,8 @@ def render(manifest_paths: list[Path], first_refresh: int) -> str:
         reader_lines += readers
     reader_table = [
         "",
-        "Merged-index readers per view, per transaction (the scan's reads are shared by both "
-        "views).",
+        "Merged-index readers per view, per transaction (the scan's reads are shared by every "
+        "view; only these counters split by view).",
         "",
         "| Arm | Phase | View | Reader | requests | entries filtered | keys kept "
         "| values taken |",

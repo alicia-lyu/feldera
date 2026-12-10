@@ -163,7 +163,7 @@ Each figure below is either **measured** on `images-v28` (dbgen keys), from the 
 - **Native** traces hold rkyv-archived items; their sizes were taken by serializing real items through DBSP's serializer (`dbsp::storage::file::to_bytes`). They match the measured value levels within 1 to 2%.
 - **The merged index** holds the packed encoding (`crates/fxp/src/dbsp_impl.rs`, `crates/sqllib/src/packed_field.rs`), whose widths are computed from the types and the average string lengths of the dbgen `.tbl` files.
 
-The tools were scratch scripts outside the checkout; no test pins these figures.
+To reproduce the measured columns: `python3 image_space.py --runs <pilot>/runs <images>/native-A <images>/merged-index-A`, after building `layer_blocks` ([handoff](LINUX-HANDOFF.md#disk-space-of-an-image)). `layer_blocks`'s test `archived_items_have_the_sizes_the_space_model_uses` pins the native bytes per item of the model; `merged-index-col`'s `packed_payloads_have_golden_bytes` pins the packed encoding.
 
 **Measured, by part.** The base tables (14.88 GB: `Lineitem` 11.59, `Orders` 2.87, `Customer` 0.43) and the materialized views (9.23 GB: `V3` 8.21, `V4` 0.59, `V12` 0.43) are the same in both images. What differs is how each mode holds the views' partner state:
 
@@ -174,8 +174,8 @@ The tools were scratch scripts outside the checkout; no test pins these figures.
 | `Orders` by `o_orderkey`, `(o_orderpriority, o_orderdate)` (`s10`) | `V12`, `V4` | 15.00 M × 11.0 | 15.00 M × 32.3 | 0.661 | 0.65 |
 | `Orders` by `o_custkey` | `V3` | 3.15 M × 11.0 | 15.00 M × 24.2 | 0.400 | 0.40 |
 | σ(`Lineitem`) by `l_orderkey` | `V12` | 5.70 M × 11.0 | 7.19 M × 32.3 | 0.304 | 0.29 |
-| `D`, the join's trace (orders with a late line) | `V4` | 13.75 M × 11.0 | 13.75 M × 8.0 | 0.271 | 0.26 |
-| `D`, the aggregate's output (key only) | `V4` | 13.75 M × 16.1 | — | 0.230 | 0.22 |
+| `D`, the upsert's output, which the join also reads (orders with a late line) | `V4` | 13.75 M × 11.0 | 13.75 M × 8.0 | 0.271 | 0.26 |
+| The aggregate's input integral: each order's late-line count, as the weight of a key-only row | `V4` | 13.75 M × 16.1 | — | 0.230 | 0.22 |
 | `Customer` by `c_custkey` | `V3` | 1.50 M × 11.0 | 1.50 M × 24.2 | 0.057 | 0.05 |
 | **Total** | | | | **6.81** | **6.64** |
 
@@ -210,7 +210,7 @@ A COL that held only the three views' columns would take about 4.1 GB by this mo
 **As views are added.** The merged index's size stays fixed until a query needs a column COL lacks, which none of the eleven COL queries does. Native grows with each view's operator state, measured from the traces above:
 - `V3` owns 5.35 GB.
 - `V12` added 0.97 GB (σ(`Lineitem`) and `s10`).
-- `V4` added 0.50 GB (the two `D` traces), since it shares `s10` with `V12`.
+- `V4` added 0.50 GB (the aggregate's input integral and `D`), since it shares `s10` with `V12`.
 
 ## Version 27: the K = 10 cross, V3 and V12 (2026-12-08)
 
@@ -458,7 +458,7 @@ From version 28 the view circuit also maintains Q4's `V4`, and everything below 
 
 - **`views_ms` covers three views**, and `reader_counts` gains `V4`'s `N+`, `D-` and `O+` ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4)). Reads still cannot be split per view.
 - **The graph check.** The reconstructed view circuit's graph holds four snapshot-reader joins (`J`, `V3`'s, `V12`'s and `V4`'s) and one snapshot-reader aggregate (`aggregate_linear_with_snapshot_readers`), and no trace inside the `trie_pipeline` region (no `shard_accumulate_trace`, `accumulate_trace`, or integral cluster there); `rf1_rf2_match_full_join` asserts it, and that no operator trace lies outside the region either.
-- **The native operators** of `V4` are in [CIRCUIT.md](CIRCUIT.md#v4-native): an incremental aggregate over the late lines and a join with `Orders`, whose index (`s10`, `Orders` by `o_orderkey` with `o_orderpriority` and `o_orderdate`) the compiler shares with `V12`'s. The native image holds two traces of `V4`'s own, 13.75 M rows each: the aggregate's output `D` (0.230 GB) and the join's trace of `D` (0.271 GB) ([disk space](#disk-space-at-version-28)). They are maintained state, not recomputed: the reconstructed circuit has no such state and recounts an order's late lines in the scan each transaction (`Q4Query::visit`).
+- **The native operators** of `V4` are in [CIRCUIT.md](CIRCUIT.md#v4-native): an incremental aggregate over the late lines and a join with `Orders`, whose index (`s10`, `Orders` by `o_orderkey` with `o_orderpriority` and `o_orderdate`) the compiler shares with `V12`'s. The native image holds two traces of `V4`'s own, 13.75 M rows each: the aggregate's input integral, each order's late-line count (0.230 GB), and `D`, the upsert's output, which the join also reads (0.271 GB) ([disk space](#disk-space-at-version-28)). They are maintained state, not recomputed: the reconstructed circuit has no such state and recounts an order's late lines in the scan each transaction (`Q4Query::visit`).
 - **The worked-transaction tally** of native reads gains a `V4` row (4 probes, 7 key, 8 value, and 8 weight reads in `main.rs`'s `OPERATOR_TALLY`), not itemized by operator.
 - **New images.** The native view circuit gains `V4`'s traces, and `merged-index-col/src` and `q3-trie-view-circuit/src` change, so the image digest differs and version 27 images are invalid. The change is under test, so [the image-reuse rule](../../../docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test) does not apply. The version 28 images and pilots are [above](#version-28-the-clustered-k--10-pilots-v3-v12-and-v4-2026-12-10). `V3`'s and `V12`'s results are not comparable with version 27's, since both modes now also maintain `V4`.
 - **Whole-payload decoding includes the unused columns.** A position's payloads of `Old` are decoded whole for every keeper (decided 2026-12-07), so the scan decodes the columns of the eleven COL queries, not only the three views'; decoding only the requested columns is [deferred](../../../docs/design/merged-index/deferred.md#decode-only-the-requested-columns). Their cost is not measured ([Pending](#pending-linux-campaign), item 3).

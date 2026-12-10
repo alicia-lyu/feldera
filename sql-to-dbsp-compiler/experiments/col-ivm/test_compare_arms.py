@@ -94,7 +94,8 @@ class CompareArmsTest(unittest.TestCase):
         def counts(requests: int, filtered: int) -> dict:
             return {"requests": requests, "entries_filtered": filtered,
                     "keys_kept": 2 * requests, "values_taken": 3 * requests}
-        views = {"V3": {"L-": counts(4, 0)}, "V12": {"O+": counts(2, 6)}}
+        views = {"V3": {"L-": counts(4, 0)}, "V12": {"O+": counts(2, 6)},
+                 "V4": {"D-": counts(1, 0)}}
         path = self.write([run("merged-index", [
             refresh(2, "rf1", [1.0, 1.0], reader_counts=views),
             refresh(3, "rf1", [1.0, 1.0], reader_counts=views)])])
@@ -102,6 +103,9 @@ class CompareArmsTest(unittest.TestCase):
         self.assertIn("| arm-x | RF1 | V12 | O+ | 1.0 | 3.0 | 2.0 | 3.0 |", text)
         self.assertIn("| arm-x | RF1 | V3 | L- | 2.0 | 0.0 | 4.0 | 6.0 |", text)
         self.assertLess(text.index("| V12 | O+"), text.index("| V3 | L-"))
+        self.assertIn("| arm-x | RF1 | V4 | D- | 0.5 | 0.0 | 1.0 | 1.5 |", text)
+        self.assertIn("shared by every view", text)
+        self.assertNotIn("both views", text)
 
     def test_runs_without_reader_counts_leave_the_table_out(self) -> None:
         path = self.write([run("native", [refresh(2, "rf1", [1.0])])])

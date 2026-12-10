@@ -73,6 +73,7 @@ run_check summarize-tests python3 -m unittest discover -s "${experiment_dir}" -p
 run_check prepare-inputs-tests python3 -m unittest discover -s "${experiment_dir}" -p test_prepare_inputs.py -v
 run_check spill-kinds-tests python3 -m unittest discover -s "${experiment_dir}" -p test_spill_kinds.py -v
 run_check compare-arms-tests python3 -m unittest discover -s "${experiment_dir}" -p test_compare_arms.py -v
+run_check image-space-tests python3 -m unittest discover -s "${experiment_dir}" -p test_image_space.py -v
 # bash -n checks only its first file, so check each script separately.
 for script in "${experiment_dir}/generate.sh" "${experiment_dir}/verify.sh" "${col_dir}/generate.sh"; do
   run_check "shell-syntax-$(basename "$(dirname "${script}")")-$(basename "${script}" .sh)" bash -n "${script}"

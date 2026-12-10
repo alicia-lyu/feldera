@@ -277,6 +277,18 @@ python3 measure.py --build-images "$R5_OUT/images-v28" \
   - **The image.** Each image is `storage/` (one DBSP checkpoint of both circuits, plus the merged index and its orphan lines) and `image.json`. The checkpoint writes every in-memory run to a file.
   - **Images built before the digest** take it with `--adopt-image-sources DIR`, after `git diff` shows no image source or generator changed.
 
+### Disk space of an image
+
+To break an image set's size down by trace, as [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28) does, build the `layer_blocks` binary once and run `image_space.py` on both images. `--runs` takes any pilot's `runs/` directory from the same checkout, to label each trace with the operators that write and read it:
+
+```bash
+cargo +1.96.1 build --release --offline --locked --bin layer_blocks
+python3 image_space.py --runs "$R5_OUT/pilot-A-seek-clustered-k10-v28-t512-c512/runs" \
+  "$R5_OUT/images-v28/native-A" "$R5_OUT/images-v28/merged-index-A"
+```
+
+It writes nothing, so it can run beside a pilot. It took 1.3 s for `native-A` and 1.5 s for `merged-index-A` at version 28 (2026-12-10), each about 31 GB. On `images-v28` it reproduces [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28)'s measured columns, 6.814 GB of native operator traces and 6.786 GB of merged index.
+
 ## cgroup v2 root
 
 `measure.py` creates one child cgroup per run under `--cgroup-root` and moves the run into it (`cgroup_available`, `configure_cgroup`, `enter_cgroup`, `verify_membership`). It requires:

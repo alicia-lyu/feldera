@@ -390,16 +390,16 @@ s14 = s13.aggregate_linear_postprocess_persistent(|_| 1, |_| ()).mark_distinct()
 s15 = s10.join_balanced(s14)   with s10 = Orders.map_index(o_orderkey → (o_orderpriority, o_orderdate))
 ```
 
-`aggregate_linear` is `weigh` (stateless: one weight per key, the change of the late-line count) followed by `aggregate`, so the plan holds four traced reads:
+`aggregate_linear` is `weigh` (stateless: one weight per key, the change of the late-line count) followed by `aggregate`, so the plan makes four traced reads from three traces:
 
 | Operator | Its trace | Read for | State read |
 | --- | --- | --- | --- |
 | `AggregateIncremental` | input integral (`shard_accumulate_trace`): late lines per order | each key of the weighed delta | after (includes this step's delta) |
 | `Upsert` | output integral (`AccumulateZ1Trace`): `D`, the orders with a late line | the same keys, to take back the old value | before |
 | `join_balanced` | `O`, the integral of `s10` | each key of `ΔD` | after |
-| `join_balanced` | `D`, the integral of `s14` | each key of `ΔO` | before |
+| `join_balanced` | `D`, the upsert's output integral above (one `AccumulateTraceAppend` feeds both) | each key of `ΔO` | before |
 
-The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. Whether the two joins hold one integral of `s10` or two was not inspected here.
+The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. The two joins read one integral of `s10`: in the version 28 profile graph one `AccumulateDelayTrace` of it feeds both `JoinTrace` operators, and the image holds one `s10` trace of 15 M rows. So `V4` owns two traces, the aggregate's input integral and `D` (13.75 M rows each at SF 10; sizes in [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28)).
 
 The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
 
