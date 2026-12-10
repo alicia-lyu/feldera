@@ -1,18 +1,22 @@
-% Slide 4: Old's runs and Dlt merged by one cursor, as a compaction would.
+% Slide 12: Old's runs (file runs and, under `budgets`, a frozen memtable of
+% earlier transactions) and this transaction's Dlt, merged by one cursor as a
+% compaction would merge them. Old is frozen before Dlt enters the live
+% memtable (ManualIndex::append: snapshot, then insert).
 \begin{tikzpicture}[node distance=5mm and 10mm]
-  \node[batch] (f) {file run};
-  \node[batch,below=3mm of f] (m) {memory run};
-  \node[batch,below=3mm of m,draw=dltc,fill=dltc!6,text=dltc] (d) {$\mathit{Dlt}$};
-  \node[draw=ink,fit=(f)(m),inner sep=2mm,label={[small label]left:$\mathit{Old}$}] (old) {};
-  \node[diagram stage,draw=teal,text=teal,right=18mm of m,minimum width=30mm]
-    (rm) {one cursor, key order};
-  \foreach \s in {f,m} \draw[link] (\s.east) -- (rm.west);
+  \node[batch] (f) {file runs};
+  \node[batch,below=3mm of f,text width=30mm] (m) {frozen memtable\\[-1pt]\scriptsize earlier transactions};
+  \node[draw=ink,fit=(f)(m),inner sep=2mm,label={[small label]left:$\Old$}] (old) {};
+  \node[batch,below=6mm of old,draw=dltc,fill=dltc!6,text=dltc,text width=30mm] (d)
+    {$\mathit{Dlt}$\\[-1pt]\scriptsize this transaction's batch};
+  \node[diagram stage,draw=teal,text=teal,right=16mm of m,minimum width=30mm]
+    (rm) {one cursor, key order,\\weights summed};
+  \draw[link] (f.east) -- (rm.west);
+  \draw[link] (m.east) -- (rm.west);
   \draw[link,draw=dltc] (d.east) -- (rm.west);
-  \node[diagram stage,right=12mm of rm,yshift=6mm] (before) {before: $\mathit{Old}$};
-  \node[diagram stage,right=12mm of rm,yshift=-6mm] (after) {after: $\mathit{Old}\uplus\mathit{Dlt}$};
-  \draw[flow] (rm.east) -- (before.west);
-  \draw[flow] (rm.east) -- (after.west);
-  \node[diagram proposed,below=8mm of rm,text=amber] (idea)
-    {write the touched groups compacted?};
+  \node[batch,right=16mm of d,draw=quiet,text=quiet,text width=28mm] (live)
+    {live memtable\\[-1pt]\scriptsize after $\Old$ froze};
+  \draw[ref,draw=dltc] (d.east) -- (live.west);
+  \node[diagram proposed,right=10mm of rm,text=amber,text width=30mm] (idea)
+    {idea: write the touched groups compacted};
   \draw[proposed,dashed] (rm) -- (idea);
 \end{tikzpicture}

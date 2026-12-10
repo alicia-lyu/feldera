@@ -2,7 +2,7 @@
 \begin{tikzpicture}[node distance=6mm and 8mm]
   % Native: every join keeps its own integral trace.
   \node[diagram stage] (nd) {$\Delta C,\ \Delta O,\ \Delta L$};
-  \node[diagram stage,below=of nd] (nj) {joins of $V_3$, $V_{12}$, $V_4$};
+  \node[diagram stage,below=of nd] (nj) {the joins of $V$};
   \node[diagram integrator,below=of nj] (nt) {one trace per join input};
   \draw[link] (nd) -- (nj);
   \draw[link,draw=integrator] (nt) -- node[small label,right] {partner rows} (nj);

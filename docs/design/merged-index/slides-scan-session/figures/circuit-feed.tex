@@ -1,0 +1,34 @@
+% Slide 9: the running example's circuit. Each join takes a driving delta and
+% a partner; natively the partner is an integral trace (plum), here a slice the
+% scan filled (teal). The driving deltas are built from Dlt after the scan.
+\providecommand{\native}[1]{{\scriptsize\color{integrator}#1}}
+\begin{tikzpicture}[
+    op/.style={circuit op, minimum width=24mm},
+    slice/.style={draw=teal, text=teal, line width=1pt, rounded corners=2pt,
+      minimum height=7mm, inner sep=3pt, align=center, font=\small},
+    din/.style={text=dltc, font=\small}]
+  % The two joins.
+  \node[op] (j) at (0, 0) {$J = O \join C$\\[-1pt]\scriptsize on custkey};
+  \node[op] (v) at (6.4, 0) {$V = L \join J$\\[-1pt]\scriptsize on (custkey, orderkey)};
+  \draw[circuit flow] (j) -- node[above, font=\small] {$\Delta J$} (v);
+  \node (out) at (9.4, 0) {$\Delta V$};
+  \draw[circuit flow] (v) -- (out);
+
+  % Driving deltas, from Dlt.
+  \node[din] (do) at (-1.2, 1.5) {$\Delta O$};
+  \node[din] (dc) at (1.2, 1.5) {$\Delta C$};
+  \node[din] (dl) at (6.4, 1.5) {$\Delta L$};
+  \foreach \d/\t in {do/j, dc/j, dl/v} \draw[circuit flow, draw=dltc] (\d) -- (\t);
+  \node[font=\scriptsize, text=dltc, anchor=west] at (2.0, 1.5) {built from $\mathit{Dlt}$};
+
+  % Partners: four slices from one scan.
+  \node[slice] (cp) at (-1.5, -1.8) {$C^{+}$\\[-2pt]\native{instead of $C$'s trace}};
+  \node[slice] (om) at (1.5, -1.8) {$O^{-}$\\[-2pt]\native{instead of $O$'s trace}};
+  \node[slice] (jp) at (4.9, -1.8) {$J^{+}$\\[-2pt]\native{instead of $J$'s trace}};
+  \node[slice] (lm) at (7.9, -1.8) {$L^{-}$\\[-2pt]\native{instead of $L$'s trace}};
+  \foreach \s/\t in {cp/j, om/j, jp/v, lm/v} \draw[flow, line width=.9pt] (\s) -- (\t);
+
+  \node[diagram stage, draw=teal, text=teal, minimum width=100mm] (scan) at (3.2, -3.4)
+    {one scan of the touched groups of the index};
+  \foreach \s in {cp, om, jp, lm} \draw[flow, line width=.9pt] (\s.south |- scan.north) -- (\s.south);
+\end{tikzpicture}

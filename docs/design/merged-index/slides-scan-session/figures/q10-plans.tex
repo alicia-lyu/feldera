@@ -1,0 +1,41 @@
+% Slide 15: Q10's two plans (pipeline-boundary.md, "The two plans"). Left:
+% native's bushy plan, the SQL compiler's at optimization level 2. Right: the
+% rule's plan: the trie's joins first, inside the trie pipeline; a re-index on
+% nationkey (a sort); Nation joined above it in stock DBSP.
+\begin{tikzpicture}[
+    j/.style={circuit op, font=\small, inner sep=3pt},
+    t/.style={font=\small},
+    e/.style={draw=inkblue, line width=.8pt}]
+  % Native.
+  \node[font=\bfseries] at (0, 4.6) {Native (optimizer)};
+  \node[j] (n1) at (0, 3.8) {$\join_{\text{custkey}}$};
+  \node[j] (n2) at (-1.5, 2.6) {$\join_{\text{orderkey}}$};
+  \node[j] (n3) at (1.5, 2.6) {$\join_{\text{nationkey}}$};
+  \node[t] (nl) at (-2.2, 1.4) {$\sigma(L)$};
+  \node[t] (no) at (-0.8, 1.4) {$O$};
+  \node[t] (nn) at (0.8, 1.4) {$N$};
+  \node[t] (nc) at (2.2, 1.4) {$C$};
+  \draw[e] (n1) -- (n2); \draw[e] (n1) -- (n3);
+  \draw[e] (n2) -- (nl); \draw[e] (n2) -- (no);
+  \draw[e] (n3) -- (nn); \draw[e] (n3) -- (nc);
+
+  % The rule's plan.
+  \begin{scope}[xshift=7.2cm]
+    \node[font=\bfseries] at (0, 4.6) {Reconstructed (trie first)};
+    \node[j] (r1) at (0, 3.8) {$\join_{\text{nationkey}}$};
+    \node[j, draw=amber, text=amber, fill=amber!8] (rs) at (-1.0, 2.9) {sort by nationkey};
+    \node[t] (rn) at (1.4, 2.9) {$N$};
+    \node[j] (r2) at (-1.0, 2.0) {$\join_{\text{custkey, orderkey}}$};
+    \node[t] (rl) at (-2.3, 1.0) {$\sigma(L)$};
+    \node[j] (r3) at (0.1, 1.0) {$\join_{\text{custkey}}$};
+    \node[t] (ro) at (-0.6, 0.1) {$O$};
+    \node[t] (rc) at (0.8, 0.1) {$C$};
+    \draw[e] (r1) -- (rs); \draw[e] (r1) -- (rn); \draw[e] (rs) -- (r2);
+    \draw[e] (r2) -- (rl); \draw[e] (r2) -- (r3);
+    \draw[e] (r3) -- (ro); \draw[e] (r3) -- (rc);
+    \node[draw=teal, dashed, fit=(r2)(rl)(r3)(ro)(rc), inner sep=2mm,
+      label={[small label, text=teal]below:\texttt{trie\_pipeline}}] {};
+    \node[small label, anchor=west] at (1.6, 2.0) {$W$: one scan of MI\_C};
+    \node[small label, anchor=west, text=integrator] at (1.9, 3.3) {stock DBSP traces};
+  \end{scope}
+\end{tikzpicture}

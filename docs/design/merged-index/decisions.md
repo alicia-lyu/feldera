@@ -647,6 +647,7 @@ These directions apply to the scan-session advisor deck ([slides-scan-session/](
 - **Main talk.** Locality and passing untouched groups (with the whole-group over-read on the same slide), the scan's merge of `Old` and `Dlt` framed as compaction-like work, `RunMerge`, group reads without an exact probe (the prefix filter), the decode-once rules, the hook for terms over intermediate results, one scan for several views, DBSP's operators staying, and the sort boundary of views beyond the trie.
 - **Appendix or notes.** The path and range read taxonomy, the request filter's shared-index caveat, the counters, owner derivation, and engineering details: byte layout, the payload codec, `RowBuilder`'s entries, lifetimes, and read owners.
 - **Format.** An informal talk: minimal text, no overlays or transitions, sources and qualifications in the notes only. The user's own implementation milestones carry a "built" tag.
+- **Running example (revised the same day).** The three-table join `V = C ⋈ O ⋈ L` on the write-up's instance tree, without invoices; the views `V3`, `V12` and `V4` are named only where one scan serves several views. `RunMerge` moves to the appendix as an engineering detail.
 
 ## Superseded and withdrawn
 

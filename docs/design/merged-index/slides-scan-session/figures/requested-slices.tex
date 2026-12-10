@@ -1,0 +1,53 @@
+% One forward scan of customer C5's group serves the four partner reads.
+% Adapted from the write-up's figures/deck/requested_slices.tex, without
+% invoices. Top: Old's records in record order, with Dlt's changes stepped
+% between them (dashed, red). Thick: decoded once. Below, one row per
+% partner read: its requests on the left and its requested slice, each cell
+% under the position it comes from. Pink: Delta J's orders, L-'s requests.
+\begin{tikzpicture}[
+    cell/.style n args={2}{draw=inkgray, fill=#2, minimum width=0.8cm,
+      minimum height=0.5cm, font=\footnotesize, inner sep=1pt},
+    rowlbl/.style={font=\footnotesize, anchor=east, align=right},
+    route/.style={-{Stealth[length=3pt]}, draw=softgray},
+    decoded/.style={line width=1.4pt},
+    request/.style={draw=vldbred, dashed, fill=hlB, minimum width=0.8cm, minimum height=0.5cm,
+      font=\scriptsize, inner sep=1pt},
+    strip rec C5/.style={decoded}, strip rec O3/.style={decoded},
+    strip rec L7/.style={decoded}, strip rec L8/.style={decoded},
+    strip rec O4/.style={decoded}, strip rec L9/.style={decoded},
+    strip rec C6/.style={xshift=2.85cm},
+  ]
+  \colstrip{m}{0}
+  \node[rowlbl] at ($(mC5.west)+(-0.15, 0)$) {$\Old$};
+  \foreach \n/\r/\f [count=\i] in {O5/+o_5/ordrec, L10/+l_{10}/linerec, L11/+l_{11}/linerec} {
+    \node[delta cell=\f] (m\n) at ($(mL9)+(\i*0.95, -0.75)$) {\rec{\r}};
+  }
+  \node[delta cell=custrec, inner xsep=2pt, font=\scriptsize] (mD5) at ($(mC5)+(0, -0.75)$)
+    {\rec{-c_5, +c_5'}};
+  \node[rowlbl, text=vldbred] at ($(mC5.west)+(-0.15, -0.75)$) {$\mathit{Dlt}$};
+
+  \draw[decorate, decoration={brace, amplitude=4pt}, thick]
+    ($(mC5.north west)+(0, 0.1)$) -- ($(mL11.east |- mL9.north)+(0, 0.1)$)
+    node[midway, above=5pt, font=\footnotesize] {customer \kval{C_5}'s group: one key read per position};
+  \node[font=\scriptsize, text=softgray, anchor=north] at (mC6.south) {ends the group};
+
+  \foreach \lbl/\y/\cells in {%
+      {$C^{+}$, requested by $\Delta O$}/-1.75/{C5/c_5'/custrec},
+      {$O^{-}$, requested by $\Delta C$}/-2.45/{O3/o_3/ordrec, O4/o_4/ordrec},
+      {$J^{+}$, requested by $\Delta L$}/-3.15/{O5/c_5'o_5/ordrec},
+      {$L^{-}$, requested by $\Delta J$}/-3.85/{L7/l_7/linerec, L8/l_8/linerec, L9/l_9/linerec}} {
+    \node[rowlbl] at ($(mC5.west)+(-0.15, \y)$) {\lbl};
+    \foreach \n/\r/\f in \cells {
+      \node[cell={\r}{\f}] (s\n) at ($(m\n |- 0, \y)$) {\rec{\r}};
+    }
+  }
+  \draw[route] (mD5.south) -- (sC5.north);
+  \foreach \n in {O3, O4, O5, L7, L8, L9} {
+    \draw[route] (m\n.south) -- (s\n.north);
+  }
+  \foreach \n/\t in {O3/O_3, O4/O_4, O5/O_5} {
+    \node[request] at ($(m\n |- 0, -3.85)$) {\kval{\t}};
+  }
+  \node[font=\scriptsize, text=softgray, anchor=north west] at ($(mC5.south west |- 0, -4.2)$)
+    {thick: decoded once; pink: $\Delta J$'s orders, computed during the scan};
+\end{tikzpicture}

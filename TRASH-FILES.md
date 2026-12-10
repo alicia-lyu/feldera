@@ -164,3 +164,7 @@ sql-to-dbsp-compiler/experiments/q3-ivm-baseline - moved to TRASH/sql-to-dbsp-co
 sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - seed written by the first failing run of the q4 proptest (reader width bug, fixed)
 worktree-a73af28bf40fea755.patch - moved to TRASH/worktree-a73af28bf40fea755.patch - uncommitted diffs of agent worktrees whose work landed on main; saved before worktree removal
 worktree-ab7ded9560fe4a5a7.patch - moved to TRASH/worktree-ab7ded9560fe4a5a7.patch - uncommitted diffs of agent worktrees whose work landed on main; saved before worktree removal
+docs/design/merged-index/slides-scan-session/body.tex - moved to TRASH/docs/design/merged-index/slides-scan-session/body.tex - temporary slide body, merged into main.tex
+docs/design/merged-index/slides-scan-session/figures/group-scan.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
+docs/design/merged-index/slides-scan-session/figures/hook-order.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
+docs/design/merged-index/slides-scan-session/figures/sort-boundary.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure

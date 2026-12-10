@@ -1315,6 +1315,57 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
     });
 }
 
+/// The worked transaction's insert without its customer change: order 5 with line
+/// items 10 and 11 under an unchanged customer 5, as TPC-H's RF1 inserts. `ΔC` is
+/// empty, so `O⁻` requests nothing and no old order has a row of `ΔJ`: of `Old`'s
+/// six entries in the group, only the customer is decoded, for `C⁺`. The scan still
+/// reads a key at every position of the group (skipping the unrequested subtrees of
+/// orders 3 and 4 is deferred).
+#[test]
+fn an_insert_under_an_unchanged_customer_decodes_only_the_customer() {
+    in_storage_runtime(|| {
+        let (old_file, old_memory, _) = worked_runs();
+        let dlt = build_batch(vec![
+            order(5, 5, 11, 1),
+            line(5, 5, 10, 200, 1),
+            line(5, 5, 11, 200, 1),
+        ])
+        .unwrap();
+        let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
+            Vec<u8>,
+            StoredPayload,
+            i64,
+        >();
+        let old = SourceSnapshot::with_batches(
+            &factories,
+            vec![Arc::new(old_file), Arc::new(old_memory)],
+        );
+        let state = checked_state();
+        state.publish(old, Arc::new(dlt)).unwrap();
+        let (_, collecting, _) = collect_reads_of(&state, Pass::Seek);
+
+        // Ten positions as in the worked transaction (`Old`'s seven, c5 to c6,
+        // and o5, l10, l11 from `Dlt`), seven key decodes, but one value, one
+        // weight, and one payload decode: the customer. Memory: the memory
+        // run's first key (c7), and `Dlt`'s three keys, values, and weights.
+        assert_eq!(collecting, with_memory(reads(0, 0, 7, 1, 1), 4, 3, 3));
+        let report = state.finish().unwrap();
+        assert_eq!(
+            report.counts,
+            SessionCounts {
+                groups: 1,
+                cursor_opens: 2,
+                logical_seeks: 0,
+                logical_steps: 9,
+                positions: 10,
+                payload_decodes_old: 1,
+                payload_decodes_dlt: 3,
+                cancelled: 0,
+            }
+        );
+    });
+}
+
 /// The reads of a transaction that never collected are nothing, and the next
 /// transaction starts from zero.
 #[test]

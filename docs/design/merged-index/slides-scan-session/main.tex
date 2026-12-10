@@ -6,6 +6,8 @@
 \usefonttheme{serif}
 \usefonttheme{professionalfonts}
 \usetikzlibrary{arrows.meta,calc,decorations.pathreplacing,fit,patterns,positioning}
+\input{figures/vendor/figure-defs.tex}
+\input{figures/col-trees.tex}
 \ifdefined\PRESENTERNOTES
   \setbeameroption{show notes on second screen=right}
   \hypersetup{draft}
@@ -63,7 +65,6 @@
 \end{tikzpicture}}
 \newcommand{\join}{\mathbin{\bowtie}}
 \newcommand{\Dlt}{\textcolor{dltc}{\mathit{Dlt}}}
-\newcommand{\Old}{\mathit{Old}}
 
 \title{The Scan Session: Advisor Presentation}
 \date{2026-12-10}
@@ -73,63 +74,168 @@
 % 1
 \begin{frame}{Where do the joins' partner rows come from?}
   \vfill\centering\input{figures/two-modes.tex}\par\vfill
-  \raggedright MI\_C: Customer $>$ Order $>$ Lineitem, one run sorted by folded key.
-  \source{\srcproject{shared-traversal.md; merged-index-col/CLAUDE.md (folded keys).}
-    \srccode{ColTransaction::scan: merged-index-col/src/col\_transaction.rs.}}
+  \raggedright Running example: $V = C \join O \join L$ over MI\_C (Customer $>$ Order $>$ Lineitem).
+  \source{\srcproject{shared-traversal.md.} \srccode{ColTransaction::scan: merged-index-col/src/col\_transaction.rs.}}
 \end{frame}
 
 % 2
-\begin{frame}{Running example: one transaction under customer c5}
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{.45\textwidth}
-      \small
-      \begin{tabular}{@{}ll@{}}
-        \toprule $\Old$ (group c5) & $\Dlt$\\\midrule
-        c5 & $-$c5, $+$c5$'$\\
-        o3: l7, l8 & $+$o5: $+$l10, $+$l11\\
-        o4: l9 & \\\bottomrule
-      \end{tabular}
-    \end{column}
-    \begin{column}{.5\textwidth}
-      \small
-      \begin{tabular}{@{}lll@{}}
-        \toprule Partner read & Driven by & Reads\\\midrule
-        $C^+$ & $\Delta O$ & c5 after\\
-        $O^-$ & $\Delta C$ & o3, o4\\
-        $J^+$ & $\Delta L$ & (c5, o5) after\\
-        $L^-$ & $\Delta J$ & l7, l8, l9\\\bottomrule
-      \end{tabular}
-    \end{column}
-  \end{columns}
+\begin{frame}{MI\_C as an instance tree}
   \vfill\centering
-  $J = O\join C,\quad V_3 = L\join J,\quad \Delta(R\join S) = \Delta R\join S^+ + R^-\join\Delta S$
-  \source{\srcproject{Worked transaction: shared-traversal.md.} \srccode{Pinned by q3::tests::collect\_reads\_the\_index\_once\_and\_the\_readers\_not\_at\_all.}
-    \srcpaper{Bilinear rule: DBSP, VLDB 2023, Theorem 3.4.}}
+  {\tikzset{show ranges, itree visits/.style={}}%
+   \resizebox{!}{0.55\textheight}{\coltree{O3/L8/\kval{(C_5, O_3)}/0.45, O4/L9/\kval{(C_5, O_4)}/0.45,
+     C5/L9/\kval{(C_5)}/1.15, C6/C6/\kval{(C_6)}/1.15}}}\par\vfill
+  \raggedright Record order is the tree's pre-order; a sort range is a subtree.
+  \source{\srcpaper{Write-up, sec:instance and sec:bridge; figure instance\_tree.tex, without invoices (Feldera's COL has none).}}
 \end{frame}
 
 % 3
-\begin{frame}{Read touched groups; pass the rest}
-  \vfill\centering\input{figures/group-scan.tex}\par\vfill
-  \raggedright
-  Touched: the customer has a $\Dlt$ row.\par
-  Limit: every key of a touched group is read. Skipping subtrees is deferred.
-  \source{\srcpaper{Locality: lem:locality, key-trie-merged-index-order.tex.}
-    \srccode{ScanSession, Pass::\{Seek, Step\}: crates/dbsp/src/trace/merged\_index/session.rs.}
-    \srcproject{Over-read: deferred.md, whole-group over-read. Q3's hook fires at the customer and at the orders it needs (2 of 252 positions for a new line on an existing order in a 50-order customer); this follows from the gate and no test counts it.}}
+\begin{frame}{The partner reads an IVM program needs}
+  \vfill\centering
+  \resizebox{0.62\linewidth}{!}{\twojoincircuit{$\Delta O$}{$\Delta C$}{$\join_{c}$}{$\Delta O \join C^{+}$\\$O^{-} \join \Delta C$}{$\Delta J$}%
+    {$\Delta L$}{$\join_{c,o}$}{$\Delta L \join J^{+}$\\$L^{-} \join \Delta J$}{$\Delta V$}}\par\vfill
+  \small
+  \begin{tabular}{@{}llll@{}}
+    \toprule Partner read & Version & Driving delta & Kind\\\midrule
+    $C^{+}$ & after & $\Delta O$ & path\\
+    $O^{-}$ & before & $\Delta C$ & range\\
+    $J^{+}$ & after & $\Delta L$ & path\\
+    $L^{-}$ & before & $\Delta J$ & range\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright\normalsize $\Delta(R \join S) = \Delta R \join S^{+} + R^{-} \join \Delta S$: the driving delta picks the partner rows.
+  \source{\srcpaper{Write-up, sec:ivm, tab:q3reads; DBSP, VLDB 2023, Theorem 3.4.} $J^{+}$ is an intermediate result, read as a path of stored entries.}
 \end{frame}
 
 % 4
-\begin{frame}{The scan already does a compaction's work}
-  \vfill\centering\input{figures/merge-sources.tex}\par\vfill
-  \raggedright
-  One key-ordered pass over old runs and new changes. An idea, not built.
-  \source{\srcproject{decisions.md, 2026-12-04: the merge leaves the hook (tagged overlay); measurement version 26.}
-    \srccode{RunMerge::with\_delta, RunMerge::take: run\_merge.rs.}
-    \srcpaper{Overlay: prop:overlay.} After reads stay unconsolidated today, since a join is bilinear; DBSP consolidates the output.}
+\begin{frame}{One transaction on the tree}
+  \centering
+  {\tikzset{col delta, q3 reader rows}%
+   \resizebox{!}{0.7\textheight}{\coltxntree{C6/C6/{}/1.15}}}\par
+  \raggedright\small Path read: entries on the root-to-node path. Range read: the node's subtree.
+  \source{\srcpaper{Write-up, lem:partner, fig:q3deltas.} The transaction replaces $c_5$ by $c_5'$ and inserts $o_5$ with $l_{10}$, $l_{11}$. Red tags: the driving rows; gray tags: what each read takes.}
 \end{frame}
 
 % 5
-\begin{frame}{RunMerge: merging runs without reading values}
+\begin{frame}{Locality: work stays in touched subtrees}
+  \vfill\centering
+  {\tikzset{col delta, show ranges,
+     itree rec C6/.append style={opacity=0.4}, itree node C6/.append style={opacity=0.4}}%
+   \resizebox{!}{0.5\textheight}{\coltxntree{C5/L11/{touched: scanned}/1.15, C6/C6/{passed: one seek}/1.15}}}\par\vfill
+  \raggedright Touched customer: one with a row in $\Dlt$.
+  \source{\srcpaper{Write-up, lem:locality.} \srccode{ScanSession, Pass::\{Seek, Step\}: crates/dbsp/src/trace/merged\_index/session.rs.}}
+\end{frame}
+
+% 6
+\begin{frame}{One scan of a touched group fills the requested slices}
+  \vfill\centering\resizebox{!}{0.62\textheight}{\input{figures/requested-slices.tex}}\par\vfill
+  \raggedright\small Requested slice: the entries a read's driving delta requests, each decoded once.\par
+  Static requests come from $\Dlt$ before the scan; derived ones ($\Delta J$) during it.
+  \source{\srcpaper{Write-up, sec:ivm-routing, fig:ivm-buffered.} \srccode{reader::route, Requests.}}
+\end{frame}
+
+% 7
+\begin{frame}{One transaction in three steps}
+  \vfill\centering\resizebox{\linewidth}{!}{\input{figures/three-steps.tex}}\par\vfill
+  \source{\srcproject{shared-traversal.md, The implementation: selective routing (phases A, B, C).}
+    \srccode{reader::capture, ScanSession, ColQuery::visit, reader::route, reader::build\_deltas.}}
+\end{frame}
+
+% 8
+\begin{frame}{The hook: $\Delta J$ and $J^{+}$, at each order}
+  \vfill\centering\small
+  \begin{tabular}{@{}lll@{}}
+    \toprule Cursor at & Hook & Kept by\\\midrule
+    $c_5$ & $C^{+} = c_5 - c_5 + c_5'$ & $C^{+}$\\
+    $o_3$ & $\Delta J = -(c_5, o_3) + (c_5', o_3)$ $\Rightarrow$ $L^{-}$ requests $o_3$ & $O^{-}$\\
+    $l_7$, $l_8$ & --- & $L^{-}$\\
+    $o_4$ & $\Delta J = -(c_5, o_4) + (c_5', o_4)$ $\Rightarrow$ $L^{-}$ requests $o_4$ & $O^{-}$\\
+    $l_9$ & --- & $L^{-}$\\
+    $o_5$ (only in $\Dlt$) & $\Delta J = +(c_5', o_5)$; $\;J^{+} = C^{+} \times O^{+} = (c_5', o_5)$ & $J^{+}$\\
+    $l_{10}$, $l_{11}$ & --- & ---\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright\normalsize A customer precedes its orders, and an order its lines: requests arrive in time.
+  \source{\srcpaper{Write-up, tab:routing-walk, assumption (A3).} \srcproject{decisions.md, 2026-12-07: terms over intermediate results stay hand-written in the query's hook.}
+    \srccode{ColumnChain::steps: merged-index-col/src/col\_chain.rs.} $\Delta J$ is a request set only; DBSP's join computes it again, and $J$ is never stored.}
+\end{frame}
+
+% 9
+\begin{frame}{One scan feeds every partner of the circuit}
+  \vfill\centering\resizebox{!}{0.68\textheight}{\input{figures/circuit-feed.tex}}\par\vfill
+  \source{\srccode{q3-trie-view-circuit: join\_*\_with\_snapshot\_readers; DrivingDeltas into the input handles.} \srcproject{decisions.md, 2026-11-11: DBSP's operators stay; the partner reads become typed readers.}}
+\end{frame}
+
+% 10
+\begin{frame}{The four requested slices of the running example}
+  \vfill\centering\small
+  \begin{tabular}{@{}llll@{}}
+    \toprule Slice & Requested by & Holds & Read\\\midrule
+    $C^{+}$ & $\Delta O$ at $C_5$ & $c_5'$ ($c_5 - c_5 + c_5'$) & path\\
+    $O^{-}$ & $\Delta C$ at $C_5$ & $o_3$, $o_4$ & range\\
+    $J^{+}$ & $\Delta L$ at $(C_5, O_5)$ & $(c_5', o_5)$, built by the hook & path\\
+    $L^{-}$ & $\Delta J$ at $(C_5, O_3)$, $(C_5, O_4)$, $(C_5, O_5)$ & $l_7$, $l_8$, $l_9$ & range\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright\normalsize Each join reads its slice in place of an integral trace.
+  \source{\srccode{Pinned by q3::tests::collect\_reads\_the\_index\_once\_and\_the\_readers\_not\_at\_all.} $o_5$ has no old lines, so $L^{-}$'s request at $(C_5, O_5)$ keeps nothing.}
+\end{frame}
+
+% 11
+\begin{frame}{Decode only what is requested}
+  \built{lazy values, run counters}
+  \vfill\centering
+  \begin{tabular}{@{}lrr@{}}
+    \toprule & $c_5$ changes & insert under unchanged $c_5$\\\midrule
+    positions & 10 & 10\\
+    key reads & 7 & 7\\
+    decoded from $\Old$ & 6 & 1 ($c_5$)\\
+    decoded from $\Dlt$ & 5 & 3\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright $\Delta C$ requests every order, and $\Delta J$ then every line. Without $\Delta C$, only $c_5$.
+  \source{\srccode{q3::tests::collect\_reads\_the\_index\_once\_and\_the\_readers\_not\_at\_all and an\_insert\_under\_an\_unchanged\_customer\_decodes\_only\_the\_customer (SessionCounts, RunReads). Lazy value positioning: FileIndexedWSetCursor, also used by native joins.} Positions: $\Old$'s 7 keys, $c_5$ to $c_6$, plus $o_5$, $l_{10}$, $l_{11}$ from $\Dlt$, which cost no key decode.}
+\end{frame}
+
+% 12
+\begin{frame}{Skipping unrequested subtrees: deferred}
+  \vfill\centering
+  {\tikzset{insert delta, show ranges}%
+   \resizebox{!}{0.5\textheight}{\coltxntree{O3/L8/{nobody asks: skip?}/0.45, O4/L9/{skip?}/0.45}}}\par\vfill
+  \raggedright Insert case: $o_3$, $o_4$ and their lines cost a key read each, and nothing more.
+  \source{\srcproject{deferred.md, whole-group over-read for narrow requests: a seek past the subtree, the write-up's skip scan (alg:skip), restricted to one group.}}
+\end{frame}
+
+% 13
+\begin{frame}{The scan already does a compaction's work}
+  \vfill\centering\resizebox{\linewidth}{!}{\input{figures/merge-sources.tex}}\par\vfill
+  \raggedright $\Old$ is frozen before $\Dlt$ enters the live memtable. An idea, not built.
+  \source{\srccode{ManualIndex::append (col-ivm/src/reconstruction.rs) snapshots, then inserts; Spine::get\_batches freezes the active memtable for a snapshot; RunMerge::with\_delta reads $\Dlt$ from the built batch.} Under the stock memory model, $\Old$'s memory runs are earlier small transactions not yet spilled.}
+\end{frame}
+
+% 14
+\begin{frame}{Group seeks use a prefix filter}
+  \built{prefix filter, 2026-11-19}
+  \vfill\centering\input{figures/prefix-filter.tex}\par\vfill
+  \raggedright A whole-key filter cannot reject a run for a group.
+  \source{\srcproject{decisions.md, 2026-11-09: group reads use no exact probe; 2026-11-19: group reads skip runs by a prefix filter; on by default since 2026-12-03.}
+    \srccode{RunMerge::seek\_group, Batch::maybe\_contains\_prefix, KeyTrie::root\_prefix\_spec.} Path reads keep their exact probes.}
+\end{frame}
+
+% 15
+\begin{frame}{The same scan serves several views}
+  \built{supplied-snapshot join and aggregate}
+  \vfill\centering\input{figures/many-views.tex}\par\vfill
+  \raggedright A line that both $L^{-}$ readers keep is decoded once.
+  \source{\srccode{ColTransaction::scan, Position::decoded; join\_*\_with\_snapshot\_readers, aggregate\_linear\_postprocess\_with\_snapshot\_readers.}
+    \srcproject{decisions.md, 2026-12-04 (one scan, several queries); 2026-12-08: the index supplies the state of the EXISTS operator.}}
+\end{frame}
+
+% 16
+\begin{frame}{Where the technique stops: a join-order choice (Q10)}
+  \vfill\centering\resizebox{!}{0.55\textheight}{\input{figures/q10-plans.tex}}\par\vfill
+  \raggedright The trie fixes the order below the sort; Nation (25 rows) joins above it.
+  \source{\srcproject{pipeline-boundary.md, The two plans; decisions.md, 2026-12-09: views beyond the trie split at a sort boundary.}
+    \srccode{TRIE\_PIPELINE\_REGION; traces\_by\_region; ColumnChain.} Native's plan is the SQL compiler's at optimization level 2 (Calcite's bushy join rule). Q10 is designed, not built.}
+\end{frame}
+
+% Appendix A
+\begin{frame}{Appendix A: RunMerge}
   \built{2026-11-09}
   \vfill
   \begin{itemize}
@@ -138,90 +244,17 @@
     \item Weights are summed only when a reader takes the entry; cancellations are counted.
   \end{itemize}
   \vfill
-  \source{\srccode{RunMerge, cancelled: crates/dbsp/src/trace/merged\_index/run\_merge.rs.}
+  \source{\srccode{RunMerge: crates/dbsp/src/trace/merged\_index/run\_merge.rs.}
     \srcproject{decisions.md, 2026-11-09: step 2 includes lazy values and the session's own merging cursor.}}
 \end{frame}
 
-% 6
-\begin{frame}{No exact-key probe for a group: a prefix filter}
-  \built{prefix filter, 2026-11-19}
-  \vfill\centering\input{figures/prefix-filter.tex}\par\vfill
-  \raggedright
-  A whole-key filter cannot reject a run for a group.
-  \source{\srcproject{decisions.md, 2026-11-09: group reads use no exact probe; 2026-11-19: group reads skip runs by a prefix filter; on by default since 2026-12-03.}
-    \srccode{RunMerge::seek\_group, Batch::maybe\_contains\_prefix, KeyTrie::root\_prefix\_spec.}
-    Path reads, which take one record, keep their exact probes.}
-\end{frame}
-
-% 7
-\begin{frame}{Decode only what a reader keeps}
-  \built{lazy values, run counters}
-  \vfill\centering
-  \begin{tabular}{@{}lr@{}}
-    \toprule Running example & Count\\\midrule
-    positions ($\Old$'s 7, plus o5, l10, l11 from $\Dlt$) & 10\\
-    key decodes & 7\\
-    value, weight, payload decodes of $\Old$ & 6 each\\
-    payload decodes of $\Dlt$ (once, before the scan) & 5\\
-    seeks & 0\\\bottomrule
-  \end{tabular}\par\vfill
-  \raggedright A position nobody keeps costs one key decode.
-  \source{\srccode{SessionCounts and RunReads, pinned by q3::tests::collect\_reads\_the\_index\_once\_and\_the\_readers\_not\_at\_all. Lazy value positioning: FileIndexedWSetCursor, also used by native joins.}
-    \srcproject{shared-traversal.md, No extra decoding. The open cursor lands on c5, so the group needs no seek.}}
-\end{frame}
-
-% 8
-\begin{frame}{The hook: terms over intermediate results}
-  \vfill\centering\input{figures/hook-order.tex}\par\vfill
-  \raggedright
-  $\Delta J$ is a request set only; $J$ is never stored.\par
-  Q4 closes an order after its last line (late-line counts).
-  \source{\srcproject{decisions.md, 2026-12-07: terms over intermediate results stay hand-written in the query's hook; 2026-12-08: Q4's hook computes the late-line counts.}
-    \srccode{ColumnChain::steps: merged-index-col/src/col\_chain.rs; Q4Query::visit, ColQuery::finish.}}
-\end{frame}
-
-% 9
-\begin{frame}{One scan for three views; DBSP's operators stay}
-  \built{supplied-snapshot join and aggregate}
-  \vfill\centering\input{figures/many-views.tex}\par\vfill
-  \raggedright
-  A line both $L^-$ readers keep is decoded once.
-  \source{\srccode{reader::route, Position::decoded; join\_*\_with\_snapshot\_readers, aggregate\_linear\_postprocess\_with\_snapshot\_readers.}
-    \srcproject{decisions.md, 2026-11-11: DBSP's operators stay; 2026-12-08: the index supplies the state of the EXISTS operator.}
-    DBSP flushes an operator only after its predecessors, so the slices live until the transaction ends.}
-\end{frame}
-
-% 10
-\begin{frame}{Where the technique stops: a sort boundary (Q10)}
-  \vfill\centering\input{figures/sort-boundary.tex}\par\vfill
-  \raggedright
-  Nation (25 rows) is never interleaved: the 100:1 rule.
-  \source{\srcproject{pipeline-boundary.md; decisions.md, 2026-12-09: views beyond the trie split at a sort boundary.}
-    \srccode{TRIE\_PIPELINE\_REGION: q3-trie-view-circuit/src/lib.rs; traces\_by\_region: col-ivm/src/main.rs; ColumnChain: col\_chain.rs (commit c6a6ab16f).}
-    Q10 is designed, not built.}
-\end{frame}
-
-% Appendix A
-\begin{frame}{Appendix A: path reads and range reads}
-  \vfill\centering\small
-  \begin{tabular}{@{}lllll@{}}
-    \toprule Read & Version & Driven by & Kind & Takes\\\midrule
-    $C^+$ & after & $\Delta O$ & path & the customer\\
-    $O^-$ & before & $\Delta C$ & range & the customer's orders\\
-    $J^+$ & after & $\Delta L$ & path & customer and order on the path\\
-    $L^-$ & before & $\Delta J$ & range & the order's lines\\\bottomrule
-  \end{tabular}\par\vfill
-  \raggedright $J^+$ is a path of stored entries, so $J$ needs no storage.
-  \source{\srcpaper{lem:partner.} \srcproject{shared-traversal.md, The algorithm.}}
-\end{frame}
-
 % Appendix B
-\begin{frame}{Appendix B: the request filter $\sigma$ (Q12)}
+\begin{frame}{Appendix B: a request filter $\sigma$}
   \vfill
   \begin{itemize}
-    \item A line of $\Delta L$ that fails $\sigma$ requests no order.
-    \item $L^-$ keeps every line of a changed order: $\sigma$ tests columns not yet decoded.
-    \item Native's trace holds only lines that passed; the shared index holds all.
+    \item A driving row that fails $\sigma$ requests no partner.
+    \item The partner side is not filtered: $\sigma$ tests columns not yet decoded.
+    \item Native's trace holds only rows that passed; the shared index holds all.
   \end{itemize}
   \vfill
   \source{\srccode{ReaderDefinition::requests\_row; q12::OrdersAfter.} \srcproject{decisions.md, 2026-12-04: a predicate without a substitution parameter stays in the maintained view.}}
@@ -236,7 +269,7 @@
     cursor\_opens & $\Old$'s runs and $\Dlt$'s decoded entries: 2\\
     logical\_seeks & seeks that moved some source\\
     logical\_steps, positions & steps; keys landed on\\
-    payload\_decodes\_old / \_dlt & kept payloads of $\Old$; $\Dlt$'s, in the capture\\
+    payload\_decodes\_old / \_dlt & kept payloads of $\Old$; $\Dlt$'s, read once before the scan\\
     cancelled & values whose weights cancelled across runs\\\bottomrule
   \end{tabular}\par\vfill
   \source{\srccode{SessionCounts: session.rs; RunReads: trace/cursor/run\_reads.rs.}}
@@ -251,13 +284,13 @@
     \item Lines whose order has not arrived wait in a side store.
   \end{itemize}
   \vfill
-  \source{\srccode{owners::prepare, OrphanLines: merged-index-col/src/owners.rs.} \srcpaper{ex:move-delta.}}
+  \source{\srccode{owners::prepare, OrphanLines: merged-index-col/src/owners.rs.} \srcpaper{Write-up, ex:move-delta.}}
 \end{frame}
 
 % Appendix E
 \begin{frame}{Appendix E: sources and scope}
   \small\raggedright
-  \srcpaper{Paper}: \emph{key-trie-merged-index-order.tex}, Chapters 2 and 3; DBSP, VLDB 2023.\par\smallskip
+  \srcpaper{Write-up}: \emph{key-trie-merged-index-order.tex}, Chapters 1 to 3; its figures, copied without invoices; DBSP, VLDB 2023.\par\smallskip
   \srccode{Code}: \texttt{crates/dbsp/src/trace/merged\_index/}; \texttt{experiments/merged-index-col/};
   \texttt{experiments/col-ivm/}.\par\smallskip
   \srcproject{Project}: \texttt{shared-traversal.md}, \texttt{pipeline-boundary.md}, \texttt{decisions.md}, \texttt{deferred.md}.\par\bigskip
