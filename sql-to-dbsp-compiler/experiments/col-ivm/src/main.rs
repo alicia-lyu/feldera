@@ -2253,6 +2253,95 @@ fn runtime_node_styles(graph_json: &str) -> Result<BTreeMap<String, CircuitNodeS
     Ok(styles)
 }
 
+/// The retained traces of a circuit graph, split by the trie pipeline's region.
+#[cfg(feature = "merged-index")]
+#[derive(Debug, Default, Eq, PartialEq)]
+struct TracesByRegion {
+    /// Traces and integrals inside the pipeline region: a stock operator that kept its own
+    /// state where the index should supply it. The guard refuses any.
+    inside: Vec<String>,
+    /// Operator traces outside the region: stock operators above a sort boundary, which keep
+    /// ordinary traces by design. No view has any yet. The integral that each materialized
+    /// output view keeps (a `shard_accumulate_integrate_trace` the catalog adds, in both modes)
+    /// is not listed: it is no operator's state.
+    outside: Vec<String>,
+}
+
+/// The clusters of a trace that a join or an aggregate reads, the ones the guard has always
+/// looked for (`runtime_cluster_style` classes them as other state).
+#[cfg(feature = "merged-index")]
+fn is_operator_trace(name: &str) -> bool {
+    matches!(name, "accumulate_trace" | "shard_accumulate_trace")
+}
+
+/// The clusters of an integral (`runtime_cluster_style` classes them as accumulation).
+#[cfg(feature = "merged-index")]
+fn is_integral(name: &str) -> bool {
+    matches!(
+        name,
+        "accumulate_integrate_trace" | "shard_accumulate_integrate_trace"
+    )
+}
+
+/// Lists the retained traces of a worker's graph profile (`Graph::to_json`) as `"<id> <name>"`,
+/// by whether they lie inside the cluster named `pipeline_region` ([`TracesByRegion`]). Errors if the graph has no
+/// such cluster, so that a renamed or dropped region cannot make the guard pass vacuously.
+#[cfg(feature = "merged-index")]
+fn traces_by_region(graph_json: &str, pipeline_region: &str) -> Result<TracesByRegion> {
+    fn cluster_name(label: &str) -> &str {
+        let name = label.split("\\l").next().unwrap_or(label);
+        name.split(" @ ").next().unwrap_or(name)
+    }
+
+    fn visit_cluster(
+        cluster: &Value,
+        pipeline_region: &str,
+        inside_pipeline: bool,
+        found: &mut bool,
+        traces: &mut TracesByRegion,
+    ) -> Result<()> {
+        let id = cluster
+            .get("id")
+            .and_then(Value::as_str)
+            .context("cluster has no id")?;
+        let label = cluster
+            .get("label")
+            .and_then(Value::as_str)
+            .context("cluster has no label")?;
+        let name = cluster_name(label);
+        let is_pipeline = name == pipeline_region;
+        *found |= is_pipeline;
+        let inside_pipeline = inside_pipeline || is_pipeline;
+        if inside_pipeline && (is_operator_trace(name) || is_integral(name)) {
+            traces.inside.push(format!("{id} {name}"));
+        } else if is_operator_trace(name) {
+            traces.outside.push(format!("{id} {name}"));
+        }
+        let nodes = cluster
+            .get("nodes")
+            .and_then(Value::as_array)
+            .context("graph cluster has no nodes array")?;
+        for node in nodes {
+            if let Some(child) = node.get("Cluster") {
+                visit_cluster(child, pipeline_region, inside_pipeline, found, traces)?;
+            } else if node.get("Simple").is_none() {
+                bail!("unexpected graph node: {node}");
+            }
+        }
+        Ok(())
+    }
+
+    let graph: Value = serde_json::from_str(graph_json).context("invalid graph JSON")?;
+    let root = graph.get("nodes").context("graph has no root cluster")?;
+    let mut found = false;
+    let mut traces = TracesByRegion::default();
+    visit_cluster(root, pipeline_region, false, &mut found, &mut traces)?;
+    if !found {
+        bail!("graph has no region named {pipeline_region}");
+    }
+    Ok(traces)
+}
+
 fn render_svg(dot_path: &Path) -> Result<()> {
     let svg_path = dot_path.with_extension("svg");
     let status = Command::new("dot")
@@ -3090,8 +3179,23 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     let q3_profile = pipeline.view.circuit.retrieve_profile()?;
     let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
     let q3_graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
-    if cfg!(feature = "merged-index") && q3_graph.contains("shard_accumulate_trace") {
-        bail!("replaced historical join trace remains in reconstructed circuit");
+    #[cfg(feature = "merged-index")]
+    {
+        // The index supplies every read of the trie pipeline, so no retained trace may lie in
+        // its region. Stock operators above a sort boundary may keep traces; list them.
+        let traces = traces_by_region(&q3_graph, q3_trie_view_circuit::TRIE_PIPELINE_REGION)?;
+        if !traces.inside.is_empty() {
+            bail!(
+                "retained traces remain inside the trie pipeline of the reconstructed circuit: {:?}",
+                traces.inside
+            );
+        }
+        if !traces.outside.is_empty() {
+            eprintln!(
+                "traces above the trie pipeline (stock operators): {:?}",
+                traces.outside
+            );
+        }
     }
     if let Some(path) = &config.report {
         std::fs::write(path.with_extension("base.profile.json"), base_profile.as_json())?;
@@ -3929,6 +4033,38 @@ mod reconstructed_tests {
     }
 
     #[test]
+    fn traces_are_split_by_the_pipeline_region() -> Result<()> {
+        let graph = json!({
+            "nodes": {"id":"root", "label":"", "nodes": [
+                {"Cluster":{"id":"above", "label":"shard_accumulate_trace @ trace.rs:1:1", "nodes": []}},
+                {"Cluster":{"id":"output", "label":"shard_accumulate_integrate_trace", "nodes": []}},
+                {"Cluster":{"id":"pipeline", "label":"trie_pipeline @ lib.rs:2:2", "nodes": [
+                    {"Simple":{"id":"n1", "label":"JoinTrace @ join.rs:2:1"}},
+                    {"Cluster":{"id":"join", "label":"join_with_snapshot_readers", "nodes": [
+                        {"Cluster":{"id":"inner", "label":"accumulate_trace", "nodes": []}},
+                        {"Cluster":{"id":"integral", "label":"accumulate_integrate_trace", "nodes": []}}
+                    ]}}
+                ]}}
+            ]},
+            "edges": []
+        })
+        .to_string();
+        let traces = traces_by_region(&graph, "trie_pipeline")?;
+        assert_eq!(
+            traces.inside,
+            [
+                "inner accumulate_trace",
+                "integral accumulate_integrate_trace"
+            ]
+        );
+        assert_eq!(traces.outside, ["above shard_accumulate_trace"]);
+        // A graph without the region is refused, not passed.
+        assert!(traces_by_region(&graph, "other_region").is_err());
+        assert!(traces_by_region("not JSON", "trie_pipeline").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn rf1_rf2_match_full_join() -> Result<()> {
         let mut pipeline = Pipeline::with_workers(1)?;
         let mut state = Reference::default();
@@ -3977,10 +4113,12 @@ mod reconstructed_tests {
         )?;
         assert_eq!(stats.view_rows, Some(1));
         assert_eq!(stats.transactions, 5);
-        // The view circuit has no historical join traces (the check covers `V12`'s and `V4`'s
-        // joins too, which are in the same graph) and no aggregate traces, and the base circuit
-        // has no joins.
+        // The trie pipeline has no historical join traces (the check covers `V12`'s and `V4`'s
+        // joins too, which are in the same graph) and no aggregate traces, and no stock operator
+        // sits above it with a trace of its own yet. The base circuit has no joins.
         let graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
+        let traces = traces_by_region(&graph, q3_trie_view_circuit::TRIE_PIPELINE_REGION)?;
+        assert_eq!(traces, TracesByRegion::default());
         assert!(!graph.contains("shard_accumulate_trace"));
         assert!(graph.contains("JoinTrace"));
         // The four joins read their partners from readers: `J`, `V3`'s, `V12`'s, and `V4`'s,

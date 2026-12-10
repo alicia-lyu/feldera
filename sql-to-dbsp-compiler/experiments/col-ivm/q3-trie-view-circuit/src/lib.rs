@@ -33,10 +33,17 @@
 //! its input and output integrals read from the index. `V4`'s columns and JSON match the
 //! generated circuit's (`q3.sql`).
 //!
+//! The operators that read the index (the four snapshot-reader joins and `V4`'s aggregate) are
+//! built inside one named DBSP region, [`TRIE_PIPELINE_REGION`]. The region groups nodes for the
+//! graph profile only, and does not change evaluation. It marks the boundary below which no
+//! operator keeps a trace of its own: the driver's guard checks that no trace lies inside it
+//! (`col-ivm/src/main.rs`, `traces_in_pipeline`). A view that later needs stock operators
+//! (their own ordinary traces) builds them outside the region, above a sort boundary.
+//!
 //! There is no `ERROR_VIEW`.
 
 use dbsp::{
-    circuit::RootCircuit,
+    circuit::{Circuit, RootCircuit},
     utils::{Tup2, Tup3, Tup5, Tup9},
     Error, InputHandle, OrdZSet, Stream,
 };
@@ -52,6 +59,10 @@ use merged_index_col::{
     },
     q4::{self, OrdersVector, Q4DrivingDeltas, Q4LineitemVector},
 };
+
+/// The name of the circuit region that holds the trie pipeline, the operators that read the index
+/// through the scan session. It is the `label` of one cluster in the graph profile.
+pub const TRIE_PIPELINE_REGION: &str = "trie_pipeline";
 
 /// A row of `V3`: `(c_custkey, c_mktsegment, o_orderkey, o_orderdate,
 /// o_shippriority, l_linenumber, l_extendedprice, l_discount, l_shipdate)`.
@@ -112,50 +123,55 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
     let (q4_orders_by_node, q4_orders) = circuit.add_input_stream::<OrdersVector>();
     let (q4_lines_by_node, q4_lines) = circuit.add_input_stream::<Q4LineitemVector>();
 
-    // `J` keeps `(custkey, orderkey)`: the node at which `V3` reads it.
-    let joined = join_orders_customers(
-        &orders_by_custkey,
-        &customers_by_custkey,
-        state.clone(),
-        |custkey, order, customer| {
-            Some((
-                Tup2::new(custkey.0, order.0),
-                Tup3::new(customer.0.clone(), order.1, order.2),
-            ))
-        },
-    );
-    let v12 = q12::join_lineitems_orders(
-        &q12_lines_by_node,
-        &q12_orders_by_node,
-        state.clone(),
-        |node, line, order| -> ViewTuple12 {
-            Tup5::new(node.1, line.0, order.0.clone(), line.4.clone(), line.3)
-        },
-    );
-    let v4 = q4::view_v4(
-        &q4_lines_by_node,
-        &q4_orders_by_node,
-        state.clone(),
-        |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
-    );
-    let v3 = join_lineitems_orders(
-        &lines_by_order,
-        &joined,
-        state,
-        |node, line, order| -> ViewTuple {
-            Tup9::new(
-                node.0,
-                order.0.clone(),
-                node.1,
-                order.1,
-                order.2,
-                line.0,
-                line.1,
-                line.2,
-                line.3,
-            )
-        },
-    );
+    // Every operator that reads the index sits in one region, so a driver can tell the
+    // pipeline from operators above a sort boundary, which keep their own ordinary traces.
+    let (v3, v12, v4) = circuit.region(TRIE_PIPELINE_REGION, || {
+        // `J` keeps `(custkey, orderkey)`: the node at which `V3` reads it.
+        let joined = join_orders_customers(
+            &orders_by_custkey,
+            &customers_by_custkey,
+            state.clone(),
+            |custkey, order, customer| {
+                Some((
+                    Tup2::new(custkey.0, order.0),
+                    Tup3::new(customer.0.clone(), order.1, order.2),
+                ))
+            },
+        );
+        let v12 = q12::join_lineitems_orders(
+            &q12_lines_by_node,
+            &q12_orders_by_node,
+            state.clone(),
+            |node, line, order| -> ViewTuple12 {
+                Tup5::new(node.1, line.0, order.0.clone(), line.4.clone(), line.3)
+            },
+        );
+        let v4 = q4::view_v4(
+            &q4_lines_by_node,
+            &q4_orders_by_node,
+            state.clone(),
+            |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
+        );
+        let v3 = join_lineitems_orders(
+            &lines_by_order,
+            &joined,
+            state,
+            |node, line, order| -> ViewTuple {
+                Tup9::new(
+                    node.0,
+                    order.0.clone(),
+                    node.1,
+                    order.1,
+                    order.2,
+                    line.0,
+                    line.1,
+                    line.2,
+                    line.3,
+                )
+            },
+        );
+        (v3, v12, v4)
+    });
     (
         TrieInputs {
             customers,
