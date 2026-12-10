@@ -22,17 +22,20 @@
 //! ΔV4 = ΔD ⋈ O⁺ + D⁻ ⋈ ΔO
 //! ```
 //!
-//! The native plan keeps four traces for it: the aggregate's input trace and its upsert's output
-//! trace (`D`), and the join's traces of `O` and `D`. The reconstructed circuit keeps the same
-//! operators and replaces those reads by three readers (the upsert's output trace and the join's
-//! trace of `D` are one relation in one state, `D` before the transaction, so one reader serves
+//! The native plan makes four traced reads from three traces: the aggregate reads its input
+//! integral (each order's late-line count); the upsert reads its output integral `D`, which the
+//! join also reads; and the join reads `O`, the integral of `Orders` by `o_orderkey`, which
+//! `V12`'s join shares. So `V4` owns two traces of its own, the input integral and `D` (in the
+//! version 28 SF 10 image, 13.75 M rows each, 0.23 and 0.27 GB). The reconstructed circuit keeps
+//! the same operators and replaces the four reads by three readers (the upsert's and the join's
+//! reads of `D` are one relation in one state, `D` before the transaction, so one reader serves
 //! both):
 //!
 //! | Reader | Replaces | Requested by | State | Built by |
 //! | --- | --- | --- | --- | --- |
-//! | `N⁺` ([`LateLineCountsAfter`]) | the aggregate's input trace | the orders of `σ_late(ΔL)` | after | the hook |
-//! | `D⁻` ([`LateOrdersBefore`]) | the upsert's output trace and the join's trace of `D` | the orders of `σ_late(ΔL)` and of `ΔO` | before | the hook |
-//! | `O⁺` ([`OrdersAfter`]) | the join's trace of `O` | the orders of `σ_late(ΔL)` | after | routing |
+//! | `N⁺` ([`LateLineCountsAfter`]) | the aggregate's read of its input integral | the orders of `σ_late(ΔL)` | after | the hook |
+//! | `D⁻` ([`LateOrdersBefore`]) | the upsert's and the join's reads of `D` | the orders of `σ_late(ΔL)` and of `ΔO` | before | the hook |
+//! | `O⁺` ([`OrdersAfter`]) | the join's read of `O` | the orders of `σ_late(ΔL)` | after | routing |
 //!
 //! `N⁺` has one row `((c,o), ())` per requested order, weighted by the order's late lines after the
 //! transaction. `D⁻` has one row `((c,o), ())` of weight 1 if the order had a late line before it.
