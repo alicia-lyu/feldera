@@ -1,0 +1,16 @@
+% Slide 9: one scan fills nine readers of three views; DBSP's operators read them.
+\begin{tikzpicture}[node distance=4mm and 12mm]
+  \node[diagram stage,draw=teal,text=teal,minimum height=24mm,text width=24mm] (scan)
+    {one scan\\[2pt]\small route by folded key;\\decode once};
+  \node[diagram stage,right=14mm of scan,yshift=10mm,text width=34mm] (r3)
+    {$V_3$: $C^+$, $O^-$, $J^+$, $L^-$};
+  \node[diagram stage,right=14mm of scan,text width=34mm] (r12)
+    {$V_{12}$: $O^+$, $L^-$};
+  \node[diagram stage,right=14mm of scan,yshift=-10mm,text width=34mm] (r4)
+    {$V_4$: $N^+$, $D^-$, $O^+$};
+  \foreach \r in {r3,r12,r4} \draw[flow] (scan.east) -- (\r.west);
+  \node[draw=ink,dashed,fit=(r3)(r4),inner sep=2mm] (readers) {};
+  \node[diagram stage,right=12mm of r12,text width=26mm] (ops)
+    {DBSP joins\\and aggregate};
+  \draw[link] (readers.east) -- node[small label,above] {slices} (ops.west);
+\end{tikzpicture}

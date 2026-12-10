@@ -78,7 +78,8 @@ Each code directory has a short `CLAUDE.md` that Claude loads when it works ther
 | [`.../experiments/merged-index-p/`](sql-to-dbsp-compiler/experiments/merged-index-p/CLAUDE.md) | MI_P's definition (Part > Partsupp > Lineitem), steps 1 to 3: spec, generated module, encoding and storage tests, the Q14 readers |
 | [`.../experiments/q14-ivm-baseline/`](sql-to-dbsp-compiler/experiments/q14-ivm-baseline/CLAUDE.md) | The Q14 correctness experiment (MI_P steps 4 and 5): base and native view circuits from SQL, the hand-written `q14-trie-view-circuit`, `Pipeline`, `ManualIndex`, `verify.sh` |
 | [`.../experiments/col-ivm/`](sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 experiment, which maintains `V3`, Q12's `V12` and Q4's `V4`: circuits, `ManualIndex`, `verify.sh`, `measure.py`; siblings `MEASUREMENT.md`, `NARROW-PAYLOAD-RESULTS.md` (the pilots of versions 14 to 23), `LINUX-HANDOFF.md`, `DECISIONS.md`, `CIRCUIT.md` |
-| [`docs/design/merged-index/slides-oct-8/`](docs/design/merged-index/slides-oct-8/README.md) | The advisor deck; its README holds the editing rules |
+| [`docs/design/merged-index/slides-oct-8/`](docs/design/merged-index/slides-oct-8/README.md) | The 2026-10-08 advisor deck (DBSP's physical design); its README holds the editing rules |
+| [`docs/design/merged-index/slides-scan-session/`](docs/design/merged-index/slides-scan-session/README.md) | The 2026-12-10 advisor deck on the scan session; its README holds the editing rules |
 
 ### Research-wide rules
 

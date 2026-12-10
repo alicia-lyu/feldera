@@ -1,0 +1,33 @@
+% Slide 3: the key order of the index, one touched group read whole.
+% Each key is a box; Old's keys in ink, keys only Dlt holds in the delta color.
+\begin{tikzpicture}[
+    key/.style={draw=ink,minimum width=8.5mm,minimum height=7mm,inner sep=1pt,font=\small},
+    pass/.style={key,draw=quiet,text=quiet},
+    kept/.style={key,draw=teal,line width=1pt,text=teal},
+    dltonly/.style={key,draw=dltc,line width=1pt,text=dltc,dashed}]
+  \node[pass] (c3) {c3};
+  \node[pass,right=0pt of c3] (o1) {o1};
+  \node[pass,right=0pt of o1] (l1) {l1};
+  \node[font=\small,text=quiet,right=1pt of l1] (dots1) {\dots};
+  \node[kept,right=1pt of dots1] (c5) {c5};
+  \node[kept,right=0pt of c5] (o3) {o3};
+  \node[kept,right=0pt of o3] (l7) {l7};
+  \node[kept,right=0pt of l7] (l8) {l8};
+  \node[kept,right=0pt of l8] (o4) {o4};
+  \node[kept,right=0pt of o4] (l9) {l9};
+  \node[dltonly,right=0pt of l9] (o5) {o5};
+  \node[dltonly,right=0pt of o5] (l10) {l10};
+  \node[dltonly,right=0pt of l10] (l11) {l11};
+  \node[key,right=0pt of l11] (c6) {c6};
+  \node[pass,right=0pt of c6] (o2) {o6};
+  \node[font=\small,text=quiet,right=1pt of o2] {\dots};
+
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}]
+    ([yshift=-1mm]c3.south west) -- node[small label,below=3mm] {passed by one seek}
+    ([yshift=-1mm]dots1.south east);
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror},draw=teal]
+    ([yshift=-1mm]c5.south west) -- node[small label,below=3mm,text=teal] {touched group: every key read}
+    ([yshift=-1mm]l11.south east);
+  \node[small label,above=2mm of c6] {ends the group};
+  \draw[ref] ([yshift=2mm]c6.north) -- (c6.north);
+\end{tikzpicture}

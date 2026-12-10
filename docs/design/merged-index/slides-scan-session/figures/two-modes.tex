@@ -1,0 +1,18 @@
+% Slide 1: where each mode's joins read their partner rows.
+\begin{tikzpicture}[node distance=6mm and 8mm]
+  % Native: every join keeps its own integral trace.
+  \node[diagram stage] (nd) {$\Delta C,\ \Delta O,\ \Delta L$};
+  \node[diagram stage,below=of nd] (nj) {joins of $V_3$, $V_{12}$, $V_4$};
+  \node[diagram integrator,below=of nj] (nt) {one trace per join input};
+  \draw[link] (nd) -- (nj);
+  \draw[link,draw=integrator] (nt) -- node[small label,right] {partner rows} (nj);
+  \node[above=2mm of nd,font=\bfseries] {Native};
+
+  % Reconstructed: one scan of the merged index fills every partner read.
+  \node[diagram stage,right=42mm of nd] (rd) {$\Delta C,\ \Delta O,\ \Delta L$};
+  \node[diagram stage,below=of rd] (rj) {the same joins};
+  \node[diagram stage,below=of rj,draw=teal,text=teal] (rs) {one scan of MI\_C per transaction};
+  \draw[link] (rd) -- (rj);
+  \draw[flow] (rs) -- node[small label,right] {requested slices} (rj);
+  \node[above=2mm of rd,font=\bfseries] {Reconstructed};
+\end{tikzpicture}

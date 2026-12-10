@@ -130,6 +130,7 @@ circuit and its state reads). Human landing pages:
 - [references.md](references.md): sibling-repository sources and their roles.
 - [history.md](history.md): dated, non-authoritative records of superseded measurements, gaps, and plans.
 - [slides-oct-8/](slides-oct-8/README.md): the 2026-10-08 advisor deck.
+- [slides-scan-session/](slides-scan-session/README.md): the 2026-12-10 advisor deck on the scan session.
 
 ## Terms
 

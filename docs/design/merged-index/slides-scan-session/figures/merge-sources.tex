@@ -1,0 +1,18 @@
+% Slide 4: Old's runs and Dlt merged by one cursor, as a compaction would.
+\begin{tikzpicture}[node distance=5mm and 10mm]
+  \node[batch] (f) {file run};
+  \node[batch,below=3mm of f] (m) {memory run};
+  \node[batch,below=3mm of m,draw=dltc,fill=dltc!6,text=dltc] (d) {$\mathit{Dlt}$};
+  \node[draw=ink,fit=(f)(m),inner sep=2mm,label={[small label]left:$\mathit{Old}$}] (old) {};
+  \node[diagram stage,draw=teal,text=teal,right=18mm of m,minimum width=30mm]
+    (rm) {one cursor, key order};
+  \foreach \s in {f,m} \draw[link] (\s.east) -- (rm.west);
+  \draw[link,draw=dltc] (d.east) -- (rm.west);
+  \node[diagram stage,right=12mm of rm,yshift=6mm] (before) {before: $\mathit{Old}$};
+  \node[diagram stage,right=12mm of rm,yshift=-6mm] (after) {after: $\mathit{Old}\uplus\mathit{Dlt}$};
+  \draw[flow] (rm.east) -- (before.west);
+  \draw[flow] (rm.east) -- (after.west);
+  \node[diagram proposed,below=8mm of rm,text=amber] (idea)
+    {write the touched groups compacted?};
+  \draw[proposed,dashed] (rm) -- (idea);
+\end{tikzpicture}
