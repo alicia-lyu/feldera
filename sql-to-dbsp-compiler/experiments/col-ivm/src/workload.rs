@@ -14,7 +14,7 @@ use feldera_adapterlib::catalog::SerBatchReader;
 use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
-use crate::data::{Customer, Line, Order};
+use crate::data::{Customer, Line, Nation, Order};
 use crate::Change;
 
 pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseState};
@@ -23,7 +23,7 @@ pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseStat
 /// stays idle until an output connector attaches, so without this call `net_delta` reads
 /// nothing. Call it before the first transaction.
 pub(crate) fn enable_net_delta(catalog: &impl CircuitCatalog) -> Result<()> {
-    for name in ["CUSTOMER", "ORDERS", "LINEITEM"] {
+    for name in ["CUSTOMER", "ORDERS", "LINEITEM", "NATION"] {
         catalog
             .output_handles(&SqlIdentifier::from(name))
             .with_context(|| format!("missing base relation {name}"))?
@@ -39,6 +39,7 @@ pub(crate) fn enable_net_delta(catalog: &impl CircuitCatalog) -> Result<()> {
 /// one, and a deletion carries the complete old row.
 pub(crate) fn net_delta(catalog: &impl CircuitCatalog) -> Result<Change> {
     Ok(Change {
+        nations: delta_rows(catalog, "NATION", Nation::from_json)?,
         customers: delta_rows(catalog, "CUSTOMER", Customer::from_json)?,
         orders: delta_rows(catalog, "ORDERS", Order::from_json)?,
         lines: delta_rows(catalog, "LINEITEM", Line::from_json)?,
@@ -86,6 +87,7 @@ fn delta_rows<T>(
 
 #[derive(Debug, Default)]
 pub(crate) struct LoadStats {
+    pub(crate) nation_rows: usize,
     pub(crate) customer_rows: usize,
     pub(crate) order_rows: usize,
     pub(crate) line_rows: usize,
@@ -119,8 +121,12 @@ fn emit_batch(
     Ok(())
 }
 
+/// Loads the base files in batches of about `target` rows, each one transaction. Nation, if
+/// given, goes first, in the first batch with the customers: it is assumed unchanging, so it must
+/// be in before any order or line (`Pipeline::nation_open`), and the load never changes it again.
 pub(crate) fn load_batches(
     customer_path: &Path,
+    nation_path: Option<&Path>,
     orders_path: &Path,
     lineitem_path: &Path,
     target: usize,
@@ -131,6 +137,13 @@ pub(crate) fn load_batches(
     }
     let mut stats = LoadStats::default();
     let mut batch = Change::default();
+    if let Some(path) = nation_path {
+        for row in rows(path)? {
+            batch.nations.push((Nation::parse(&row?)?, true));
+            stats.nation_rows += 1;
+        }
+        stats.max_retained_rows = stats.max_retained_rows.max(batch.len());
+    }
     for row in rows(customer_path)? {
         batch.customers.push((Customer::parse(&row?)?, true));
         stats.customer_rows += 1;
@@ -261,7 +274,7 @@ mod tests {
         }
         let (customers, orders, lines) = input_files(&order_text, &line_text);
         let mut batches = Vec::new();
-        let stats = load_batches(&customers, &orders, &lines, 5, |change| {
+        let stats = load_batches(&customers, None, &orders, &lines, 5, |change| {
             batches.push(change);
             Ok(())
         })
@@ -281,6 +294,46 @@ mod tests {
     }
 
     #[test]
+    fn nation_loads_in_the_first_batch_before_any_order() {
+        let (customers, orders, lines) = input_files(&order(1), &line(1, 1));
+        let nations = customers.with_file_name("nation.tbl");
+        fs::write(&nations, "0|ALGERIA|0|c|\n1|ARGENTINA|1|c|\n").unwrap();
+        let mut batches = Vec::new();
+        let stats = load_batches(&customers, Some(&nations), &orders, &lines, 100, |change| {
+            batches.push(change);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            (stats.nation_rows, stats.customer_rows, stats.order_rows),
+            (2, 1, 1)
+        );
+        // The first transaction holds the nations with the customers, and no order or line.
+        assert_eq!(batches[0].nations.len(), 2);
+        assert_eq!(batches[0].customers.len(), 1);
+        assert!(batches[0].orders.is_empty() && batches[0].lines.is_empty());
+        // No later transaction changes Nation.
+        assert!(batches[1..].iter().all(|batch| batch.nations.is_empty()));
+        // A batch target below the number of nations still puts every nation before any order.
+        let mut small = Vec::new();
+        load_batches(&customers, Some(&nations), &orders, &lines, 1, |change| {
+            small.push(change);
+            Ok(())
+        })
+        .unwrap();
+        let first_order = small
+            .iter()
+            .position(|batch| !batch.orders.is_empty())
+            .unwrap();
+        assert!(small[..first_order]
+            .iter()
+            .any(|batch| !batch.nations.is_empty()));
+        assert!(small[first_order..]
+            .iter()
+            .all(|batch| batch.nations.is_empty()));
+    }
+
+    #[test]
     fn loader_rejects_unsupported_ordering_and_orphans() {
         let cases = [
             (
@@ -297,8 +350,8 @@ mod tests {
         ];
         for (orders, lines, expected) in cases {
             let (customer_path, order_path, line_path) = input_files(&orders, &lines);
-            let error =
-                load_batches(&customer_path, &order_path, &line_path, 2, |_| Ok(())).unwrap_err();
+            let error = load_batches(&customer_path, None, &order_path, &line_path, 2, |_| Ok(()))
+                .unwrap_err();
             assert!(error.to_string().contains(expected), "{error:#}");
         }
     }

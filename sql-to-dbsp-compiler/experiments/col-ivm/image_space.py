@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Disk space of an image, per trace: the rows and bytes of each level.
 
-Usage: python3 image_space.py [--layer-blocks BIN] [--runs RUNS_DIR] IMAGE_DIR [IMAGE_DIR ...]
+Usage: python3 image_space.py [--layer-blocks BIN] [--runs RUNS_DIR] [--excluded ID,ID ...]
+       IMAGE_DIR [IMAGE_DIR ...]
 
 Each IMAGE_DIR is one image of `measure.py --build-images` (`native-A` or `merged-index-A`):
 `image.json` names its checkpoint and mode, and `storage/` holds its run files. For each image:
@@ -22,6 +23,14 @@ Each IMAGE_DIR is one image of `measure.py --build-images` (`native-A` or `merge
    delay and recorder operators between them. An operator's label keeps its source location,
    so `Map @ q/s/lib.rs:512:94` points at the line of the generated `lib.rs` that defines the
    stream.
+
+4. With `--excluded`, the traces that size comparisons leave out (user decision of 2026-12-14,
+   `docs/design/merged-index/pipeline-boundary.md`): the native traces that only the delta term of
+   an unchanging table reads, which the reconstructed mode does not need because Nation never
+   changes (for `V10`, `Customer` by `c_nationkey`, which only `C⁺ ← ΔN` reads, since `NC = N ⋈ C`
+   becomes `ΔC ⋈ N⁺`). Name them by persistent id. Each is marked in the table, and a second
+   total leaves them out. The ids come from the plan: the trace is the join `NC`'s input on
+   `c_nationkey` (MEASUREMENT.md, "The size comparison's exclusion").
 
 It prints one Markdown table per image, largest trace first: the files, GB, then for the key
 level (level 0) and the value level (level 1) the rows, the bytes of data blocks per row, and
@@ -231,29 +240,45 @@ def level_cells(trace: Trace, number: int) -> list[str]:
     return [f"{level.rows:,}", f"{level.data / level.rows:.1f}", f"{level.index / 1e6:.1f}"]
 
 
-def render(name: str, totals: dict[str, Trace], graphs: dict[int, Graph]) -> str:
+EXCLUDED_NOTE = "**excluded: read only by an unchanging table's delta term** "
+
+
+def render(name: str, totals: dict[str, Trace], graphs: dict[int, Graph],
+           excluded: frozenset[str] = frozenset()) -> str:
+    """The Markdown table of an image. A trace named in `excluded` is marked, and a second total
+    leaves the excluded traces out."""
+    unknown = excluded - set(totals)
+    if unknown:
+        raise ValueError(f"{name}: --excluded names no trace of this image: {sorted(unknown)}")
     rows = [f"**{name}**", "",
             "| Trace | Written by → read by | Files | GB | Key rows | B/row | Index MB "
             "| Value rows | B/row | Index MB | Filter MB | Other MB |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for trace, total in sorted(totals.items(), key=lambda item: (-item[1].size, item[0])):
+        described = ((EXCLUDED_NOTE if trace in excluded else "") + label(trace, graphs)).strip()
         rows.append("| " + " | ".join([
-            f"`{trace}`", label(trace, graphs), str(total.files), f"{total.size / 1e9:.3f}",
+            f"`{trace}`", described, str(total.files), f"{total.size / 1e9:.3f}",
             *level_cells(total, 0), *level_cells(total, 1),
             f"{total.filter / 1e6:.1f}", f"{total.other / 1e6:.1f}"]) + " |")
     size = sum(total.size for total in totals.values())
     files = sum(total.files for total in totals.values())
     rows.append(f"| **Total** | | {files} | {size / 1e9:.3f} | | | | | | | | |")
+    if excluded:
+        kept = [total for trace, total in totals.items() if trace not in excluded]
+        rows.append(f"| **Total without the excluded traces** | | "
+                    f"{sum(total.files for total in kept)} | "
+                    f"{sum(total.size for total in kept) / 1e9:.3f} | | | | | | | | |")
     return "\n".join(rows)
 
 
-def report(image_path: Path, binary: Path, runs: Path | None) -> str:
+def report(image_path: Path, binary: Path, runs: Path | None,
+           excluded: frozenset[str] = frozenset()) -> str:
     image = open_image(image_path)
     lines = run_layer_blocks(binary, image.storage)
     check_dependencies(image.checkpoint, (line["file"] for line in lines))
     graphs = load_graphs(runs, image.mode) if runs else {}
     return render(f"{image_path} ({image.mode})",
-                  traces(lines, file_owners(image.checkpoint)), graphs)
+                  traces(lines, file_owners(image.checkpoint)), graphs, excluded)
 
 
 def main(argv: list[str]) -> int:
@@ -263,9 +288,15 @@ def main(argv: list[str]) -> int:
                         help="the layer_blocks binary (default: this directory's release build)")
     parser.add_argument("--runs", type=Path,
                         help="a pilot's runs/ directory, to label traces from its graphs")
+    parser.add_argument("--excluded", metavar="ID,ID", default="",
+                        help="persistent ids of the native traces that size comparisons leave "
+                             "out: read only by an unchanging table's delta term (decision of "
+                             "2026-12-14); named in an image of native mode only")
     args = parser.parse_args(argv)
+    excluded = frozenset(name for name in args.excluded.split(",") if name)
     try:
-        print("\n\n".join(report(image, args.layer_blocks, args.runs) for image in args.images))
+        print("\n\n".join(report(image, args.layer_blocks, args.runs, excluded)
+                          for image in args.images))
     except (ValueError, subprocess.CalledProcessError) as error:
         print(f"image_space: {error}", file=sys.stderr)
         return 1

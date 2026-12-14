@@ -6,7 +6,7 @@
 //! crate::col_transaction::ColQuery), and keeps the queries' sealed readers for the joins. Each
 //! query owns its part of the collection: its readers ([`CollectedReaders`]), its driving deltas
 //! ([`Collection`]), and its partner reads (an `impl ColViews` in the query's module,
-//! [`crate::q3`], [`crate::q12`], [`crate::q4`]).
+//! [`crate::q3`], [`crate::q12`], [`crate::q4`], [`crate::q10`]).
 //!
 //! The order of a transaction:
 //!
@@ -40,6 +40,7 @@ use dbsp::{
 use crate::{
     col_transaction::{ColQuery, ColTransaction},
     prefix_custkey_orderkey,
+    q10::{Q10DrivingDeltas, Q10Query, Q10Readers},
     q12::{Q12DrivingDeltas, Q12Query, Q12Readers},
     q3::{DrivingDeltas, Q3Query, Q3Readers},
     q4::{Q4DrivingDeltas, Q4Query, Q4Readers},
@@ -55,11 +56,12 @@ pub enum ColView {
     V3,
     V12,
     V4,
+    V10,
 }
 
 impl ColView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [ColView; 3] = [ColView::V3, ColView::V12, ColView::V4];
+    pub const ALL: [ColView; 4] = [ColView::V3, ColView::V12, ColView::V4, ColView::V10];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
     pub const fn name(self) -> &'static str {
@@ -67,6 +69,7 @@ impl ColView {
             ColView::V3 => "V3",
             ColView::V12 => "V12",
             ColView::V4 => "V4",
+            ColView::V10 => "V10",
         }
     }
 
@@ -155,6 +158,7 @@ pub(crate) struct CollectedReaders {
     pub(crate) q3: Q3Readers,
     pub(crate) q12: Q12Readers,
     pub(crate) q4: Q4Readers,
+    pub(crate) q10: Q10Readers,
 }
 
 /// What [`ColViews::collect`] hands the driver: each query's driving deltas, which leave
@@ -167,6 +171,8 @@ pub struct Collection {
     pub q12: Q12DrivingDeltas,
     /// Q4's driving deltas, `ΔO` and `ΔL`.
     pub q4: Q4DrivingDeltas,
+    /// Q10's driving deltas, `ΔC`, `ΔO`, and `ΔL`.
+    pub q10: Q10DrivingDeltas,
     /// The time spent preparing the driving deltas (the capture of `Dlt`, and the build of the
     /// deltas from its decoded entries after the scan), which the driver books as the
     /// preparation of the view's transaction delta, apart from the scan.
@@ -264,6 +270,7 @@ impl ColViews {
             let mut q3 = Q3Query::new()?;
             let mut q12 = Q12Query::new()?;
             let mut q4 = Q4Query::new()?;
+            let mut q10 = Q10Query::new()?;
             let scanned = {
                 let mut scanned: Vec<&mut dyn ColQuery> = Vec::new();
                 if self.views.contains(ColView::V3) {
@@ -275,6 +282,9 @@ impl ColViews {
                 if self.views.contains(ColView::V4) {
                     scanned.push(&mut q4);
                 }
+                if self.views.contains(ColView::V10) {
+                    scanned.push(&mut q10);
+                }
                 self.transaction.scan(pass, &mut scanned)?
             };
             // A query the scan did not visit has no entries to build its deltas from; sealing
@@ -283,6 +293,7 @@ impl ColViews {
                 (ColView::V3, &mut q3 as &mut dyn ColQuery),
                 (ColView::V12, &mut q12),
                 (ColView::V4, &mut q4),
+                (ColView::V10, &mut q10),
             ] {
                 if !self.views.contains(view) {
                     build_deltas::<Definition>(Vec::new(), &mut query.deltas())?;
@@ -291,19 +302,22 @@ impl ColViews {
             let (q3_readers, q3_driving) = q3.into_collected()?;
             let (q12_readers, q12_driving) = q12.into_collected()?;
             let (q4_readers, q4_driving) = q4.into_collected()?;
+            let (q10_readers, q10_driving) = q10.into_collected()?;
             Ok::<_, String>((
                 CollectedReaders {
                     q3: q3_readers,
                     q12: q12_readers,
                     q4: q4_readers,
+                    q10: q10_readers,
                 },
                 q3_driving,
                 q12_driving,
                 q4_driving,
+                q10_driving,
                 scanned,
             ))
         });
-        let (readers, q3_driving, q12_driving, q4_driving, scanned) = collected?;
+        let (readers, q3_driving, q12_driving, q4_driving, q10_driving, scanned) = collected?;
 
         views.set_collected(
             readers,
@@ -313,6 +327,7 @@ impl ColViews {
             q3: q3_driving,
             q12: q12_driving,
             q4: q4_driving,
+            q10: q10_driving,
             delta_preparation: scanned.delta_preparation,
         })
     }
@@ -332,6 +347,9 @@ impl ColViews {
         }
         if self.views.contains(ColView::V4) {
             counts.extend(readers.q4.counts());
+        }
+        if self.views.contains(ColView::V10) {
+            counts.extend(readers.q10.counts());
         }
         Ok(counts)
     }

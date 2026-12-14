@@ -11,16 +11,39 @@ use dbsp::{
     dynamic::DowncastTrait,
     trace::{BatchReader as DynamicBatchReader, Cursor, WithSnapshot},
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    utils::{Tup1, Tup2, Tup3, Tup4, Tup5},
+    utils::{Tup1, Tup2, Tup3, Tup4, Tup5, Tup6, Tup7},
     DBData, OrdIndexedZSet,
 };
 #[cfg(feature = "merged-index")]
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
+/// The nations of the fixtures: customer `key` is in nation `key + 13` (customers 2, 3 and 4 are
+/// in 15, 16 and 17), which Q10's `V10` joins. Nation is loaded in the first fixture, before any
+/// order or line, and never changes (`Pipeline::nation_open`).
+fn nations() -> Vec<(Nation, bool)> {
+    [(15, "MOROCCO"), (16, "MOZAMBIQUE"), (17, "PERU")]
+        .into_iter()
+        .map(|(key, name)| {
+            (
+                Nation {
+                    key,
+                    name: name.into(),
+                    ..Nation::sample()
+                },
+                true,
+            )
+        })
+        .collect()
+}
+
+/// A customer of the fixtures. Its name, address and nation are columns of Q10 only: `V3` reads
+/// the segment, and `V12` and `V4` read no customer column.
 fn customer(key: i64, segment: &str) -> Customer {
     Customer {
         key,
         segment: segment.into(),
+        name: format!("Customer#{key:09}"),
+        nation_key: key + 13,
         ..Customer::sample()
     }
 }
@@ -38,6 +61,8 @@ fn order(key: i64, customer_key: i64) -> Order {
 /// A line shipped on 1996-03-13. Q12's predicate (ship < commit < receipt) holds for the odd line
 /// numbers, which were committed on 03-20 and received on 03-27, and fails for the even ones,
 /// which were committed on 03-10. V3 reads neither date, so its transcript does not depend on them.
+/// Q10's predicate holds for the line numbers divisible by 3, which were returned (`R`); the
+/// others have the return flag `N`. Only `V10` reads the flag.
 fn line(order_key: i64, number: i32) -> Line {
     Line {
         order_key,
@@ -53,6 +78,7 @@ fn line(order_key: i64, number: i32) -> Line {
         .into(),
         receipt_date: "1996-03-27".into(),
         ship_mode: "MAIL".into(),
+        return_flag: if number % 3 == 0 { "R" } else { "N" }.into(),
         ..Line::sample()
     }
 }
@@ -70,6 +96,7 @@ fn group(order_key: i64, customer_key: i64, line_count: i32, insert: bool) -> Ch
 fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
     let mut combined = Change::default();
     for change in changes {
+        combined.nations.extend(change.nations);
         combined.customers.extend(change.customers);
         combined.orders.extend(change.orders);
         combined.lines.extend(change.lines);
@@ -77,12 +104,13 @@ fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
     combined
 }
 
-/// The three views of a reference, as the independent full joins evaluate them. A view outside
-/// the build's set is empty (`views::evaluate_built`).
+/// The views of a reference, as the independent full joins evaluate them. A view outside the
+/// build's set is empty (`views::evaluate_built`).
 struct ViewStates {
     v3: BTreeMap<Q3Row, i64>,
     v12: BTreeMap<Q12Row, i64>,
     v4: BTreeMap<Q4Row, i64>,
+    v10: BTreeMap<Q10Row, i64>,
 }
 
 impl ViewStates {
@@ -91,11 +119,19 @@ impl ViewStates {
             v3: views::evaluate_built(View::V3, reference, Reference::evaluate),
             v12: views::evaluate_built(View::V12, reference, Reference::evaluate_q12),
             v4: views::evaluate_built(View::V4, reference, Reference::evaluate_q4),
+            v10: views::evaluate_built(View::V10, reference, Reference::evaluate_q10),
         }
     }
 }
 
 fn apply_reference(state: &mut Reference, change: &Change) {
+    for (row, insert) in &change.nations {
+        if *insert {
+            state.nations.insert(row.key, row.clone());
+        } else {
+            state.nations.remove(&row.key);
+        }
+    }
     for (row, insert) in &change.customers {
         if *insert {
             state.customers.insert(row.key, row.clone());
@@ -196,7 +232,7 @@ fn check_readers(
 /// customer, if its order exists; an orphan line item is in the side store, not the index.
 #[cfg(feature = "merged-index")]
 struct IndexState {
-    customers: BTreeMap<i64, String>,
+    customers: BTreeMap<i64, Customer>,
     /// `(custkey, orderkey)` to the order.
     orders: BTreeMap<(i64, i64), Order>,
     /// `(custkey, orderkey, linenumber)` to the line item.
@@ -211,7 +247,7 @@ impl IndexState {
             customers: reference
                 .customers
                 .iter()
-                .map(|(key, row)| (*key, row.segment.clone()))
+                .map(|(key, row)| (*key, row.clone()))
                 .collect(),
             orders: reference
                 .orders
@@ -231,11 +267,11 @@ impl IndexState {
         self.orders
             .iter()
             .filter_map(|((c, o), order)| {
-                self.customers.get(c).map(|segment| {
+                self.customers.get(c).map(|customer| {
                     (
                         *c,
                         *o,
-                        segment.clone(),
+                        customer.segment.clone(),
                         order.date.clone(),
                         order.ship_priority,
                     )
@@ -276,6 +312,9 @@ fn check_collected_readers(
     }
     if View::V4.is_built() {
         check_q4_readers(q3, &old, &new)?;
+    }
+    if View::V10.is_built() {
+        check_q10_readers(q3, &old, &new)?;
     }
     Ok(())
 }
@@ -350,8 +389,12 @@ fn check_q3_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
     // C⁺: the customers of `ΔO`, after the change.
     let mut expected_customers = Vec::new();
     for c in &customers_of_delta_orders {
-        if let Some(segment) = new.customers.get(c) {
-            expected_customers.push((Tup1(*c), Tup1(SqlString::from(segment.as_str())), 1));
+        if let Some(customer) = new.customers.get(c) {
+            expected_customers.push((
+                Tup1(*c),
+                Tup1(SqlString::from(customer.segment.as_str())),
+                1,
+            ));
         }
     }
     expected_customers.sort();
@@ -624,6 +667,229 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
     Ok(())
 }
 
+/// Q10's customer columns as `C⁺` and `ΔC` hold them.
+#[cfg(feature = "merged-index")]
+fn q10_customer(customer: &Customer) -> Result<merged_index_col::q10::Q10Customer> {
+    Ok(Tup6(
+        SqlString::from(customer.name.as_str()),
+        SqlString::from(customer.address.as_str()),
+        customer.nation_key,
+        SqlString::from(customer.phone.as_str()),
+        decimal(customer.balance_cents)?,
+        SqlString::from(customer.comment.as_str()),
+    ))
+}
+
+/// Q10's line columns as `L⁻` and `ΔL` hold them.
+#[cfg(feature = "merged-index")]
+fn q10_line(line: &Line) -> Result<merged_index_col::q10::Q10Line> {
+    Ok(Tup4(
+        line.number,
+        decimal(line.price_cents)?,
+        discount(line.discount_hundredths)?,
+        SqlString::from(line.return_flag.as_str()),
+    ))
+}
+
+/// A row of `J = O ⋈ C` as `J⁺` holds it: the customer's columns, then the order's date.
+#[cfg(feature = "merged-index")]
+fn q10_joined(customer: &Customer, order: &Order) -> Result<merged_index_col::q10::Q10Joined> {
+    let c = q10_customer(customer)?;
+    Ok(Tup7(c.0, c.1, c.2, c.3, c.4, c.5, date(&order.date)?))
+}
+
+/// Q10's four readers against brute force over the two index states. `C⁺`, `O⁻` and `J⁺` are read
+/// at the nodes of the entries of `Dlt` (every changed row, whatever column changed), `J⁺` only
+/// at the lines that are returned in the entry's old or new row, and `L⁻` at the nodes where `ΔJ`
+/// has a row in Q10's columns, whatever σ says of the lines.
+#[cfg(feature = "merged-index")]
+fn check_q10_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    // A reader's requests come from the entries of `Dlt`, which exist whenever any column of a row
+    // changes (a customer's market segment too, though Q10 does not read it), as in the checks of
+    // the other queries. `ΔJ`, which the hook computes from the deltas in Q10's own columns after
+    // they consolidate, is the exception: `L⁻` is read only where a row of `J` differs.
+    let customer_columns = |customer: &Customer| {
+        (
+            customer.name.clone(),
+            customer.address.clone(),
+            customer.nation_key,
+            customer.phone.clone(),
+            customer.balance_cents,
+            customer.comment.clone(),
+        )
+    };
+    let customers_of_delta_customers: BTreeSet<i64> =
+        differing_nodes(&old.customers, &new.customers, |c| (*c, 0))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+    let customers_of_delta_orders: BTreeSet<i64> =
+        differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+    let returned = |line: &Line| line.return_flag == "R";
+    let delta_line_keys: BTreeSet<(i64, i64, i32)> = old
+        .lines
+        .keys()
+        .chain(new.lines.keys())
+        .filter(|key| old.lines.get(*key) != new.lines.get(*key))
+        .copied()
+        .collect();
+    let nodes_of_returned_delta_lines: BTreeSet<(i64, i64)> = delta_line_keys
+        .iter()
+        .filter(|key| {
+            old.lines.get(*key).is_some_and(returned) || new.lines.get(*key).is_some_and(returned)
+        })
+        .map(|(c, o, _)| (*c, *o))
+        .collect();
+    // `ΔJ = J(after) - J(before)`, where `J` holds Q10's customer columns and the order's date.
+    let joined_rows = |state: &IndexState| -> BTreeMap<(i64, i64), _> {
+        state
+            .orders
+            .iter()
+            .filter_map(|((c, o), order)| {
+                state
+                    .customers
+                    .get(c)
+                    .map(|customer| ((*c, *o), (customer_columns(customer), order.date.clone())))
+            })
+            .collect()
+    };
+    let (joined_before, joined_after) = (joined_rows(old), joined_rows(new));
+    let nodes_of_delta_joined = differing_nodes(&joined_before, &joined_after, |node| *node);
+
+    let orders_delta = snapshot(
+        customers_of_delta_orders
+            .iter()
+            .map(|c| (Tup1(*c), Tup2(0, Date::from_days(0)), 1))
+            .collect(),
+    );
+    let customers_delta = snapshot(
+        customers_of_delta_customers
+            .iter()
+            .map(|c| {
+                (
+                    Tup1(*c),
+                    Tup6(
+                        SqlString::from("request"),
+                        SqlString::from(""),
+                        0,
+                        SqlString::from(""),
+                        decimal(0).unwrap(),
+                        SqlString::from(""),
+                    ),
+                    1,
+                )
+            })
+            .collect(),
+    );
+    let returned_lines_delta = snapshot(
+        nodes_of_returned_delta_lines
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    Tup4(
+                        0,
+                        decimal(0).unwrap(),
+                        discount(0).unwrap(),
+                        SqlString::from("R"),
+                    ),
+                    1,
+                )
+            })
+            .collect(),
+    );
+    let joined_delta = snapshot(
+        nodes_of_delta_joined
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    Tup7(
+                        SqlString::from("request"),
+                        SqlString::from(""),
+                        0,
+                        SqlString::from(""),
+                        decimal(0).unwrap(),
+                        SqlString::from(""),
+                        Date::from_days(0),
+                    ),
+                    1,
+                )
+            })
+            .collect(),
+    );
+
+    // C⁺: the customers of `ΔO`, after the change, in Q10's columns.
+    let mut expected_customers = Vec::new();
+    for c in &customers_of_delta_orders {
+        if let Some(customer) = new.customers.get(c) {
+            expected_customers.push((Tup1(*c), q10_customer(customer)?, 1));
+        }
+    }
+    expected_customers.sort();
+    assert_eq!(
+        tuples(
+            &q3.q10_customers_after(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_customers
+    );
+
+    // O⁻: the orders of the customers of `ΔC`, before the change.
+    let mut expected_orders = Vec::new();
+    for ((c, o), order) in &old.orders {
+        if customers_of_delta_customers.contains(c) {
+            expected_orders.push((Tup1(*c), Tup2(*o, date(&order.date)?), 1));
+        }
+    }
+    expected_orders.sort();
+    assert_eq!(
+        tuples(
+            &q3.q10_orders_before(&customers_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_orders
+    );
+
+    // J⁺: the joined orders after the change, at the nodes of the returned lines of `ΔL`.
+    let mut expected_joined = Vec::new();
+    for ((c, o), order) in &new.orders {
+        if nodes_of_returned_delta_lines.contains(&(*c, *o)) {
+            if let Some(customer) = new.customers.get(c) {
+                expected_joined.push((Tup2(*c, *o), q10_joined(customer, order)?, 1));
+            }
+        }
+    }
+    expected_joined.sort();
+    assert_eq!(
+        tuples(
+            &q3.q10_joined_orders_after(&returned_lines_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_joined
+    );
+
+    // L⁻: the lines before the change at the nodes where `ΔJ` has a row, returned or not.
+    let mut expected_lines = Vec::new();
+    for ((c, o, _), row) in &old.lines {
+        if nodes_of_delta_joined.contains(&(*c, *o)) {
+            expected_lines.push((Tup2(*c, *o), q10_line(row)?, 1));
+        }
+    }
+    expected_lines.sort();
+    assert_eq!(
+        tuples(
+            &q3.q10_lineitems_before(&joined_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_lines
+    );
+    Ok(())
+}
+
 /// Checks one view's emitted delta and materialized state against the independent join, and
 /// returns the view's part of a transcript entry: its delta and its state.
 fn verify_view<R: ViewRow + serde::Serialize>(
@@ -682,6 +948,12 @@ fn verify_output(
         entry.insert(
             "V4".into(),
             verify_view(catalog, "V4", &before.v4, &after.v4, name)?,
+        );
+    }
+    if View::V10.is_built() {
+        entry.insert(
+            "V10".into(),
+            verify_view(catalog, "V10", &before.v10, &after.v10, name)?,
         );
     }
     Ok(Value::Object(entry))
@@ -820,11 +1092,13 @@ fn replay_with_image(
         let net_delta = run_base(&mut pipeline, &mut state, change.clone(), multi_step)?;
         assert_eq!(
             (
+                net_delta.nations.len(),
                 net_delta.customers.len(),
                 net_delta.orders.len(),
                 net_delta.lines.len()
             ),
             (
+                change.nations.len(),
                 change.customers.len(),
                 change.orders.len(),
                 change.lines.len()
@@ -843,6 +1117,7 @@ fn replay_with_image(
         assert_eq!(reached.v3, after_view.v3, "{name}: fixture state of V3");
         assert_eq!(reached.v12, after_view.v12, "{name}: fixture state of V12");
         assert_eq!(reached.v4, after_view.v4, "{name}: fixture state of V4");
+        assert_eq!(reached.v10, after_view.v10, "{name}: fixture state of V10");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1082,6 +1357,7 @@ fn rf1_rf2_fixtures() -> Vec<Fixture> {
         (
             "customers",
             Change {
+                nations: nations(),
                 customers: vec![
                     (customer(2, "BUILDING"), true),
                     (customer(3, "AUTOMOBILE"), true),
@@ -1159,7 +1435,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 24);
+    assert_eq!(transcript.len(), 34);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -1285,6 +1561,120 @@ fn v4_is_populated_and_follows_the_first_and_the_last_late_line() -> Result<()> 
     Ok(())
 }
 
+/// `V10` is not empty, in either set of fixtures, and follows Q10's rule: only the returned lines
+/// are rows, a line that flips into or out of `R` adds or removes its row, a change to a column of
+/// the customer that only Q10 reads (its name, address, or nation) replaces the rows of its
+/// orders and leaves the other views alone, and an order that moves to another customer or leaves
+/// its lines changes the rows by the customer's columns or removes them.
+#[test]
+fn v10_is_populated_and_follows_returned_lines_customers_and_nations() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V10"]["view"].as_array().unwrap().is_empty()),
+            "V10 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V10", "delta");
+    let line_numbers = |rows: &[Value]| -> Vec<(i64, i64)> {
+        rows.iter()
+            .map(|row| {
+                (
+                    row[0]["line_number"].as_i64().unwrap(),
+                    row[1].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    // Line 1 is not returned, and neither is the line 2 that arrives later.
+    assert!(delta("q10-order-arrives").is_empty());
+    assert_eq!(line_numbers(delta("q10-returned-line-arrives")), [(3, 1)]);
+    assert!(delta("q10-other-line-arrives").is_empty());
+    assert_eq!(line_numbers(delta("q10-line-flips-into-r")), [(2, 1)]);
+    assert_eq!(line_numbers(delta("q10-line-flips-out-of-r")), [(3, -1)]);
+    // The flip touches no other view's columns.
+    for name in ["q10-line-flips-into-r", "q10-line-flips-out-of-r"] {
+        for view in ["V3", "V12", "V4"] {
+            assert!(
+                transcript_rows(&transcript, name, view, "delta").is_empty(),
+                "{name}: {view}"
+            );
+        }
+    }
+
+    // The customer's name and address replace the rows of its returned lines, and a nation change
+    // replaces the nation's name: the same rows each time, as `(old, new)` pairs.
+    for (name, column, from, to) in [
+        (
+            "q10-customer-columns-change",
+            "name",
+            "Customer#000000002",
+            "renamed",
+        ),
+        (
+            "q10-customer-nation-changes",
+            "nation_name",
+            "MOROCCO",
+            "MOZAMBIQUE",
+        ),
+    ] {
+        let rows = delta(name);
+        assert!(!rows.is_empty() && rows.len() % 2 == 0, "{name}");
+        let removed: Vec<_> = rows.iter().filter(|row| row[1] == -1).collect();
+        let added: Vec<_> = rows.iter().filter(|row| row[1] == 1).collect();
+        assert_eq!(removed.len(), added.len(), "{name}");
+        assert!(removed.iter().all(|row| row[0][column] == from), "{name}");
+        assert!(added.iter().all(|row| row[0][column] == to), "{name}");
+        // Only Q10 reads the customer's name, address and nation.
+        for view in ["V3", "V12", "V4"] {
+            assert!(
+                transcript_rows(&transcript, name, view, "delta").is_empty(),
+                "{name}: {view}"
+            );
+        }
+    }
+
+    // The order moves to customer 4, who is in another nation: its rows are replaced.
+    let moved = delta("q10-order-moves");
+    assert!(!moved.is_empty());
+    assert!(transcript_rows(&transcript, "q10-order-moves", "V12", "delta").is_empty());
+    // The order is deleted with its lines kept: only deletions. It arrives again: only insertions.
+    let deleted = delta("q10-order-deleted-lines-kept");
+    assert!(!deleted.is_empty() && deleted.iter().all(|row| row[1] == -1));
+    let returned_rows = delta("q10-order-arrives-for-its-lines");
+    assert!(!returned_rows.is_empty() && returned_rows.iter().all(|row| row[1] == 1));
+    Ok(())
+}
+
+/// `line` with the return flag `R`, which Q10's predicate keeps.
+fn returned(order_key: i64, number: i32) -> Line {
+    Line {
+        return_flag: "R".into(),
+        ..line(order_key, number)
+    }
+}
+
+/// `line` with the return flag `N`.
+fn not_returned(order_key: i64, number: i32) -> Line {
+    Line {
+        return_flag: "N".into(),
+        ..line(order_key, number)
+    }
+}
+
+/// `customer` with another name and address, which only Q10 reads.
+fn renamed_customer(key: i64, segment: &str) -> Customer {
+    Customer {
+        name: "renamed".into(),
+        address: "elsewhere".into(),
+        ..customer(key, segment)
+    }
+}
+
 /// `line` received before it was committed: it is not late.
 fn on_time(order_key: i64, number: i32) -> Line {
     with_dates(order_key, number, "1996-03-30", "1996-03-27")
@@ -1295,6 +1685,7 @@ fn general_fixtures() -> Vec<Fixture> {
         (
             "customers",
             Change {
+                nations: nations(),
                 customers: vec![
                     (customer(2, "BUILDING"), true),
                     (customer(3, "AUTOMOBILE"), true),
@@ -1425,6 +1816,7 @@ fn general_fixtures() -> Vec<Fixture> {
                     (line(30, 1), true),
                     (line(31, 1), true),
                 ],
+                ..Change::default()
             },
             true,
         ),
@@ -1563,6 +1955,114 @@ fn general_fixtures() -> Vec<Fixture> {
             Change {
                 orders: vec![(order(200, 2), false)],
                 lines: vec![(line(200, 1), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Q10's rule, on a new order 300 of customer 2 (in nation 15): a line is in `V10` if it
+        // was returned (the line numbers divisible by 3). The order arrives with a line that is
+        // not returned.
+        (
+            "q10-order-arrives",
+            Change {
+                orders: vec![(order(300, 2), true)],
+                lines: vec![(line(300, 1), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A returned line arrives on the existing order.
+        (
+            "q10-returned-line-arrives",
+            Change {
+                lines: vec![(line(300, 3), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line that is not returned arrives on it: `V10` does not change.
+        (
+            "q10-other-line-arrives",
+            Change {
+                lines: vec![(line(300, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Line 2 is returned after all: it flips into `V10`.
+        (
+            "q10-line-flips-into-r",
+            Change {
+                lines: vec![(line(300, 2), false), (returned(300, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Line 3 was not returned after all: it flips out.
+        (
+            "q10-line-flips-out-of-r",
+            Change {
+                lines: vec![(line(300, 3), false), (not_returned(300, 3), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The customer's own columns change (its name and address, which only Q10 reads): the
+        // rows of all its orders' returned lines are replaced, and `V3` does not change.
+        (
+            "q10-customer-columns-change",
+            Change {
+                customers: vec![
+                    (customer(2, "MACHINERY"), false),
+                    (renamed_customer(2, "MACHINERY"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The customer's nation changes from 15 to 16: its rows move to another nation's name,
+        // which only the join with Nation sees.
+        (
+            "q10-customer-nation-changes",
+            Change {
+                customers: vec![
+                    (renamed_customer(2, "MACHINERY"), false),
+                    (
+                        Customer {
+                            nation_key: 16,
+                            ..renamed_customer(2, "MACHINERY")
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order moves to customer 4, with no change to its lines: their rows carry another
+        // customer's columns and nation.
+        (
+            "q10-order-moves",
+            Change {
+                orders: vec![(order(300, 2), false), (order(300, 4), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order is deleted and its lines stay as orphans: its rows leave `V10`.
+        (
+            "q10-order-deleted-lines-kept",
+            Change {
+                orders: vec![(order(300, 4), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order arrives again, at customer 2, for its orphan lines: its rows return.
+        (
+            "q10-order-arrives-for-its-lines",
+            Change {
+                orders: vec![(order(300, 2), true)],
                 ..Change::default()
             },
             false,

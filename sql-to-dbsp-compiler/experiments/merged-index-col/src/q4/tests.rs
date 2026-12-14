@@ -804,14 +804,17 @@ fn the_collection_has_one_part_per_query() {
     let (old, dlt) = worked_old_and_dlt();
     let state = checked_state();
     state.publish(source(vec![old]), run(dlt)).unwrap();
-    let Collection { q3, q12, q4, .. } = state.collect(Pass::Seek).unwrap();
+    let Collection {
+        q3, q12, q4, q10, ..
+    } = state.collect(Pass::Seek).unwrap();
     assert_eq!(tuples(&q3.lines).len(), 3);
     assert_eq!(tuples(&q12.lines).len(), 3);
     assert_eq!(tuples(&q4.lines).len(), 3);
+    assert_eq!(tuples(&q10.lines).len(), 3);
     state.finish().unwrap();
 }
 
-/// The seven driving deltas of a collection, by view, as printed rows.
+/// The ten driving deltas of a collection, by view, as printed rows.
 fn driving_rows(collection: &Collection) -> Vec<(ColView, String)> {
     vec![
         (
@@ -827,6 +830,15 @@ fn driving_rows(collection: &Collection) -> Vec<(ColView, String)> {
         (ColView::V12, format!("{:?}", tuples(&collection.q12.lines))),
         (ColView::V4, format!("{:?}", tuples(&collection.q4.orders))),
         (ColView::V4, format!("{:?}", tuples(&collection.q4.lines))),
+        (
+            ColView::V10,
+            format!("{:?}", tuples(&collection.q10.customers)),
+        ),
+        (
+            ColView::V10,
+            format!("{:?}", tuples(&collection.q10.orders)),
+        ),
+        (ColView::V10, format!("{:?}", tuples(&collection.q10.lines))),
     ]
 }
 
@@ -858,7 +870,7 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             "{view:?} has no driving rows in the worked transaction"
         );
     }
-    for mask in 1u8..8 {
+    for mask in 1u8..16 {
         let views = ColView::ALL
             .iter()
             .enumerate()

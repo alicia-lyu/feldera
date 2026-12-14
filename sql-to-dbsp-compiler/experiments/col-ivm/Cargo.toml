@@ -11,10 +11,11 @@ merged-index = ["dep:merged-index-col", "dep:crossbeam", "dep:q3-trie-view-circu
 # The views the program maintains in both modes, a build-time set (decision of 2026-12-14): `view-vN`
 # is the view `VN` of `q3.sql`. The native circuit must have been generated for the same set
 # (`generate.sh --views`); the reconstructed circuit and scan take the features forwarded here.
-default = ["view-v3", "view-v12", "view-v4"]
+default = ["view-v3", "view-v12", "view-v4", "view-v10"]
 view-v3 = ["q3-trie-view-circuit?/view-v3"]
 view-v12 = ["q3-trie-view-circuit?/view-v12"]
 view-v4 = ["q3-trie-view-circuit?/view-v4"]
+view-v10 = ["q3-trie-view-circuit?/view-v10"]
 
 [dependencies]
 anyhow = "1"

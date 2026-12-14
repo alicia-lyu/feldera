@@ -153,6 +153,25 @@ class ImageSpaceTest(unittest.TestCase):
         self.assertIn("| 10 | 16.0 | 0.0 | — | — | — |", text)
         self.assertIn("| **Total** | | 2 |", text)
 
+    def test_an_excluded_trace_is_marked_and_left_out_of_the_second_total(self) -> None:
+        totals = image_space.traces(
+            [blocks_line("w0-a.feldera", [(10, 160, 0)]),
+             blocks_line("w0-b.feldera", [(15, 165, 512)])],
+            {"w0-a.feldera": "0-c1-75", "w0-b.feldera": "0-c1-27"})
+        text = image_space.render("native-A", totals, {}, frozenset({"0-c1-27"}))
+        self.assertIn("`0-c1-27` | **excluded: read only by an unchanging table's delta term** |",
+                      text)
+        self.assertNotIn("`0-c1-75` | **excluded", text)
+        total = [line for line in text.splitlines() if line.startswith("| **Total** |")][0]
+        without = [line for line in text.splitlines() if "without the excluded" in line][0]
+        self.assertIn("| 2 |", total)
+        self.assertIn("| 1 |", without)
+        # Without exclusions there is one total only.
+        self.assertNotIn("without the excluded", image_space.render("native-A", totals, {}))
+        # An id that no trace has is an error, not a silent no-op.
+        with self.assertRaisesRegex(ValueError, "names no trace"):
+            image_space.render("native-A", totals, {}, frozenset({"0-c1-99"}))
+
     def test_a_missing_binary_names_the_build_command(self) -> None:
         with self.assertRaisesRegex(ValueError, "--bin layer_blocks"):
             image_space.run_layer_blocks(self.root / "layer_blocks", self.root)

@@ -1,9 +1,11 @@
 # Generated native circuit for `V3`
 
-`q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, and `V4`, Q4's view (the orders
-with a late line), and its tables carry the columns of the three views. This note analyzes the
+`q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, `V4`, Q4's view (the orders
+with a late line), and `V10`, Q10's view (returned lines with their order, customer and nation), and
+its tables carry the columns of the four views. This note analyzes the
 circuit generated for `V3` alone (before 2026-12-07); the circuit is not re-analyzed, except for
-`V4`'s operators, which [the last section](#v4-native) reads from the generated code. In the
+`V4`'s and `V10`'s operators, which the last two sections ([`V4`](#v4-native), [`V10`](#v10-native))
+read from the generated code. In the
 formulas, `V` stands for `V3`.
 
 ## Two chained circuits
@@ -26,7 +28,7 @@ The experiment runs two generated circuits in one DBSP runtime (`Runtime::init_c
   The reconstructed view circuit is hand-written (`q3-trie-view-circuit`). Everything below, from the
   compiler-expanded graph to the generated joins, describes the generated (native) view circuit.
 
-The driver times the two circuits separately, so `views_ms` is the view circuit's transaction, for the three views
+The driver times the two circuits separately, so `views_ms` is the view circuit's transaction, for the four views
 (`ivm_ms` adds `delta_ms`, the preparation of its input delta) and `base_ms` is the base circuit plus, in reconstructed mode, the merged index's upkeep;
 [MEASUREMENT.md](MEASUREMENT.md) defines the phases.
 The runtime graphs captured before the split (under `target/q3-circuit-exports/`) show
@@ -404,3 +406,31 @@ The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s
 The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
 
 The TPC-H workbook writes Q4's view as `O ⋉ L`, with two partner reads (`L⁺`, `O⁻`); `V4` follows the native plan above instead. Whether to reconcile them is open ([DECISIONS.md](DECISIONS.md#2026-12-07-q4-is-the-third-view-in-the-program)).
+
+## V10, native
+
+The operators of `V10` in the generated view circuit (`q3-view-circuit/src/lib.rs`, from `q3.sql`, measurement version 29; the plan is `plan.json`). `V10` joins four tables and keeps the lines with `l_returnflag = 'R'`. The SQL compiler at optimization level 2 applies Calcite's bushy join rule, so the plan is `(σ(L) ⋈ O) ⋈ (N ⋈ C)`, not the workbook's left-deep one (`join_balanced` and `join_index_balanced`, plain joins while adaptive joins are off):
+
+```text
+s19 = Lineitem.flat_map_index(returnflag = 'R' → (l_orderkey, (l_linenumber, l_extendedprice, l_discount)))   -- σ(L), by orderkey
+s11 = Orders.map_index(o_orderkey → (o_orderpriority, o_orderdate, o_custkey))                               -- shared with V12 and V4
+s20 = s19.join_index_balanced(s11)   -- LO, by o_custkey: (l_linenumber, price, discount, o_orderkey, o_orderdate)
+s18 = Nation.map_index(n_nationkey → (n_name))
+s21 = Customer.map_index(c_nationkey → (c_custkey, c_name, c_address, c_phone, c_acctbal, c_comment))
+s22 = s18.join_index_balanced(s21)   -- NC, by c_custkey: (c_name, c_address, c_phone, c_acctbal, c_comment, n_name)
+V10 = s20.join_balanced(s22)         -- on custkey, twelve columns
+```
+
+Each join is `Δa ⋈ b⁺ + a⁻ ⋈ Δb`, which traces six reads from the traces below:
+
+| Join | Key | Traced reads |
+| --- | --- | --- |
+| `LO = σ(L) ⋈ O` | `o_orderkey` | `O⁺ ← σ(ΔL)`, `σ(L)⁻ ← ΔO` |
+| `NC = N ⋈ C` | `n_nationkey` | `C⁺ ← ΔN`, `N⁻ ← ΔC` |
+| `V10 = LO ⋈ NC` | `custkey` | `NC⁺ ← ΔLO`, `LO⁻ ← ΔNC` |
+
+- **New traces (five):** `σ(L)` by `l_orderkey`, `N`, `C` by `c_nationkey`, `LO` and `NC` by `custkey`. Their items are pinned by `layer_blocks`' size test (64, 24, 240, 64 and 240 B per row of the value level, with the dbgen average string lengths).
+- **A shared trace changes shape.** `Orders` by `o_orderkey` (`s11`, shared with `V12` and `V4`) now also carries `o_custkey`, because `LO` is joined to `NC` on it. The compiler's index sharing widened the value of a trace that two other views read.
+- **Which trace answers only a Nation change.** `C` by `c_nationkey` is read only by `C⁺ ← ΔN`, the join's term for a change to Nation, which the driver refuses once an order or line exists (`Pipeline::nation_open`). Size comparisons leave it out ([MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)): native is compared as if Feldera could declare Nation unchanging. `N`, `NC` and `LO` stay, since a customer change reads them.
+- **The reconstructed circuit** is left-deep over the index and has no such state: `J = O ⋈ C` and `W = σ(L) ⋈ J` read the merged index, then `ΔW` is re-indexed on `c_nationkey` and joined to Nation's integral by `stream_join` ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md#worked-example-q10)).
+- **The worked-transaction tally** gains a row for `V10`'s joins: 0 probes, 4 key, 3 value, and 3 weight reads (`OPERATOR_TALLY`); the transaction's lines are not returned, so no join of `V10` probes a trace for them.

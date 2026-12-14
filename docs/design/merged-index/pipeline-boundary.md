@@ -33,7 +33,7 @@ A reconstructed view's plan has, at its leaves, one order-preserving pipeline ov
 
 Nothing off the trie enters the pipeline. An off-trie join is not interleaved with trie joins, and a query's hook never looks rows up in a separate index. Such a lookup would cost a probe per touched record, at whatever size and placement the separate index has, which no cost model can estimate in advance.
 
-`W`'s state needs no copy in trie order: the index holds it, and the scan session derives `ΔW` from the index each transaction. V3, V12, and V4 are pipelines with nothing above them.
+`W`'s state needs no copy in trie order: the index holds it, and the scan session derives `ΔW` from the index each transaction. V3, V12, and V4 are pipelines with nothing above them; V10 has Nation's join above its boundary.
 
 ### Each view runs its own pipeline
 
@@ -111,6 +111,15 @@ For an RF1 or RF2 order, both plans read the order's customer, the order, and th
 ### What an unchanging Nation saves
 
 A stored `W` keyed by nationkey would repeat the pipeline's columns on every R-line, each carrying its order's and its customer's columns: about a quarter of Lineitem, re-sorted under 25 keys. Native's bushy plan holds `LO` and `NC` instead, which do not repeat a customer's columns on each line. Since Nation is unchanging, reconstructed Q10 stores no `W`, and its only state above the boundary is Nation's rows. Supplier's and Part's joins still pay that cost, which is to be measured, not assumed.
+
+### The code
+
+V10 is built as this page says (version 29 of the Q3 program, [decisions](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-14-q10-is-the-fourth-view-the-first-above-a-sort-boundary)):
+
+- **The pipeline:** `merged_index_col::q10` (`Q10Columns`, `Q10Query`, `join_orders_customers`, `join_lineitems_orders`, [its CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md#q10-readers-srcq10rs-srcq10)), built on `ColumnChain`.
+- **The boundary and everything above it:** `q3_trie_view_circuit::view`, where the two joins sit inside `TRIE_PIPELINE_REGION` and `map_index` on `c_nationkey`, `stream_join` and `Nation.integrate()` sit outside it.
+- **The guard:** `Pipeline::nation_open` and its check in `transact_inner`; `BaseState::validate` for the refreshes; `traces_by_region` and `rf1_rf2_match_full_join` for the state above the region.
+- **Native:** `q3.sql` (`V10`, `Nation`), `CIRCUIT.md`'s [V10 section](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md#v10-native).
 
 ## What Q5, Q7, Q8, and Q21 inherit
 

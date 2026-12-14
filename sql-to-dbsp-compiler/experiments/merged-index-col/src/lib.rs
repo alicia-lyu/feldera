@@ -10,6 +10,7 @@ pub mod col_views;
 pub mod generated;
 pub mod owners;
 pub mod placeholder;
+pub mod q10;
 pub mod q12;
 pub mod q3;
 pub mod q4;

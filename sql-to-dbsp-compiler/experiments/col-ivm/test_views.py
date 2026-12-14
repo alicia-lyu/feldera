@@ -67,14 +67,15 @@ class FilterTest(unittest.TestCase):
                 views.parse_view_list(bad, available)
 
     def test_features_name_each_view(self) -> None:
-        self.assertEqual(views.feature_names(["V3", "V12", "V4"]),
-                         ["view-v3", "view-v12", "view-v4"])
+        self.assertEqual(views.feature_names(["V3", "V12", "V4", "V10"]),
+                         ["view-v3", "view-v12", "view-v4", "view-v10"])
 
     def test_q3_sql_defines_the_views_the_driver_builds(self) -> None:
         # The driver's `views::ALL` (src/views.rs) and its Cargo features list the same names.
-        self.assertEqual(views.view_names(views.Q3_SQL.read_text()), ["V3", "V12", "V4"])
+        self.assertEqual(views.view_names(views.Q3_SQL.read_text()),
+                         ["V3", "V12", "V4", "V10"])
         cargo = Path(__file__).with_name("Cargo.toml").read_text()
-        for feature in views.feature_names(["V3", "V12", "V4"]):
+        for feature in views.feature_names(["V3", "V12", "V4", "V10"]):
             self.assertIn(f"{feature} = ", cargo)
 
     def test_every_subset_of_q3_sql_filters_to_exactly_that_subset(self) -> None:
@@ -85,7 +86,7 @@ class FilterTest(unittest.TestCase):
             with self.subTest(keep=keep):
                 filtered = views.filter_views(sql, keep)
                 self.assertEqual(views.view_names(filtered), keep)
-                for table in ("Customer", "Orders", "Lineitem"):
+                for table in ("Customer", "Orders", "Lineitem", "Nation"):
                     self.assertIn(f"CREATE TABLE {table} ", filtered)
 
 
@@ -97,10 +98,10 @@ class CommandTest(unittest.TestCase):
         return code, out.getvalue().strip()
 
     def test_list_without_one_view(self) -> None:
-        self.assertEqual(self.run_main("list"), (0, "V3,V12,V4"))
-        self.assertEqual(self.run_main("list", "--without", "V4"), (0, "V3,V12"))
-        self.assertEqual(self.run_main("list", "--without", "V3"), (0, "V12,V4"))
-        self.assertEqual(self.run_main("list", "--without", "V10")[0], 2)
+        self.assertEqual(self.run_main("list"), (0, "V3,V12,V4,V10"))
+        self.assertEqual(self.run_main("list", "--without", "V10"), (0, "V3,V12,V4"))
+        self.assertEqual(self.run_main("list", "--without", "V3"), (0, "V12,V4,V10"))
+        self.assertEqual(self.run_main("list", "--without", "V9")[0], 2)
 
     def test_filter_writes_the_subset_and_prints_its_canonical_list(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -109,7 +110,7 @@ class CommandTest(unittest.TestCase):
                              (0, "V12,V4"))
             self.assertEqual(views.view_names(output.read_text()), ["V12", "V4"])
             self.assertEqual(self.run_main("filter", "--output", str(output)),
-                             (0, "V3,V12,V4"))
+                             (0, "V3,V12,V4,V10"))
             self.assertEqual(output.read_text(), views.Q3_SQL.read_text())
 
     def test_filter_refuses_a_bad_list_and_writes_nothing(self) -> None:
@@ -122,7 +123,7 @@ class CommandTest(unittest.TestCase):
                     self.assertFalse(output.exists())
 
     def test_features(self) -> None:
-        self.assertEqual(self.run_main("features"), (0, "view-v3,view-v12,view-v4"))
+        self.assertEqual(self.run_main("features"), (0, "view-v3,view-v12,view-v4,view-v10"))
         self.assertEqual(self.run_main("features", "V4,V3"), (0, "view-v3,view-v4"))
 
 

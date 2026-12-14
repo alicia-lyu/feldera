@@ -3,6 +3,8 @@ mod data;
 mod diagnostics;
 mod measurement;
 #[cfg(test)]
+mod q10_reference;
+#[cfg(test)]
 mod q12_reference;
 #[cfg(test)]
 mod q4_reference;
@@ -26,7 +28,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use data::{Customer, Line, Order};
+use data::{Customer, Line, Nation, Order};
 #[cfg(feature = "merged-index")]
 use dbsp::circuit::checkpointer::Checkpointer;
 use dbsp::circuit::compaction_jobs::{CompactionJobStats, DEFAULT_COMPACTION_JOBS};
@@ -50,6 +52,8 @@ use dbsp::trace::merged_index::ReaderCounts;
 #[cfg(feature = "merged-index")]
 use dbsp::trace::with_read_owner;
 use dbsp::trace::{BlockExpansions, RunReads};
+#[cfg(feature = "merged-index")]
+use dbsp::utils::{Tup1, Tup2};
 use dbsp::{DBSPHandle, RootCircuit, Runtime};
 use dbsp_adapters::{Catalog, CircuitCatalog, RecordFormat};
 use feldera_types::checkpoint::CheckpointMetadata;
@@ -57,12 +61,6 @@ use feldera_types::config::{CompactionMemory, MemoryModel};
 use feldera_types::program_schema::SqlIdentifier;
 #[cfg(feature = "merged-index")]
 use merged_index_col::col_views::{ColViews, Collection, NamedReaderCounts, SessionReads};
-#[cfg(feature = "merged-index")]
-use merged_index_col::q12::Q12DrivingDeltas;
-#[cfg(feature = "merged-index")]
-use merged_index_col::q3::DrivingDeltas;
-#[cfg(feature = "merged-index")]
-use merged_index_col::q4::Q4DrivingDeltas;
 #[cfg(feature = "merged-index")]
 use reconstruction::{ManualIndex, OrphanLines};
 use serde_json::{json, Value};
@@ -221,8 +219,64 @@ impl Q4Row {
     }
 }
 
+/// A row of `V10`, Q10's view: the twelve columns of the workbook's `q10_view.sql`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q10Row {
+    customer_key: i64,
+    name: String,
+    balance_cents: i64,
+    address: String,
+    phone: String,
+    comment: String,
+    nation_name: String,
+    order_key: i64,
+    order_date: String,
+    line_number: i32,
+    price_cents: i64,
+    discount_hundredths: i64,
+}
+
+impl ViewRow for Q10Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            customer_key: integer(row, "c_custkey")?,
+            name: string(row, "c_name")?,
+            balance_cents: cents(row, "c_acctbal")?,
+            address: string(row, "c_address")?,
+            phone: string(row, "c_phone")?,
+            comment: string(row, "c_comment")?,
+            nation_name: string(row, "n_name")?,
+            order_key: integer(row, "o_orderkey")?,
+            order_date: string(row, "o_orderdate")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            price_cents: cents(row, "l_extendedprice")?,
+            discount_hundredths: cents(row, "l_discount")?,
+        })
+    }
+}
+
+impl Q10Row {
+    fn new(c: &Customer, o: &Order, l: &Line, n: &Nation) -> Self {
+        Self {
+            customer_key: c.key,
+            name: c.name.clone(),
+            balance_cents: c.balance_cents,
+            address: c.address.clone(),
+            phone: c.phone.clone(),
+            comment: c.comment.clone(),
+            nation_name: n.name.clone(),
+            order_key: o.key,
+            order_date: o.date.clone(),
+            line_number: l.number,
+            price_cents: l.price_cents,
+            discount_hundredths: l.discount_hundredths,
+        }
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
+    nations: HashMap<i64, Nation>,
     customers: HashMap<i64, Customer>,
     orders: HashMap<i64, Order>,
     lines: HashMap<(i64, i32), Line>,
@@ -273,10 +327,36 @@ impl Reference {
         }
         result
     }
+
+    /// `V10`: the returned lines (`l_returnflag = 'R'`), joined with their orders, the orders'
+    /// customers, and the customers' nations.
+    fn evaluate_q10(&self) -> BTreeMap<Q10Row, i64> {
+        let mut result = BTreeMap::new();
+        for line in self.lines.values() {
+            if line.return_flag != "R" {
+                continue;
+            }
+            let Some(order) = self.orders.get(&line.order_key) else {
+                continue;
+            };
+            let Some(customer) = self.customers.get(&order.customer_key) else {
+                continue;
+            };
+            if let Some(nation) = self.nations.get(&customer.nation_key) {
+                *result
+                    .entry(Q10Row::new(customer, order, line, nation))
+                    .or_default() += 1;
+            }
+        }
+        result
+    }
 }
 
 #[derive(Clone, Default)]
 struct Change {
+    /// Nation lies outside COL and is assumed unchanging: it loads before any order or line, and
+    /// a later change is refused ([`Pipeline::nation_open`]).
+    nations: Vec<(Nation, bool)>,
     customers: Vec<(Customer, bool)>,
     orders: Vec<(Order, bool)>,
     lines: Vec<(Line, bool)>,
@@ -284,10 +364,20 @@ struct Change {
 
 impl Change {
     fn len(&self) -> usize {
-        self.customers.len() + self.orders.len() + self.lines.len()
+        self.nations.len() + self.customers.len() + self.orders.len() + self.lines.len()
     }
 
     fn apply_optional(self, mut state: Option<&mut Reference>, input: &mut Inputs) -> Result<()> {
+        for (row, insert) in self.nations {
+            input.nation(&row, insert)?;
+            if let Some(state) = state.as_deref_mut() {
+                if insert {
+                    state.nations.insert(row.key, row);
+                } else {
+                    state.nations.remove(&row.key);
+                }
+            }
+        }
         for (row, insert) in self.customers {
             input.customer(&row, insert)?;
             if let Some(state) = state.as_deref_mut() {
@@ -336,8 +426,11 @@ enum DeleteStyle {
     WholeRow,
 }
 
-/// The JSON input streams of one circuit's three tables.
+/// The JSON input streams of one circuit's tables.
 struct Inputs {
+    /// `None` in a native view circuit that has no `V10` (a build without it): the compiler drops
+    /// a table that no view uses, so that circuit has no Nation input.
+    nations: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
     /// `None` in a native view circuit whose views read no customer (a build without `V3`): the
     /// compiler drops a table that no view uses, so that circuit has no Customer input.
     customers: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
@@ -364,6 +457,10 @@ impl Inputs {
         };
         Ok(Self {
             // The base circuit has every table; a view circuit has those its views read.
+            nations: match deletes {
+                DeleteStyle::ByKey => Some(input("NATION")?),
+                DeleteStyle::WholeRow => optional_input("NATION")?,
+            },
             customers: match deletes {
                 DeleteStyle::ByKey => Some(input("CUSTOMER")?),
                 DeleteStyle::WholeRow => optional_input("CUSTOMER")?,
@@ -392,6 +489,17 @@ impl Inputs {
         insert || self.deletes == DeleteStyle::WholeRow
     }
 
+    fn nation(&mut self, row: &Nation, insert: bool) -> Result<()> {
+        let json = match (self.whole_row(insert), self.deletes) {
+            (false, _) => json!({"n_nationkey": row.key}),
+            (true, DeleteStyle::ByKey) => row.json(),
+            (true, DeleteStyle::WholeRow) => row.view_json(),
+        };
+        match self.nations.as_deref_mut() {
+            Some(nations) => Self::submit(nations, json, insert),
+            None => Ok(()),
+        }
+    }
     fn customer(&mut self, row: &Customer, insert: bool) -> Result<()> {
         let json = match (self.whole_row(insert), self.deletes) {
             (false, _) => json!({"c_custkey": row.key}),
@@ -420,6 +528,9 @@ impl Inputs {
         Self::submit(&mut *self.lines, json, insert)
     }
     fn flush(&mut self) {
+        if let Some(nations) = self.nations.as_deref_mut() {
+            nations.flush();
+        }
         if let Some(customers) = self.customers.as_deref_mut() {
             customers.flush();
         }
@@ -492,6 +603,13 @@ struct Pipeline {
     evict_base: bool,
     /// The base snapshot that the last transaction's eviction took; see `take_base_state`.
     evicted_base: Option<workload::BaseState>,
+    /// Whether Nation may still change. Nation is assumed unchanging (user decisions of
+    /// 2026-12-09 and 2026-12-14): `V10`'s join of the pipeline's output with Nation keeps no
+    /// integral of the pipeline side, so a change to Nation after a row of `W` exists would leave
+    /// the view silently wrong. Nation loads before any order or line; the first transaction that
+    /// holds a Nation row, an order or a line closes it, and `transact_inner` refuses a later
+    /// Nation change in both modes. A reopened image is closed: it was loaded already.
+    nation_open: bool,
     #[cfg(feature = "merged-index")]
     index: ManualIndex,
     /// Line items whose order is absent, beside the index (base maintenance).
@@ -589,6 +707,7 @@ impl Pipeline {
             profile_cpu: false,
             evict_base: false,
             evicted_base: None,
+            nation_open: true,
             #[cfg(feature = "merged-index")]
             index,
             #[cfg(feature = "merged-index")]
@@ -640,6 +759,7 @@ impl Pipeline {
             .init_checkpoint = Some(image.uuid);
         #[cfg_attr(not(feature = "merged-index"), allow(unused_mut))]
         let mut pipeline = Self::new(config, index_prefix_filter)?;
+        pipeline.nation_open = false;
         #[cfg(feature = "merged-index")]
         {
             let directory = Checkpointer::checkpoint_dir(image.uuid);
@@ -658,7 +778,7 @@ impl Pipeline {
     }
 
     /// Takes the transaction's base snapshot, evicts every block of the base tables' current
-    /// files (CUSTOMER, ORDERS, LINEITEM) from the runtime's buffer cache in one pass, and keeps
+    /// files (CUSTOMER, ORDERS, LINEITEM, NATION) from the runtime's buffer cache in one pass, and keeps
     /// the snapshot for the caller's next `BaseState`. Returns the cache cost freed. Both
     /// circuits and the merged index share that cache.
     fn evict_base_blocks(&mut self) -> Result<usize> {
@@ -709,27 +829,39 @@ impl Pipeline {
     }
 
     /// Hands the prepared transaction delta to the view circuit: the part of `delta_ms` after
-    /// the collection (phase A's part is in the `Collection` that `collect_groups` returned).
+    /// the collection (phase A's part is in the `Collection` that `collect_groups` returned). The
+    /// driving deltas of the views, which the collection moved out of `ColViews`, and Nation's
+    /// change, which never reaches the index, go to the circuit's input handles.
     fn build_view_delta(
         &self,
-        driving: DrivingDeltas,
-        q12: Q12DrivingDeltas,
-        q4: Q4DrivingDeltas,
+        collection: Collection,
+        nation: q3_trie_view_circuit::NationVector,
     ) -> Result<()> {
-        self.feed_driving_deltas(driving, q12, q4)
-    }
-
-    /// Hands the driving deltas of the three views, which the collection moved out of `ColViews`,
-    /// to the view circuit's input handles.
-    fn feed_driving_deltas(
-        &self,
-        driving: DrivingDeltas,
-        q12: Q12DrivingDeltas,
-        q4: Q4DrivingDeltas,
-    ) -> Result<()> {
-        self.view_inputs.set(driving, q12, q4);
+        self.view_inputs.set(collection, nation);
         Ok(())
     }
+}
+
+/// The transaction's change to Nation, as the view circuit's input handle takes it: indexed by
+/// `n_nationkey`, `+1` for an insertion and `-1` for a deletion. Nation never reaches the index.
+#[cfg(feature = "merged-index")]
+fn nation_delta(change: &Change) -> q3_trie_view_circuit::NationVector {
+    q3_trie_view_circuit::NationVector::from_tuples(
+        (),
+        change
+            .nations
+            .iter()
+            .map(|(row, insert)| {
+                Tup2(
+                    Tup2(
+                        Tup1(row.key),
+                        Tup1(feldera_sqllib::SqlString::from(row.name.as_str())),
+                    ),
+                    if *insert { 1 } else { -1 },
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Completes the net delta into the rows of the index's `Dlt` (see `reconstruction::prepare`).
@@ -842,8 +974,8 @@ struct Measurements {
     /// it, and acquiring the snapshots (reconstructed mode). The index is base storage, so this
     /// is a part of `base_ms`.
     index: Duration,
-    /// The view circuit's transaction, for the three views: delta accumulation, the joins, the
-    /// aggregate, `V3`, `V12`, and `V4`. In reconstructed mode it starts with the scan session's
+    /// The view circuit's transaction, for the views of the build: delta accumulation, the joins,
+    /// the aggregate, `V3`, `V12`, `V4`, and `V10`. In reconstructed mode it starts with the scan session's
     /// one collection of the touched groups. The transaction delta's preparation (`delta`) is
     /// not in it. The views run in one transaction, so their time cannot be split.
     view_circuit: Duration,
@@ -865,6 +997,10 @@ struct Measurements {
     v4_delta_positive: Option<i64>,
     v4_delta_negative: Option<i64>,
     v4_view_rows: Option<i64>,
+    /// The same three, for `V10`.
+    v10_delta_positive: Option<i64>,
+    v10_delta_negative: Option<i64>,
+    v10_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions, by view and reader name
     /// (reconstructed mode; measurement version 27).
     #[cfg(feature = "merged-index")]
@@ -928,6 +1064,17 @@ fn transact_inner(
     check: Option<(&workload::BaseState, bool)>,
     stats: &mut Measurements,
 ) -> Result<()> {
+    // Nation is assumed unchanging: it is refused once anything has been loaded after it, before
+    // either circuit sees the change (both modes, so their transcripts stay comparable).
+    if !change.nations.is_empty() && !pipeline.nation_open {
+        bail!(
+            "Nation changed after Nation, an order or a line had been loaded: Nation is assumed \
+             unchanging, and V10 keeps no integral of its pipeline side to answer a change to it"
+        );
+    }
+    if !change.nations.is_empty() || !change.orders.is_empty() || !change.lines.is_empty() {
+        pipeline.nation_open = false;
+    }
     let verification_started = Instant::now();
     let before = state
         .as_ref()
@@ -940,6 +1087,10 @@ fn transact_inner(
     let before_q4 = state
         .as_ref()
         .map(|state| views::evaluate_built(View::V4, state, Reference::evaluate_q4))
+        .unwrap_or_default();
+    let before_q10 = state
+        .as_ref()
+        .map(|state| views::evaluate_built(View::V10, state, Reference::evaluate_q10))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -1047,9 +1198,9 @@ fn transact_inner(
         let collection = view_started.elapsed().saturating_sub(delta_preparation);
         delta += delta_preparation;
         let delta_started = Instant::now();
-        let delta_result = collection_result.and_then(|collection| {
-            pipeline.build_view_delta(collection.q3, collection.q12, collection.q4)
-        });
+        let nation = nation_delta(&net_delta);
+        let delta_result =
+            collection_result.and_then(|collection| pipeline.build_view_delta(collection, nation));
         delta += delta_started.elapsed();
         let transaction_started = Instant::now();
         let transaction_result = delta_result.and_then(|()| {
@@ -1156,6 +1307,14 @@ fn transact_inner(
             *stats.v4_delta_negative.get_or_insert(0) += negative;
             stats.v4_view_rows = Some(after_q4.values().sum());
         }
+        if View::V10.is_built() {
+            let after_q10 = state.evaluate_q10();
+            let (positive, negative) =
+                check_view(pipeline, View::V10.name(), &before_q10, &after_q10)?;
+            *stats.v10_delta_positive.get_or_insert(0) += positive;
+            *stats.v10_delta_negative.get_or_insert(0) += negative;
+            stats.v10_view_rows = Some(after_q10.values().sum());
+        }
     } else {
         let cleanup_started = Instant::now();
         for name in views::names() {
@@ -1216,6 +1375,13 @@ fn check_view<R: ViewRow>(
 }
 
 fn update_reference(state: &mut Reference, change: Change) {
+    for (row, insert) in change.nations {
+        if insert {
+            state.nations.insert(row.key, row);
+        } else {
+            state.nations.remove(&row.key);
+        }
+    }
     for (row, insert) in change.customers {
         if insert {
             state.customers.insert(row.key, row);
@@ -1251,13 +1417,14 @@ fn transact(
     transact_inner(pipeline, verify.then_some(state), change, None, stats)
 }
 
-/// Splits a change into the three steps of a multi-step transaction: customers and orders,
-/// then each half of the lines.
+/// Splits a change into the three steps of a multi-step transaction: nations, customers and
+/// orders, then each half of the lines.
 #[cfg(test)]
 fn steps_of(change: &Change) -> [Change; 3] {
     let middle = change.lines.len() / 2;
     [
         Change {
+            nations: change.nations.clone(),
             customers: change.customers.clone(),
             orders: change.orders.clone(),
             ..Change::default()
@@ -1322,9 +1489,10 @@ fn publish_net_delta(
 fn run_view(pipeline: &mut Pipeline, net_delta: Change, stepped: bool) -> Result<()> {
     #[cfg(feature = "merged-index")]
     {
+        let nation = nation_delta(&net_delta);
         drop(net_delta);
         let collection = pipeline.collect_groups()?;
-        pipeline.build_view_delta(collection.q3, collection.q12, collection.q4)?;
+        pipeline.build_view_delta(collection, nation)?;
         if stepped {
             pipeline.view.circuit.start_transaction()?;
             for _ in 0..3 {
@@ -1470,6 +1638,8 @@ fn milliseconds(elapsed: Duration) -> f64 {
 #[derive(Default)]
 struct Config {
     customer: Option<PathBuf>,
+    /// The Nation file (`--nation`): `V10` joins it, so a build with `V10` needs it to load.
+    nation: Option<PathBuf>,
     orders: Option<PathBuf>,
     lineitem: Option<PathBuf>,
     rf1_orders: Option<PathBuf>,
@@ -1561,6 +1731,9 @@ impl Config {
             match arg.as_str() {
                 "--customer" => {
                     config.customer = Some(args.next().context("--customer needs path")?.into())
+                }
+                "--nation" => {
+                    config.nation = Some(args.next().context("--nation needs path")?.into())
                 }
                 "--orders" => {
                     config.orders = Some(args.next().context("--orders needs path")?.into())
@@ -1748,6 +1921,7 @@ impl Config {
             && (config.runs != 1
                 || config.storage_path.is_some()
                 || config.customer.is_some()
+                || config.nation.is_some()
                 || config.orders.is_some()
                 || config.lineitem.is_some()
                 || config.verify)
@@ -1794,18 +1968,8 @@ struct ImageSettings {
     #[serde(default)]
     index_prefix_filter: bool,
     /// The views the image's circuits maintain (a build-time set, decision of 2026-12-14); a
-    /// checkpoint restores only into the same circuits. Images written before the set existed
-    /// hold every view.
-    #[serde(default = "every_view_name")]
+    /// checkpoint restores only into the same circuits.
     views: Vec<String>,
-}
-
-/// The `views` of an image written before the view set existed: all of them.
-fn every_view_name() -> Vec<String> {
-    View::ALL
-        .iter()
-        .map(|view| view.name().to_owned())
-        .collect()
 }
 
 impl ImageSettings {
@@ -1859,8 +2023,10 @@ impl ImageManifest {
     /// sources digest (`IMAGE_SOURCE_PATHS`) changes what an image holds: the load loop,
     /// `Pipeline::write_checkpoint`, `Pipeline::reopen`, or `republish`. The digest covers DBSP's
     /// storage format, the circuits, the merged index, `reconstruction.rs`, and `workload.rs`; a
-    /// change elsewhere in the driver (measurement, reporting) keeps the images valid.
-    const FORMAT: u32 = 2;
+    /// change elsewhere in the driver (measurement, reporting) keeps the images valid. Format 3
+    /// (measurement version 29): the base circuit gained the Nation table, so a format-2 image
+    /// cannot restore into it, whichever views the build holds.
+    const FORMAT: u32 = 3;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -2309,10 +2475,11 @@ struct TracesByRegion {
     /// Traces and integrals inside the pipeline region: a stock operator that kept its own
     /// state where the index should supply it. The guard refuses any.
     inside: Vec<String>,
-    /// Operator traces outside the region: stock operators above a sort boundary, which keep
-    /// ordinary traces by design. No view has any yet. The integral that each materialized
-    /// output view keeps (a `shard_accumulate_integrate_trace` the catalog adds, in both modes)
-    /// is not listed: it is no operator's state.
+    /// The state of stock operators outside the region, above a sort boundary: operator traces,
+    /// and plain `integrate` clusters (`V10`'s integral of Nation, the only state above the
+    /// boundary). They keep ordinary state by design. The integral that each materialized output
+    /// view keeps (a `shard_accumulate_integrate_trace` the catalog adds, in both modes) is not
+    /// listed: it is no operator's state.
     outside: Vec<String>,
 }
 
@@ -2321,6 +2488,12 @@ struct TracesByRegion {
 #[cfg(feature = "merged-index")]
 fn is_operator_trace(name: &str) -> bool {
     matches!(name, "accumulate_trace" | "shard_accumulate_trace")
+}
+
+/// The cluster of a stock `integrate` (a feedback loop that sums a stream, here `V10`'s Nation).
+#[cfg(feature = "merged-index")]
+fn is_stock_integral(name: &str) -> bool {
+    name == "integrate"
 }
 
 /// The clusters of an integral (`runtime_cluster_style` classes them as accumulation).
@@ -2361,9 +2534,11 @@ fn traces_by_region(graph_json: &str, pipeline_region: &str) -> Result<TracesByR
         let is_pipeline = name == pipeline_region;
         *found |= is_pipeline;
         let inside_pipeline = inside_pipeline || is_pipeline;
-        if inside_pipeline && (is_operator_trace(name) || is_integral(name)) {
+        if inside_pipeline
+            && (is_operator_trace(name) || is_integral(name) || is_stock_integral(name))
+        {
             traces.inside.push(format!("{id} {name}"));
-        } else if is_operator_trace(name) {
+        } else if is_operator_trace(name) || is_stock_integral(name) {
             traces.outside.push(format!("{id} {name}"));
         }
         let nodes = cluster
@@ -2504,7 +2679,7 @@ fn republish(pipeline: &mut Pipeline, base: &mut workload::BaseState) -> Result<
     for (stage, names) in [
         (
             &pipeline.base,
-            ["CUSTOMER", "ORDERS", "LINEITEM"].as_slice(),
+            ["CUSTOMER", "ORDERS", "LINEITEM", "NATION"].as_slice(),
         ),
         (&pipeline.view, view_names.as_slice()),
     ] {
@@ -2545,7 +2720,7 @@ fn republish(pipeline: &mut Pipeline, base: &mut workload::BaseState) -> Result<
     for (stage, names) in [
         (
             &pipeline.base,
-            ["CUSTOMER", "ORDERS", "LINEITEM", "ERROR_VIEW"].as_slice(),
+            ["CUSTOMER", "ORDERS", "LINEITEM", "NATION", "ERROR_VIEW"].as_slice(),
         ),
         (&pipeline.view, drained_views.as_slice()),
     ] {
@@ -2852,8 +3027,13 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
         .map(measurement::StorageSampler::start)
         .transpose()?;
     let mut stats = Measurements::default();
+    // V10 joins Nation: a load without it would leave V10 silently empty.
+    if View::V10.is_built() && config.nation.is_none() {
+        bail!("--nation is required: this build maintains V10, which joins Nation");
+    }
     let load = workload::load_batches(
         config.customer.as_deref().context("--customer required")?,
+        config.nation.as_deref(),
         config.orders.as_deref().context("--orders required")?,
         config.lineitem.as_deref().context("--lineitem required")?,
         config.batch,
@@ -2882,7 +3062,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
         .transpose()?;
     let load_peak_storage_bytes = sampler.map(measurement::StorageSampler::stop).transpose()?;
     let load_elapsed = started.elapsed();
-    let load_rows = load.customer_rows + load.order_rows + load.line_rows;
+    let load_rows = load.nation_rows + load.customer_rows + load.order_rows + load.line_rows;
     println!("run={run_number} phase=load rows={load_rows} transactions={} verified={} base_ms={:.3} forward_ms={:.3} delta_ms={:.3} views_ms={:.3} prep_ms={:.3} background_merge_wait_ms={:.3} end_to_end_ms={:.3} driver_reference_bytes={} driver_max_load_retained_rows={} peak_process_rss_bytes={} {}",
         stats.transactions, config.verify, milliseconds(stats.base_phase()), milliseconds(stats.forward),
         milliseconds(stats.delta), milliseconds(stats.view_circuit), milliseconds(stats.preparation),
@@ -2904,6 +3084,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
             checkpoint,
             inputs: [
                 ("customer", &config.customer),
+                ("nation", &config.nation),
                 ("orders", &config.orders),
                 ("lineitem", &config.lineitem),
             ]
@@ -2964,7 +3145,12 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     });
     // Evict the page cache of every input file the driver read, so that the window starts
     // without them cached.
-    let input_paths: Vec<PathBuf> = [&config.customer, &config.orders, &config.lineitem]
+    let input_paths: Vec<PathBuf> = [
+        &config.customer,
+        &config.nation,
+        &config.orders,
+        &config.lineitem,
+    ]
         .into_iter()
         .flatten()
         .cloned()
@@ -3227,10 +3413,12 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     let q3_profile = pipeline.view.circuit.retrieve_profile()?;
     let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
     let q3_graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
+    // The state of stock operators above the trie pipeline's sort boundary (`V10`'s integral of
+    // Nation): view state, which the report lists beside native's traces.
     #[cfg(feature = "merged-index")]
-    {
+    let state_above_pipeline = {
         // The index supplies every read of the trie pipeline, so no retained trace may lie in
-        // its region. Stock operators above a sort boundary may keep traces; list them.
+        // its region. Stock operators above a sort boundary may keep state; list it.
         let traces = traces_by_region(&q3_graph, q3_trie_view_circuit::TRIE_PIPELINE_REGION)?;
         if !traces.inside.is_empty() {
             bail!(
@@ -3240,11 +3428,14 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
         }
         if !traces.outside.is_empty() {
             eprintln!(
-                "traces above the trie pipeline (stock operators): {:?}",
+                "state above the trie pipeline (stock operators): {:?}",
                 traces.outside
             );
         }
-    }
+        json!(traces.outside)
+    };
+    #[cfg(not(feature = "merged-index"))]
+    let state_above_pipeline = Value::Null;
     if let Some(path) = &config.report {
         std::fs::write(path.with_extension("base.profile.json"), base_profile.as_json())?;
         std::fs::write(path.with_extension("q3.profile.json"), q3_profile.as_json())?;
@@ -3274,7 +3465,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 28,
+        "measurement_version": 29,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -3364,6 +3555,9 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     });
     // Beside the macro above, which is at its recursion limit.
     report["sequence"]["reader_counts"] = sequence_reader_counts;
+    // The reconstructed view circuit's state above the trie pipeline (null in native mode, whose
+    // traces are all in its graph profile).
+    report["sequence"]["state_above_the_trie_pipeline"] = state_above_pipeline;
     // The build's view set (decision of 2026-12-14): the runner checks it against its request.
     report["configuration"]["views"] = json!(views::names());
     report["sequence"]
@@ -3407,6 +3601,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
                 "storage_mode": if config.storage_path.is_some() { "file" } else { "memory" },
                 "storage_path": config.storage_path,
                 "customer": config.customer,
+                "nation": config.nation,
                 "orders": config.orders,
                 "lineitem": config.lineitem,
                 "rf1_orders": config.rf1_orders,
@@ -3700,6 +3895,7 @@ mod tests {
                     customers: vec![(customer(2, "BUILDING"), true)],
                     orders: vec![(order(20, 2), true)],
                     lines: vec![(line(20, 1), true)],
+                    ..Change::default()
                 },
                 true,
                 &mut stats,
@@ -3757,6 +3953,7 @@ mod tests {
                 customers: vec![(customer(2, "BUILDING"), true)],
                 orders: vec![(order(20, 2), true)],
                 lines: vec![(line(20, 1), true)],
+                ..Change::default()
             },
             true,
             &mut stats,
@@ -3781,6 +3978,7 @@ mod tests {
                     customers: vec![(base_customer.clone(), true)],
                     orders: vec![(base_order.clone(), true)],
                     lines: vec![(base_line.clone(), true)],
+                    ..Change::default()
                 },
                 true,
                 &mut stats,
@@ -3798,6 +3996,7 @@ mod tests {
                     customers: vec![(base_customer, false), (changed_customer, true)],
                     orders: vec![(base_order, false), (changed_order, true)],
                     lines: vec![(base_line, false), (changed_line, true)],
+                    ..Change::default()
                 },
                 true,
                 &mut stats,
@@ -3842,6 +4041,189 @@ mod general_delta_tests {
             ship_date: "1996-03-13".to_owned(),
             ..Line::sample()
         }
+    }
+
+    /// Nations 0 to 2 of the random changes: they load first and never change.
+    fn nation(key: i64) -> Nation {
+        Nation {
+            key,
+            name: format!("NATION{key}"),
+            ..Nation::sample()
+        }
+    }
+
+    /// The change that loads Nation 0, 1 and 2, as the first transaction of a pipeline.
+    fn load_nations() -> Change {
+        Change {
+            nations: (0..3).map(|key| (nation(key), true)).collect(),
+            ..Change::default()
+        }
+    }
+
+    /// A change to Nation after something else was loaded is refused, in both builds, before
+    /// either circuit sees it, and the pipeline goes on as if it had not been tried
+    /// (user decision of 2026-12-14).
+    #[test]
+    fn a_nation_change_after_a_load_is_refused_in_both_modes() -> Result<()> {
+        let refused = |result: Result<()>| -> String {
+            format!(
+                "{:#}",
+                result.expect_err("the Nation change must be refused")
+            )
+        };
+        let mut pipeline = Pipeline::with_workers(1)?;
+        let mut state = Reference::default();
+        let mut stats = Measurements::default();
+        let mut step = |pipeline: &mut Pipeline, state: &mut Reference, change| {
+            transact(pipeline, state, change, true, &mut stats)
+        };
+        // Nation loads first, with the customers (they may share the transaction).
+        step(
+            &mut pipeline,
+            &mut state,
+            Change {
+                customers: vec![(
+                    Customer {
+                        nation_key: 1,
+                        ..customer(1, "BUILDING")
+                    },
+                    true,
+                )],
+                ..load_nations()
+            },
+        )?;
+        // Orders and lines load; V10 has its rows.
+        let returned = Line {
+            return_flag: "R".into(),
+            ..line(20, 1)
+        };
+        step(
+            &mut pipeline,
+            &mut state,
+            Change {
+                orders: vec![(order(20, 1), true)],
+                lines: vec![(returned.clone(), true)],
+                ..Change::default()
+            },
+        )?;
+        assert_eq!(state.evaluate_q10().len(), 1);
+        // Now every kind of change to Nation is refused: an insertion, a deletion, a replacement.
+        for change in [
+            vec![(nation(5), true)],
+            vec![(nation(1), false)],
+            vec![
+                (nation(1), false),
+                (
+                    Nation {
+                        name: "OTHER".into(),
+                        ..nation(1)
+                    },
+                    true,
+                ),
+            ],
+        ] {
+            let message = refused(step(
+                &mut pipeline,
+                &mut state,
+                Change {
+                    nations: change,
+                    ..Change::default()
+                },
+            ));
+            assert!(message.contains("Nation changed after"), "{message}");
+        }
+        // The refusals changed nothing: the next change is checked against the unchanged state.
+        step(
+            &mut pipeline,
+            &mut state,
+            Change {
+                lines: vec![(
+                    Line {
+                        return_flag: "R".into(),
+                        ..line(20, 2)
+                    },
+                    true,
+                )],
+                ..Change::default()
+            },
+        )?;
+        assert_eq!(state.evaluate_q10().len(), 2);
+        assert_eq!(state.nations.len(), 3);
+        Ok(())
+    }
+
+    /// Nation may also arrive with the first orders and lines in one transaction, but not after
+    /// them, and not a second time after it has loaded.
+    #[test]
+    fn nation_may_arrive_with_the_first_orders_but_not_after_them() -> Result<()> {
+        let mut stats = Measurements::default();
+        // Together: allowed.
+        let mut pipeline = Pipeline::with_workers(1)?;
+        let mut state = Reference::default();
+        transact(
+            &mut pipeline,
+            &mut state,
+            Change {
+                customers: vec![(
+                    Customer {
+                        nation_key: 1,
+                        ..customer(1, "BUILDING")
+                    },
+                    true,
+                )],
+                orders: vec![(order(20, 1), true)],
+                lines: vec![(
+                    Line {
+                        return_flag: "R".into(),
+                        ..line(20, 1)
+                    },
+                    true,
+                )],
+                ..load_nations()
+            },
+            true,
+            &mut stats,
+        )?;
+        assert_eq!(state.evaluate_q10().len(), 1);
+        // After an order: refused, though no Nation was loaded yet.
+        let mut pipeline = Pipeline::with_workers(1)?;
+        let mut state = Reference::default();
+        transact(
+            &mut pipeline,
+            &mut state,
+            Change {
+                orders: vec![(order(20, 1), true)],
+                ..Change::default()
+            },
+            true,
+            &mut stats,
+        )?;
+        let error = transact(&mut pipeline, &mut state, load_nations(), true, &mut stats)
+            .expect_err("Nation after an order");
+        assert!(
+            format!("{error:#}").contains("Nation changed after"),
+            "{error:#}"
+        );
+        // After Nation itself: a second load of Nation is refused as well.
+        let mut pipeline = Pipeline::with_workers(1)?;
+        let mut state = Reference::default();
+        transact(&mut pipeline, &mut state, load_nations(), true, &mut stats)?;
+        let error = transact(
+            &mut pipeline,
+            &mut state,
+            Change {
+                nations: vec![(nation(7), true)],
+                ..Change::default()
+            },
+            true,
+            &mut stats,
+        )
+        .expect_err("a second Nation load");
+        assert!(
+            format!("{error:#}").contains("Nation changed after"),
+            "{error:#}"
+        );
+        Ok(())
     }
 
     #[test]
@@ -3941,12 +4323,20 @@ mod general_delta_tests {
         for key in 1..=3 {
             let old = state.customers.get(&key);
             let segment = ["AUTOMOBILE", "BUILDING", "MACHINERY"][generator.below(3) as usize];
+            // Q10 reads the customer's name and nation, and V3 its segment: a change of any of
+            // them replaces the row. The nation is one of the three that loaded first (the
+            // customer's nation may change, Nation itself never does).
+            let new = Customer {
+                name: format!("Customer#{key}-{}", generator.below(2)),
+                nation_key: generator.below(3) as i64,
+                ..customer(key, segment)
+            };
             match (generator.below(4), old) {
                 (0, Some(old)) => change.customers.push((old.clone(), false)),
-                (0, None) => change.customers.push((customer(key, segment), true)),
-                (1, Some(old)) if old.segment != segment => {
+                (0, None) => change.customers.push((new, true)),
+                (1, Some(old)) if *old != new => {
                     change.customers.push((old.clone(), false));
-                    change.customers.push((customer(key, segment), true));
+                    change.customers.push((new, true));
                 }
                 _ => {}
             }
@@ -3980,6 +4370,9 @@ mod general_delta_tests {
                 new.receipt_date =
                     ["1996-03-18", "1996-03-27"][generator.below(2) as usize].to_owned();
                 new.ship_mode = ["MAIL", "SHIP"][generator.below(2) as usize].to_owned();
+                // Q10 keeps the returned lines: some lines are, some are not, and a line that
+                // is replaced may flip.
+                new.return_flag = ["R", "N", "A"][generator.below(3) as usize].to_owned();
                 match (generator.below(4), old) {
                     (0, Some(old)) => change.lines.push((old.clone(), false)),
                     (0, None) => change.lines.push((new, true)),
@@ -4005,13 +4398,16 @@ mod general_delta_tests {
         let (mut moves_with_lines, mut orphan_lines_seen) = (0, 0);
         // Transactions after which `V12` was not empty, and in which it changed.
         let (mut v12_nonempty, mut v12_changed) = (0, 0);
-        // The same for `V4`.
+        // The same for `V4` and for `V10`.
         let (mut v4_nonempty, mut v4_changed) = (0, 0);
+        let (mut v10_nonempty, mut v10_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
             let mut state = Reference::default();
             let mut stats = Measurements::default();
+            // Nation loads first and then never changes: the random changes do not touch it.
+            transact(&mut pipeline, &mut state, load_nations(), true, &mut stats)?;
             for _ in 0..30 {
                 let change = random_change(&mut generator, &state);
                 moves_with_lines += change
@@ -4034,10 +4430,12 @@ mod general_delta_tests {
                     .count();
                 v12_nonempty += usize::from(stats.v12_view_rows.is_some_and(|rows| rows > 0));
                 v4_nonempty += usize::from(stats.v4_view_rows.is_some_and(|rows| rows > 0));
+                v10_nonempty += usize::from(stats.v10_view_rows.is_some_and(|rows| rows > 0));
             }
-            assert_eq!(stats.transactions, 30);
+            assert_eq!(stats.transactions, 31);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
             v4_changed += usize::from(stats.v4_delta_positive.is_some_and(|rows| rows > 0));
+            v10_changed += usize::from(stats.v10_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
@@ -4045,6 +4443,8 @@ mod general_delta_tests {
         assert!(v12_changed > 0, "V12 never changed");
         assert!(v4_nonempty > 0, "V4 was never populated");
         assert!(v4_changed > 0, "V4 never changed");
+        assert!(v10_nonempty > 0, "V10 was never populated");
+        assert!(v10_changed > 0, "V10 never changed");
         Ok(())
     }
 }
@@ -4071,6 +4471,7 @@ mod reconstructed_tests {
         }
     }
 
+    /// A line of `V10`'s rule: the odd lines were returned.
     fn line(order_key: i64, number: i32) -> Line {
         Line {
             order_key,
@@ -4078,6 +4479,7 @@ mod reconstructed_tests {
             price_cents: 100,
             discount_hundredths: 4,
             ship_date: "1996-03-13".to_owned(),
+            return_flag: if number % 2 == 1 { "R" } else { "N" }.to_owned(),
             ..Line::sample()
         }
     }
@@ -4088,11 +4490,13 @@ mod reconstructed_tests {
             "nodes": {"id":"root", "label":"", "nodes": [
                 {"Cluster":{"id":"above", "label":"shard_accumulate_trace @ trace.rs:1:1", "nodes": []}},
                 {"Cluster":{"id":"output", "label":"shard_accumulate_integrate_trace", "nodes": []}},
+                {"Cluster":{"id":"nations", "label":"integrate @ integrate.rs:1:1", "nodes": []}},
                 {"Cluster":{"id":"pipeline", "label":"trie_pipeline @ lib.rs:2:2", "nodes": [
                     {"Simple":{"id":"n1", "label":"JoinTrace @ join.rs:2:1"}},
                     {"Cluster":{"id":"join", "label":"join_with_snapshot_readers", "nodes": [
                         {"Cluster":{"id":"inner", "label":"accumulate_trace", "nodes": []}},
-                        {"Cluster":{"id":"integral", "label":"accumulate_integrate_trace", "nodes": []}}
+                        {"Cluster":{"id":"integral", "label":"accumulate_integrate_trace", "nodes": []}},
+                        {"Cluster":{"id":"sum", "label":"integrate", "nodes": []}}
                     ]}}
                 ]}}
             ]},
@@ -4100,14 +4504,22 @@ mod reconstructed_tests {
         })
         .to_string();
         let traces = traces_by_region(&graph, "trie_pipeline")?;
+        // A stock `integrate` inside the pipeline is refused like a trace there: its integral of
+        // the pipeline side would be a stored `W`.
         assert_eq!(
             traces.inside,
             [
                 "inner accumulate_trace",
-                "integral accumulate_integrate_trace"
+                "integral accumulate_integrate_trace",
+                "sum integrate"
             ]
         );
-        assert_eq!(traces.outside, ["above shard_accumulate_trace"]);
+        // Above the boundary, an operator trace and an `integrate` are listed (`V10`'s integral
+        // of Nation), and the materialized output's integral is not.
+        assert_eq!(
+            traces.outside,
+            ["above shard_accumulate_trace", "nations integrate"]
+        );
         // A graph without the region is refused, not passed.
         assert!(traces_by_region(&graph, "other_region").is_err());
         assert!(traces_by_region("not JSON", "trie_pipeline").is_err());
@@ -4119,10 +4531,12 @@ mod reconstructed_tests {
         let mut pipeline = Pipeline::with_workers(1)?;
         let mut state = Reference::default();
         let mut stats = Measurements::default();
+        // Nation 15 is every customer's nation (`Customer::sample`), and loads first.
         transact(
             &mut pipeline,
             &mut state,
             Change {
+                nations: vec![(Nation::sample(), true)],
                 customers: vec![(customer(2), true), (customer(3), true)],
                 ..Change::default()
             },
@@ -4162,18 +4576,27 @@ mod reconstructed_tests {
             &mut stats,
         )?;
         assert_eq!(stats.view_rows, Some(1));
+        // Order 30's returned line 1 is in `V10`, at customer 3, in nation 15.
+        assert_eq!(stats.v10_view_rows, Some(1));
         assert_eq!(stats.transactions, 5);
-        // The trie pipeline has no historical join traces (the check covers `V12`'s and `V4`'s
-        // joins too, which are in the same graph) and no aggregate traces, and no stock operator
-        // sits above it with a trace of its own yet. The base circuit has no joins.
+        // The trie pipeline has no historical join traces (the check covers every view's joins,
+        // which are in the same graph) and no aggregate traces. The only state above it is the
+        // stock integral of Nation, `V10`'s index nested-loop join (decided 2026-12-14): no trace
+        // of `W`, and no other integral. The base circuit has no joins.
         let graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
         let traces = traces_by_region(&graph, q3_trie_view_circuit::TRIE_PIPELINE_REGION)?;
-        assert_eq!(traces, TracesByRegion::default());
+        assert!(traces.inside.is_empty(), "{:?}", traces.inside);
+        assert_eq!(traces.outside.len(), 1, "{:?}", traces.outside);
+        assert!(
+            traces.outside[0].ends_with(" integrate"),
+            "{:?}",
+            traces.outside
+        );
         assert!(!graph.contains("shard_accumulate_trace"));
         assert!(graph.contains("JoinTrace"));
-        // The four joins read their partners from readers: `J`, `V3`'s, `V12`'s, and `V4`'s,
-        // and `V4`'s aggregate reads its two integrals from readers.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 4);
+        // The six joins read their partners from readers: `J`, `V3`'s, `V12`'s, `V4`'s, and
+        // `V10`'s two (`J` and `W`), and `V4`'s aggregate reads its two integrals from readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 6);
         assert_eq!(
             graph
                 .matches("aggregate_linear_with_snapshot_readers")
@@ -4196,6 +4619,7 @@ mod reconstructed_tests {
                     (line(20, 2), true),
                     (line(30, 1), true),
                 ],
+                ..Change::default()
             },
             2,
         )?;
@@ -4264,6 +4688,7 @@ mod reconstructed_tests {
             customers: vec![(customer(2), true)],
             orders: vec![(order(20, 2), true)],
             lines: vec![(line(20, 1), true), (line(20, 2), true)],
+            ..Change::default()
         };
         let mut reference = Reference::default();
         let net_delta = run_base(&mut pipeline, &mut reference, refresh, false)?;
@@ -4335,6 +4760,7 @@ mod reconstructed_tests {
                 (line(20, 2), true),
                 (line(30, 1), true),
             ],
+            ..Change::default()
         };
         let mut reference = Reference::default();
         let net_delta = run_base(&mut pipeline, &mut reference, refresh, false)?;
@@ -4477,7 +4903,7 @@ mod measurement_tests {
         let order = |key: i64| format!("{key}|1|O|1.00|1996-02-29|5-LOW|Clerk|0|c|\n");
         let line = |key: i64, number: i64| {
             format!(
-                "{key}|2|3|{number}|5|1.00|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n"
+                "{key}|2|3|{number}|5|1.00|0.04|0.02|R|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n"
             )
         };
         std::fs::write(
@@ -4566,6 +4992,9 @@ mod measurement_tests {
     ) -> Result<()> {
         let directory = directory()?;
         let customers = directory.join("customer.tbl");
+        // Nation 1 is every test customer's nation, so `V10` has rows when a line is returned.
+        let nations = directory.join("nation.tbl");
+        std::fs::write(&nations, "1|ARGENTINA|1|comment|\n")?;
         let orders = directory.join("orders.tbl");
         let lines = directory.join("lineitem.tbl");
         std::fs::write(
@@ -4577,7 +5006,7 @@ mod measurement_tests {
         };
         let line = |key: i64, number: i64| {
             format!(
-                "{key}|2|3|{number}|5|1.00|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n"
+                "{key}|2|3|{number}|5|1.00|0.04|0.02|R|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n"
             )
         };
         let keys: Vec<i64> = (1..=20).collect();
@@ -4618,6 +5047,7 @@ mod measurement_tests {
         run(
             &Config {
                 customer: Some(customers),
+                nation: Some(nations),
                 orders: Some(orders),
                 lineitem: Some(lines),
                 refresh_list: Some(list),
@@ -4662,6 +5092,9 @@ mod measurement_tests {
     fn a_refresh_program_from_an_image_matches_the_single_process_driver() -> Result<()> {
         let directory = directory()?;
         let customers = directory.join("customer.tbl");
+        // Nation 1 is every test customer's nation, so `V10` has rows when a line is returned.
+        let nations = directory.join("nation.tbl");
+        std::fs::write(&nations, "1|ARGENTINA|1|comment|\n")?;
         let orders = directory.join("orders.tbl");
         let lines = directory.join("lineitem.tbl");
         std::fs::write(&customers, "1|n|a|1|p|1.00|BUILDING|comment|\n")?;
@@ -4673,7 +5106,7 @@ mod measurement_tests {
                 .collect::<String>(),
         )?;
         std::fs::write(&lines, keys.iter().map(|key| {
-            format!("{key}|2|3|1|5|1.00|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n")
+            format!("{key}|2|3|1|5|1.00|0.04|0.02|R|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n")
         }).collect::<String>())?;
         std::fs::write(
             directory.join("insert-orders.tbl"),
@@ -4681,7 +5114,7 @@ mod measurement_tests {
         )?;
         std::fs::write(
             directory.join("insert-lines.tbl"),
-            "50|2|3|1|5|1.00|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n",
+            "50|2|3|1|5|1.00|0.04|0.02|R|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n",
         )?;
         std::fs::write(directory.join("delete.tbl"), "3|\n50|\n")?;
         let list = directory.join("refreshes.json");
@@ -4716,6 +5149,7 @@ mod measurement_tests {
         run(
             &Config {
                 customer: Some(customers.clone()),
+                nation: Some(nations.clone()),
                 orders: Some(orders.clone()),
                 lineitem: Some(lines.clone()),
                 refresh_list: Some(list.clone()),
@@ -4731,6 +5165,7 @@ mod measurement_tests {
         run(
             &Config {
                 customer: Some(customers),
+                nation: Some(nations),
                 orders: Some(orders),
                 lineitem: Some(lines),
                 write_image: Some(image.clone()),
@@ -4740,7 +5175,8 @@ mod measurement_tests {
         )?;
         let manifest = ImageManifest::read(&image)?;
         assert_eq!(manifest.settings.mode, mode_name());
-        assert_eq!(manifest.load["rows"], 81);
+        // One Nation row, one Customer, 40 Orders, and 40 Lineitems.
+        assert_eq!(manifest.load["rows"], 82);
         let copy = directory.join("image-copy");
         let copied = Command::new("cp")
             .arg("-a")
@@ -4760,7 +5196,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 28);
+        assert_eq!(output["measurement_version"], 29);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -4815,6 +5251,9 @@ mod measurement_tests {
     fn storage_backed_driver_preserves_runs_and_discovers_repeated_refreshes() -> Result<()> {
         let directory = directory()?;
         let customers = directory.join("customer.tbl");
+        // Nation 1 is every test customer's nation, so `V10` has rows when a line is returned.
+        let nations = directory.join("nation.tbl");
+        std::fs::write(&nations, "1|ARGENTINA|1|comment|\n")?;
         let orders = directory.join("orders.tbl");
         let lines = directory.join("lineitem.tbl");
         let inserted_orders = directory.join("insert-orders.tbl");
@@ -4833,7 +5272,7 @@ mod measurement_tests {
                 .collect::<String>(),
         )?;
         std::fs::write(&lines, base_keys.iter().map(|key| {
-            format!("{key}|2|3|1|5|1.00|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n")
+            format!("{key}|2|3|1|5|1.00|0.04|0.02|R|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n")
         }).collect::<String>())?;
         std::fs::write(&inserted_orders, "2|1|O|1.00|1996-02-29|5-LOW|Clerk|0|c|\n")?;
         std::fs::write(
@@ -4841,7 +5280,7 @@ mod measurement_tests {
             (1..=130)
                 .map(|n| {
                     format!(
-                        "2|2|3|{n}|5|1.00|0.04|0.02|N|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n"
+                        "2|2|3|{n}|5|1.00|0.04|0.02|R|O|1996-03-13|1996-02-12|1996-03-22|i|m|c|\n"
                     )
                 })
                 .collect::<String>(),
@@ -4859,6 +5298,7 @@ mod measurement_tests {
         )?;
         let config = Config {
             customer: Some(customers),
+            nation: Some(nations),
             orders: Some(orders),
             lineitem: Some(lines),
             refresh_list: Some(list),
@@ -4927,7 +5367,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 28);
+        assert_eq!(output["measurement_version"], 29);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -5394,6 +5834,7 @@ mod net_delta_tests {
             customers: vec![(customer(2, "BUILDING"), true)],
             orders: vec![(order(20, 2), true)],
             lines: vec![(line(20, 1), true), (line(20, 2), true)],
+            ..Change::default()
         };
         let delta = base_delta(&mut pipeline, inserted.clone())?;
         assert_eq!(delta.customers, inserted.customers);
@@ -5519,6 +5960,7 @@ mod worked_transaction {
             ],
             orders: vec![(order(3, 5), true), (order(4, 5), true)],
             lines: vec![(line(3, 7), true), (line(3, 8), true), (line(4, 9), true)],
+            ..Change::default()
         }
     }
 
@@ -5531,6 +5973,7 @@ mod worked_transaction {
             ],
             orders: vec![(order(5, 5), true)],
             lines: vec![(line(5, 10), true), (line(5, 11), true)],
+            ..Change::default()
         }
     }
 
@@ -5747,6 +6190,7 @@ mod native_worked_transaction_tests {
     /// | `ΔJ ⋈ L` before the insert (swapped: L drives and ΔJ is sought) | 2 | 4 | 13 | 13 |
     /// | `V12`'s joins, together | 0 | 2 | 2 | 2 |
     /// | `V4`'s aggregate and join, together | 4 | 7 | 8 | 8 |
+    /// | `V10`'s three joins, together | 0 | 4 | 3 | 3 |
     ///
     /// J's `plus`, and the sought `ΔJ`, compute the view change from the circuit's own
     /// intermediate results; the rest read the old state and the transaction's delta.
@@ -5756,10 +6200,15 @@ mod native_worked_transaction_tests {
     /// totals gained when `V12` joined the circuit (the same transaction: its lines fail Q12's
     /// predicate, so no join probes a trace), not itemized by operator.
     ///
-    /// The view circuit also maintains `V4` since measurement version 28. The last row is the
+    /// The view circuit also maintains `V4` since measurement version 28. The next row is the
     /// reads that the totals gained when `V4` joined the circuit (the same transaction), not
     /// itemized by operator.
-    const OPERATOR_TALLY: [OperatorReads; 7] = [
+    ///
+    /// The view circuit also maintains `V10` since measurement version 29. The last row is the
+    /// reads that the totals gained when `V10` joined the circuit (the same transaction: its lines
+    /// are not returned, so no join of `V10` probes a trace for them, and the customer's change
+    /// is read through `NC = N ⋈ C`), not itemized by operator.
+    const OPERATOR_TALLY: [OperatorReads; 8] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -5801,6 +6250,12 @@ mod native_worked_transaction_tests {
             keys: 7,
             values: 8,
             weights: 8,
+        },
+        OperatorReads {
+            probes: 0,
+            keys: 4,
+            values: 3,
+            weights: 3,
         },
     ];
 
@@ -5857,16 +6312,16 @@ mod native_worked_transaction_tests {
             tally_totals(),
             Totals {
                 probes: 11,
-                keys: 25,
-                values: 51,
-                weights: 48
+                keys: 29,
+                values: 54,
+                weights: 51
             }
         );
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
     /// memory reads and nothing is decoded. The eleven probes are seeks; the tally's sums are 11
-    /// seeks and 25 key, 51 value, and 48 weight reads.
+    /// seeks and 29 key, 54 value, and 51 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -5875,9 +6330,9 @@ mod native_worked_transaction_tests {
             reads,
             RunReads {
                 seeks: 11,
-                memory_key_reads: 25,
-                memory_value_reads: 51,
-                memory_weight_reads: 48,
+                memory_key_reads: 29,
+                memory_value_reads: 54,
+                memory_weight_reads: 51,
                 ..RunReads::default()
             }
         );
@@ -5907,9 +6362,9 @@ mod native_worked_transaction_tests {
                 RunReads {
                     seeks: 7,
                     filtered_probes: 4,
-                    key_decodes: 25,
-                    value_decodes: 51,
-                    weight_decodes: 48,
+                    key_decodes: 29,
+                    value_decodes: 54,
+                    weight_decodes: 51,
                     ..RunReads::default()
                 }
             );
@@ -5983,7 +6438,8 @@ mod session_worked_transaction_tests {
 
                 // The view circuit takes the same readers' driving deltas, and `V3` must be the
                 // independent join of the new state.
-                pipeline.build_view_delta(collection.q3, collection.q12, collection.q4)?;
+                let nation = nation_delta(&net_delta);
+                pipeline.build_view_delta(collection, nation)?;
                 pipeline.view.circuit.transaction()?;
                 let session = pipeline.q3_state.finish().map_err(anyhow::Error::msg)?;
                 let output = pipeline

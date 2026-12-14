@@ -1,10 +1,17 @@
 -- View circuit: the same tables without keys, so they compile to Z-set inputs, and the
--- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, and Q4. The
--- tables carry the union of the columns of the views over them (Q3's, Q12's, and Q4's), not all of COL's. The
--- driver feeds each table the base circuit's net delta (base.sql), with full rows for deletions.
+-- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, and Q10. The
+-- tables carry the union of the columns of the views over them (Q3's, Q12's, Q4's, and Q10's), not
+-- all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
+-- for deletions.
 CREATE TABLE Customer (
     c_custkey BIGINT NOT NULL,
-    c_mktsegment VARCHAR NOT NULL
+    c_mktsegment VARCHAR NOT NULL,
+    c_name VARCHAR NOT NULL,
+    c_address VARCHAR NOT NULL,
+    c_nationkey BIGINT NOT NULL,
+    c_phone VARCHAR NOT NULL,
+    c_acctbal DECIMAL(15, 2) NOT NULL,
+    c_comment VARCHAR NOT NULL
 );
 
 CREATE TABLE Orders (
@@ -23,7 +30,15 @@ CREATE TABLE Lineitem (
     l_shipdate DATE NOT NULL,
     l_commitdate DATE NOT NULL,
     l_receiptdate DATE NOT NULL,
-    l_shipmode VARCHAR NOT NULL
+    l_shipmode VARCHAR NOT NULL,
+    l_returnflag VARCHAR NOT NULL
+);
+
+-- Nation lies outside the merged index. Only Q10's view reads it. It is assumed unchanging (TPC-H
+-- fixes it at 25 rows): the driver loads it before any order or line and refuses a later change.
+CREATE TABLE Nation (
+    n_nationkey BIGINT NOT NULL,
+    n_name VARCHAR NOT NULL
 );
 
 -- Q3 without its predicates (all of them use substitution parameters).
@@ -54,3 +69,17 @@ SELECT o.o_orderkey, o.o_orderdate, o.o_orderpriority
 FROM Orders AS o
 WHERE EXISTS (SELECT * FROM Lineitem AS l
               WHERE l.l_orderkey = o.o_orderkey AND l.l_commitdate < l.l_receiptdate);
+
+-- Q10 with the predicate that uses no substitution parameter (`l_returnflag = 'R'`). Its
+-- `o_orderdate` range goes to the residual query, so the view selects the order's date, with the
+-- columns that Q10 reports. Calcite plans a bushy tree, (Lineitem JOIN Orders) JOIN (Nation JOIN
+-- Customer); the reconstructed circuit's plan is left-deep over the merged index, with Nation
+-- joined above a sort boundary.
+CREATE MATERIALIZED VIEW V10 AS
+SELECT c.c_custkey, c.c_name, c.c_acctbal, c.c_address, c.c_phone, c.c_comment, n.n_name,
+       o.o_orderkey, o.o_orderdate, l.l_linenumber, l.l_extendedprice, l.l_discount
+FROM Customer AS c
+JOIN Orders AS o ON c.c_custkey = o.o_custkey
+JOIN Lineitem AS l ON l.l_orderkey = o.o_orderkey
+JOIN Nation AS n ON c.c_nationkey = n.n_nationkey
+WHERE l.l_returnflag = 'R';

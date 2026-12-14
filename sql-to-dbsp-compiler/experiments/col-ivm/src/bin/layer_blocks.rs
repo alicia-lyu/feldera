@@ -76,7 +76,7 @@ fn main() -> Result<()> {
 mod tests {
     use dbsp::storage::file::to_bytes;
     use dbsp::trace::DbspSerializer;
-    use dbsp::utils::{Tup0, Tup1, Tup2, Tup3, Tup4};
+    use dbsp::utils::{Tup0, Tup1, Tup2, Tup3, Tup4, Tup5, Tup6};
     use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
     use super::is_run_file;
@@ -131,6 +131,46 @@ mod tests {
         assert_eq!(serialized(&(Tup0::new(), weight)), 8);
         // The aggregate's input integral: a key-only row whose weight is the late-line count.
         assert_eq!(serialized(&(Tup1::new(7i64), weight)), 16);
+
+        // `V10`'s traces (version 29), in the order of the plan. Its strings are the dbgen
+        // averages: `c_name` 18 bytes, `c_address` 25, `c_phone` 15, `c_comment` 73, `n_name` 8;
+        // a string over 15 bytes is stored out of line, so those sizes depend on the length.
+        //
+        // σ(`Lineitem`) by `l_orderkey`: `(l_linenumber, l_extendedprice, l_discount)`.
+        assert_eq!(serialized(&(Tup3::new(3i32, price, discount), weight)), 64);
+        // `Nation` by `n_nationkey`: `(n_name)`.
+        assert_eq!(serialized(&(Tup1::new(string(8)), weight)), 24);
+        // `Customer` by `c_nationkey`, read only by the delta term of Nation, so excluded from the
+        // size comparisons: `(c_custkey, c_name, c_address, c_phone, c_acctbal, c_comment)`.
+        assert_eq!(
+            serialized(&(
+                Tup6::new(7i64, string(18), string(25), string(15), price, string(73)),
+                weight
+            )),
+            240
+        );
+        // `LO = σ(L) ⋈ O` by `o_custkey`: `(l_linenumber, l_extendedprice, l_discount,
+        // o_orderkey, o_orderdate)`.
+        assert_eq!(
+            serialized(&(Tup5::new(3i32, price, discount, 7i64, date), weight)),
+            64
+        );
+        // `NC = N ⋈ C` by `c_custkey`: `(c_name, c_address, c_phone, c_acctbal, c_comment,
+        // n_name)`.
+        assert_eq!(
+            serialized(&(
+                Tup6::new(
+                    string(18),
+                    string(25),
+                    string(15),
+                    price,
+                    string(73),
+                    string(8)
+                ),
+                weight
+            )),
+            240
+        );
     }
 
     #[test]

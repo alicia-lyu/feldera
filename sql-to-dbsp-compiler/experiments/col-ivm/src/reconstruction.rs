@@ -561,6 +561,7 @@ mod tests {
             customers: vec![(customer(2), true)],
             orders: vec![(order(20, 2), true)],
             lines: vec![(line(20, 1), true)],
+            ..Change::default()
         };
         let rows = prepare(
             &change,

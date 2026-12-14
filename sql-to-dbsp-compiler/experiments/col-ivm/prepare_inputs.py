@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prepare the RF1/RF2 refresh inputs of the Linux SF 10 campaign.
 
-Inputs are dbgen's output: the base tables (`customer.tbl`, `orders.tbl`,
-`lineitem.tbl`, from `dbgen -T c` and `dbgen -T o`) and `-U N` update sets
+Inputs are dbgen's output: the base tables (`customer.tbl`, `nation.tbl`, `orders.tbl`,
+`lineitem.tbl`, from `dbgen -T c`, `dbgen -T n` and `dbgen -T o`) and `-U N` update sets
 (`orders.tbl.uK`, `lineitem.tbl.uK`; run `dbgen -U N` without `-f`, from inside
 the output directory with `DSS_PATH=.`, because dbgen formats the update path
 into a 128-byte buffer). dbgen's own `delete.K` files are not used.
@@ -92,7 +92,7 @@ decides which key each Order carries in the files written:
 
 With sequence and uuid the base tables change too, so `<out>/base/` gets the
 re-keyed `orders.tbl` and `lineitem.tbl` (sorted by the new key, as the loader
-requires; uuid sorts with the system `sort`) and a copy of `customer.tbl`. Load
+requires; uuid sorts with the system `sort`) and copies of `customer.tbl` and `nation.tbl`. Load
 the images from those files. RF1 and RF2 files keep their order: RF1 in arrival
 order, RF2 oldest first, so uuid files are not sorted by key. The manifest's
 `refresh_base` gives the base files the refreshes belong to, which
@@ -124,7 +124,10 @@ WORKLOADS = ("clustered", "scattered")
 NURAND_A = 1023
 NURAND_BLOCK = 3000
 DEFAULT_ORDERS_PER_SESSION = 4
-BASE_FILES = {"customer": "customer.tbl", "orders": "orders.tbl", "lineitem": "lineitem.tbl"}
+# Nation lies outside the merged index: Q10's view joins it, and the program loads it in its first
+# load transaction (`--nation`). The refreshes never change it, so it only enters the base files.
+BASE_FILES = {"customer": "customer.tbl", "nation": "nation.tbl", "orders": "orders.tbl",
+              "lineitem": "lineitem.tbl"}
 ORDER_KEY_SCHEMES = ("dbgen", "sequence", "uuid")
 # The largest positive BIGINT: random keys keep the schema's 8-byte o_orderkey.
 RANDOM_KEY_LIMIT = 2**63 - 1
@@ -252,7 +255,8 @@ def write_rekeyed_base(base_paths: dict[str, Path], keys: OrderKeys, target: Pat
     """Write the base tables under `keys` into `target`; return their paths."""
     target.mkdir(parents=True)
     paths = {name: target / file for name, file in BASE_FILES.items()}
-    shutil.copyfile(base_paths["customer"], paths["customer"])
+    for name in ("customer", "nation"):
+        shutil.copyfile(base_paths[name], paths[name])
     orders_in, lines_in = base_paths["orders"], base_paths["lineitem"]
     if keys.scheme == "sequence":
         # Ranks preserve order, so the rows keep their order and need no sort. Lineitems are
@@ -635,7 +639,8 @@ def prepare(base: Path, updates: Path, out: Path, seed: int, pair_count: int,
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base", type=Path, required=True,
-                        help="directory with dbgen customer.tbl, orders.tbl, lineitem.tbl")
+                        help="directory with dbgen customer.tbl, nation.tbl, orders.tbl, "
+                             "lineitem.tbl")
     parser.add_argument("--updates", type=Path, required=True,
                         help="directory with dbgen -U output (orders.tbl.uK, lineitem.tbl.uK)")
     parser.add_argument("--out", type=Path, required=True,

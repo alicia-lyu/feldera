@@ -93,8 +93,22 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # transaction maintain all three, `views_ms` covers three views, and `reader_counts` gains V4's
 # three readers (`N+`, `D-`, `O+`). Native's view circuit gains V4's aggregate and its two
 # traces, the reconstructed circuit supplies the aggregate's two integrals from the index, and
-# COL gains Q4's readers: new images.
-MEASUREMENT_VERSION = 28
+# COL gains Q4's readers: new images. 29 adds Q10's view `V10` as the fourth view (decided
+# 2026-12-14), the first with a table outside the merged index: Nation, which both modes load in
+# the first load transaction (`--nation`; the image format is 3 and the base circuit gains the
+# Nation table) and which is assumed unchanging. `views_ms` covers four views, `reader_counts`
+# gains V10's four readers (`C+`, `O-`, `J+`, `L-`), and the view circuits' tables widen by Q10's
+# columns. Native's view circuit gains V10's bushy plan; the reconstructed circuit gains the
+# pipeline's two joins inside the region and, above its sort boundary, Nation's integral and one
+# stream join: new images.
+MEASUREMENT_VERSION = 29
+# The base files a load reads, in the driver's flag order. Nation lies outside COL: a build with
+# V10 needs it, and one without V10 may omit it.
+BASE_INPUT_NAMES = ("customer", "nation", "orders", "lineitem")
+# The views of an image whose manifest records none: images of measurement version 28, which
+# predate the view set and held these three. A campaign refuses them in any case (new images
+# since version 29), and names the views they held.
+LEGACY_IMAGE_VIEWS = ["V3", "V12", "V4"]
 # The pool's limit on the merges open at once under `budgets`, DBSP's default
 # (`--compaction-jobs`). Compaction memory is the pool alone: the runner does not offer the
 # driver's `--compaction-memory charge`, which is deferred until `budgets` has been measured.
@@ -524,7 +538,7 @@ def image_views_problems(images: dict[str, Any], asked: list[str]) -> list[str]:
     written before the view set existed holds every view."""
     problems = []
     for name, image in sorted(images.get("images", {}).items()):
-        held = image.get("settings", {}).get("views", ALL_VIEWS)
+        held = image.get("settings", {}).get("views", LEGACY_IMAGE_VIEWS)
         if held != asked:
             problems.append(f"image {name} holds the views {','.join(held)}, but this run "
                             f"builds {','.join(asked)}: build images for that set with "
@@ -953,8 +967,10 @@ def driver_command(spec: dict[str, Any], inputs: dict[str, str]) -> list[str]:
         if args.get("warm_up"):
             command += ["--warm-up", args["warm_up"]]
     else:
+        command += ["--customer", inputs["customer"]]
+        if "nation" in inputs:
+            command += ["--nation", inputs["nation"]]
         command += [
-            "--customer", inputs["customer"],
             "--orders", inputs["orders"],
             "--lineitem", inputs["lineitem"],
             "--storage-path", str(Path(spec["run_dir"]) / "storage"),
@@ -1090,7 +1106,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if argv[:1] == ["--adopt-image-sources"] and len(argv) == 2:
         return argparse.Namespace(adopt_image_sources=Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("customer", "orders", "lineitem", "refresh-list", "report"):
+    for name in (*BASE_INPUT_NAMES, "refresh-list", "report"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--cache-bytes", type=int,
                         help="the buffer cache in bytes, a whole MiB; required for a campaign. "
@@ -1184,10 +1200,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     for name, default in zip(("cache_bytes", "batch", "compaction_timeout_secs"), defaults):
         if getattr(args, name) is None:
             setattr(args, name, default)
+    # Nation is a base file of the build that maintains V10; a build without it takes none.
+    needs_nation = "V10" in args.views
     base_files = [args.customer, args.orders, args.lineitem]
+    if needs_nation:
+        base_files.append(args.nation)
+    base_names = "--customer, --nation, --orders and --lineitem" if needs_nation \
+        else "--customer, --orders and --lineitem"
     if loading:
         if None in base_files:
-            parser.error("--build-images needs --customer, --orders and --lineitem")
+            parser.error(f"--build-images needs {base_names}")
         if args.complete_images and args.sequential_loads:
             parser.error("--complete-images runs its loads at once")
         if args.images or args.refresh_list or args.report or args.storage_path or \
@@ -1201,10 +1223,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if args.memory_target_bytes is None:
             parser.error("a campaign needs --memory-target-bytes")
         if args.images:
-            if any(path is not None for path in base_files):
+            if any(getattr(args, name) is not None for name in BASE_INPUT_NAMES):
                 parser.error("--images replaces the base files: an image holds the loaded state")
         elif None in base_files:
-            parser.error("a campaign needs --customer, --orders and --lineitem, or --images")
+            parser.error(f"a campaign needs {base_names}, or --images")
         if args.warm_up and not args.images:
             parser.error("--warm-up applies to runs started from --images")
         if args.sequential_loads:
@@ -1289,6 +1311,7 @@ def load_image(root: Path, binaries: dict[str, Path], inputs: dict[str, Path], m
     directory = root / name
     command = [str(binaries[mode]), "--write-image", str(directory),
                "--customer", str(inputs["customer"]),
+               *(["--nation", str(inputs["nation"])] if "nation" in inputs else []),
                "--orders", str(inputs["orders"]),
                "--lineitem", str(inputs["lineitem"]),
                "--runs", "1", "--no-verify", "--batch", str(args.batch),
@@ -1348,7 +1371,11 @@ def complete_images(args: argparse.Namespace) -> int:
         if sha256(binaries[mode]) != entry["sha256"]:
             raise ValueError(f"{binaries[mode]} no longer matches images.json")
     inputs = {name: Path(getattr(args, name)).resolve()
-              for name in ("customer", "orders", "lineitem")}
+              for name in BASE_INPUT_NAMES if getattr(args, name) is not None}
+    # The images' other loads read the same files, nation included if they read it.
+    if set(inputs) != set(manifest["inputs"]):
+        raise ValueError(f"the other images loaded {sorted(manifest['inputs'])}, but "
+                         f"{sorted(inputs)} were given")
     for name, source in inputs.items():
         if sha256(source) != manifest["inputs"][name]["sha256"]:
             raise ValueError(f"{source} is not the input the other images loaded")
@@ -1430,7 +1457,7 @@ def build_images(args: argparse.Namespace) -> int:
     try:
         manifest["revision"], manifest["git_status_short"] = git_state()
         inputs = {name: Path(getattr(args, name)).resolve()
-                  for name in ("customer", "orders", "lineitem")}
+                  for name in BASE_INPUT_NAMES if getattr(args, name) is not None}
         for name, source in inputs.items():
             if not source.is_file():
                 raise FileNotFoundError(source)
@@ -1502,10 +1529,17 @@ def refresh_base_problems(refresh_list: Path, image_inputs: dict[str, Any]) -> l
         return []
     prepared = json.loads(path.read_text())
     base = prepared.get("refresh_base") or prepared["inputs"]
-    return [f"{refresh_list} was prepared for {base[name]['path']}, but the images loaded "
-            f"{image_inputs[name]['path']} (SHA-256 differs)"
-            for name in ("customer", "orders", "lineitem")
-            if base[name]["sha256"] != image_inputs[name]["sha256"]]
+    problems = []
+    for name in BASE_INPUT_NAMES:
+        if name not in image_inputs:
+            continue
+        if name not in base:
+            problems.append(f"{refresh_list} was prepared without {name}, which the images "
+                            f"loaded: prepare the inputs again with {name}.tbl in --base")
+        elif base[name]["sha256"] != image_inputs[name]["sha256"]:
+            problems.append(f"{refresh_list} was prepared for {base[name]['path']}, but the "
+                            f"images loaded {image_inputs[name]['path']} (SHA-256 differs)")
+    return problems
 
 
 # The sources that define what an image holds (decision of 2026-11-18, replacing the
@@ -1694,7 +1728,8 @@ def run(argv: list[str]) -> int:
                 if prepare_manifest_for(refresh_list) is not None]
         refreshes, refresh_paths = refresh_inputs(args.refresh_list.resolve())
         inputs = {} if images else {name: Path(getattr(args, name)).resolve()
-                                    for name in ("customer", "orders", "lineitem")}
+                                    for name in BASE_INPUT_NAMES
+                                    if getattr(args, name) is not None}
         inputs.update(refresh_paths)
         if args.warm_up:
             _, warm_up_paths = refresh_inputs(args.warm_up.resolve())

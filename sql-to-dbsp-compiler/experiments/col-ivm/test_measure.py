@@ -27,7 +27,7 @@ class MeasureTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for name in ("customer", "orders", "lineitem", "rf1_orders", "rf1_lines", "rf2"):
+        for name in ("customer", "nation", "orders", "lineitem", "rf1_orders", "rf1_lines", "rf2"):
             (self.root / name).write_text(name)
         self.refresh = self.root / "refresh.json"
         self.refresh.write_text(json.dumps([
@@ -36,7 +36,7 @@ class MeasureTest(unittest.TestCase):
         self.report = self.root / "report.json"
         self.args = ["--customer", str(self.root / "customer"),
                      "--orders", str(self.root / "orders"),
-                     "--lineitem", str(self.root / "lineitem"),
+                     "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"),
                      "--refresh-list", str(self.refresh),
                      "--report", str(self.report),
                      "--storage-path", str(self.root / "campaign"),
@@ -232,7 +232,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_build_images_and_campaigns_take_disjoint_arguments(self) -> None:
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024)]
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024)]
         build = measure.parse_args(base + ["--build-images", str(self.root / "images")])
         self.assertIsNone(build.memory_target_bytes)
         for extra in (["--refresh-list", str(self.refresh)], ["--report", str(self.report)],
@@ -249,7 +249,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_loading_has_its_own_cache_batch_and_timeout_defaults(self) -> None:
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem")]
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem")]
         build = measure.parse_args(base + ["--build-images", "i"])
         # The cache is sized from the host when the images are built.
         self.assertIsNone(build.cache_bytes)
@@ -305,7 +305,7 @@ class MeasureTest(unittest.TestCase):
                 directory = Path(command[command.index("--write-image") + 1])
                 (directory / "storage").mkdir(parents=True)
                 (directory / "image.json").write_text(json.dumps({
-                    "settings": {}, "checkpoint": {"uuid": "u"}, "load": {}}))
+                    "settings": {"views": measure.ALL_VIEWS}, "checkpoint": {"uuid": "u"}, "load": {}}))
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
             binaries = {mode: self.root / f"{name}-{mode}" for mode in measure.MODES}
@@ -313,7 +313,7 @@ class MeasureTest(unittest.TestCase):
                 binary.write_bytes(b"binary")
             args = measure.parse_args([
                 "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem"), "--build-images", str(images),
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"), "--build-images", str(images),
                 *extra])
             with patch.object(measure, "build_executables", return_value=binaries), \
                  patch.object(measure, "memory_available_bytes", return_value=8 * 1024 ** 3), \
@@ -361,14 +361,14 @@ class MeasureTest(unittest.TestCase):
             commands.append(command)
             (directory / "storage").mkdir(parents=True)
             (directory / "image.json").write_text(json.dumps({
-                "settings": {}, "checkpoint": {"uuid": "u"}, "load": {}}))
+                "settings": {"views": measure.ALL_VIEWS}, "checkpoint": {"uuid": "u"}, "load": {}}))
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
         binaries = {mode: self.root / f"partial-{mode}" for mode in measure.MODES}
         for binary in binaries.values():
             binary.write_bytes(b"binary")
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem")]
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem")]
         # A sequential build whose last three loads met placeholders: only native-A loaded.
         real_mkdir = Path.mkdir
 
@@ -541,11 +541,12 @@ class MeasureTest(unittest.TestCase):
             self.assertEqual(measure.run(["--adopt-image-sources", str(images)]), 2)
 
     def image_campaign(self, name: str, sources: str | None = "current",
-                       extra: list[str] = (),
-                       image_views: list[str] | None = None) -> tuple[int, dict, Path]:
+                       extra: list[str] = (), image_views: list[str] | None = None,
+                       legacy_images: bool = False) -> tuple[int, dict, Path]:
         """Runs a campaign over fake images, with drivers that report success. The images
-        record the views they hold if `image_views` is given, as images do since the view set
-        (2026-12-14); otherwise they are older images, which hold every view."""
+        record the views they hold, `image_views` (default: every view), as images do since the
+        view set (2026-12-14); with `legacy_images` they record none, like the images of
+        measurement version 28, which held V3, V12 and V4."""
         images = self.root / f"{name}-images"
         binaries = {mode: self.root / f"{name}-{mode}" for mode in measure.MODES}
         for binary in binaries.values():
@@ -556,8 +557,9 @@ class MeasureTest(unittest.TestCase):
             (image / "storage").mkdir(parents=True)
             (image / "storage" / "batch.feldera").write_text("batch")
             entries[image.name] = {"directory": str(image), "checkpoint": "u"}
-            if image_views is not None:
-                entries[image.name]["settings"] = {"views": image_views}
+            if not legacy_images:
+                entries[image.name]["settings"] = {
+                    "views": measure.ALL_VIEWS if image_views is None else image_views}
         # The images were written by other executables: only their sources digest matters.
         (images / measure.IMAGES_MANIFEST).write_text(json.dumps({
             "status": "complete", "revision": "older", "inputs": {}, "images": entries,
@@ -599,8 +601,10 @@ class MeasureTest(unittest.TestCase):
         self.assertIn("--adopt-image-sources", manifest["errors"][0])
 
     def test_a_campaign_refuses_images_of_another_view_set(self) -> None:
-        # Images written before the view set existed hold every view: a subset refuses them.
-        code, manifest, storage = self.image_campaign("subset", extra=["--views", "V12,V3"])
+        # Images written before the view set existed hold the three views of version 28: a
+        # subset refuses them, and so does the full set, which has V10.
+        code, manifest, storage = self.image_campaign("subset", extra=["--views", "V12,V3"],
+                                                      legacy_images=True)
         self.assertEqual(code, 1)
         self.assertIn("holds the views V3,V12,V4, but this run builds V3,V12",
                       manifest["errors"][0])
@@ -609,23 +613,25 @@ class MeasureTest(unittest.TestCase):
         # Images that record a subset are refused by the full set, and by another subset.
         code, manifest, _ = self.image_campaign("full", image_views=["V3", "V12"])
         self.assertEqual(code, 1)
-        self.assertIn("holds the views V3,V12, but this run builds V3,V12,V4",
+        self.assertIn("holds the views V3,V12, but this run builds V3,V12,V4,V10",
                       manifest["errors"][0])
         code, manifest, _ = self.image_campaign("other", extra=["--views", "V12,V4"],
                                                 image_views=["V3", "V12"])
         self.assertEqual(code, 1)
         self.assertIn("but this run builds V12,V4", manifest["errors"][0])
         # Images of the set the campaign builds are reopened.
-        code, manifest, _ = self.image_campaign("same", image_views=["V3", "V12", "V4"])
+        code, manifest, _ = self.image_campaign("same", image_views=measure.ALL_VIEWS)
         self.assertEqual(code, 0, manifest["errors"])
 
     def test_image_views_problems_name_each_image_of_another_set(self) -> None:
         images = {"images": {"native-A": {"settings": {"views": ["V3"]}},
-                             "merged-index-A": {"settings": {"views": ["V3", "V12", "V4"]}},
+                             "merged-index-A": {"settings": {"views": measure.ALL_VIEWS}},
                              "older-A": {}}}
-        problems = measure.image_views_problems(images, ["V3", "V12", "V4"])
-        self.assertEqual(len(problems), 1)
+        problems = measure.image_views_problems(images, measure.ALL_VIEWS)
+        # `older-A` records no views: it held the three views of version 28, not these four.
+        self.assertEqual(len(problems), 2)
         self.assertIn("image native-A holds the views V3,", problems[0])
+        self.assertIn("image older-A holds the views V3,V12,V4,", problems[1])
         self.assertEqual(measure.image_views_problems(images, ["V3"])[0][:20],
                          "image merged-index-A")
         self.assertEqual(measure.image_views_problems({}, ["V3"]), [])
@@ -656,7 +662,7 @@ class MeasureTest(unittest.TestCase):
             (directory / "storage").mkdir(parents=True)
             (directory / "storage" / "file").write_text("12345")
             (directory / "image.json").write_text(json.dumps({
-                "settings": {"mode": "m"}, "checkpoint": {"uuid": "u"},
+                "settings": {"mode": "m", "views": measure.ALL_VIEWS}, "checkpoint": {"uuid": "u"},
                 "load": {"observed_storage_bytes": 5}}))
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
@@ -665,7 +671,7 @@ class MeasureTest(unittest.TestCase):
             binary.write_bytes(b"binary")
         args = measure.parse_args([
             "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
-            "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
+            "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
             "--build-images", str(images), "--setup-full-compaction"])
         with patch.object(measure, "build_executables", return_value=binaries), \
              patch.object(measure.subprocess, "run", side_effect=process):
@@ -697,7 +703,7 @@ class MeasureTest(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 101, stdout="", stderr="boom")
             (directory / "storage").mkdir(parents=True)
             (directory / "image.json").write_text(json.dumps({
-                "settings": {}, "checkpoint": {"uuid": "u"}, "load": {}}))
+                "settings": {"views": measure.ALL_VIEWS}, "checkpoint": {"uuid": "u"}, "load": {}}))
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
         binaries = {mode: self.root / mode for mode in measure.MODES}
@@ -705,7 +711,7 @@ class MeasureTest(unittest.TestCase):
             binary.write_bytes(b"binary")
         args = measure.parse_args([
             "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
-            "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
+            "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
             "--build-images", str(images)])
         with patch.object(measure, "build_executables", return_value=binaries), \
              patch.object(measure.subprocess, "run", side_effect=process):
@@ -801,7 +807,7 @@ class MeasureTest(unittest.TestCase):
         return {"mode": mode,
                 "configuration": {"index_prefix_filter": True, "memtable_mib": None,
                                   "memory_model": "rss", "compaction_memory": None,
-                                  "compaction_jobs": None, "views": ["V3", "V12", "V4"]},
+                                  "compaction_jobs": None, "views": measure.ALL_VIEWS},
                 "sequence": {"resources": resources},
                 "refreshes": [{"refresh": 1, "resources": resources}]}
 
@@ -1140,7 +1146,7 @@ class MeasureTest(unittest.TestCase):
         args = ["--build-images", str(self.root / "images"),
                 "--customer", str(self.root / "customer"),
                 "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem"), "--memtable-mib", "64"]
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"), "--memtable-mib", "64"]
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
 
@@ -1176,12 +1182,44 @@ class MeasureTest(unittest.TestCase):
 
     def test_views_flag_takes_the_canonical_order_and_refuses_mistakes(self) -> None:
         self.assertEqual(measure.parse_args(self.args).views, measure.ALL_VIEWS)
-        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4"])
+        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10"])
         self.assertEqual(measure.parse_args([*self.args, "--views", "V4,V3"]).views,
                          ["V3", "V4"])
         for bad in ("", "V3,V9", "V3,V3", "v3"):
             with self.subTest(bad=bad), patch("sys.stderr"), self.assertRaises(SystemExit):
                 measure.parse_args([*self.args, "--views", bad])
+
+    def test_nation_is_a_base_file_of_a_build_with_v10_only(self) -> None:
+        # The default set has V10, which joins Nation: the campaign needs --nation, and so does
+        # a load of images.
+        without_nation = [argument for position, argument in enumerate(self.args)
+                          if argument != "--nation" and self.args[position - 1] != "--nation"]
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            measure.parse_args(without_nation)
+        with patch("sys.stderr") as stderr, self.assertRaises(SystemExit):
+            measure.parse_args([*without_nation, "--views", "V3,V10"])
+        self.assertIn("--nation", "".join(call.args[0] for call in stderr.write.call_args_list))
+        # A set without V10 needs none, and takes one if given.
+        self.assertIsNone(measure.parse_args([*without_nation, "--views", "V3,V12"]).nation)
+        self.assertEqual(measure.parse_args([*self.args, "--views", "V3,V12"]).nation,
+                         self.root / "nation")
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            measure.parse_args(["--customer", str(self.root / "customer"),
+                                "--orders", str(self.root / "orders"),
+                                "--lineitem", str(self.root / "lineitem"),
+                                "--build-images", str(self.root / "images")])
+
+    def test_nation_reaches_the_driver_when_there_is_one(self) -> None:
+        spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
+                "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
+                         "compaction_timeout_secs": 5, "no_verify": True}}
+        inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
+        command = measure.driver_command(spec, inputs)
+        self.assertNotIn("--nation", command)
+        command = measure.driver_command(spec, {**inputs, "nation": "nation"})
+        self.assertEqual(command[command.index("--nation") + 1], "nation")
+        self.assertLess(command.index("--customer"), command.index("--nation"))
+        self.assertLess(command.index("--nation"), command.index("--orders"))
 
     def test_memory_model_flag_reaches_the_driver(self) -> None:
         spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
@@ -1212,7 +1250,7 @@ class MeasureTest(unittest.TestCase):
         args = ["--build-images", str(self.root / "images"),
                 "--customer", str(self.root / "customer"),
                 "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem"),
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"),
                 "--memory-model", "budgets", "--memtable-mib", "64"]
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
@@ -1279,7 +1317,7 @@ class MeasureTest(unittest.TestCase):
         args = ["--build-images", str(self.root / "images"),
                 "--customer", str(self.root / "customer"),
                 "--orders", str(self.root / "orders"),
-                "--lineitem", str(self.root / "lineitem"), "--compaction-jobs", "2"]
+                "--nation", str(self.root / "nation"), "--lineitem", str(self.root / "lineitem"), "--compaction-jobs", "2"]
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
 
@@ -1557,7 +1595,7 @@ class MeasureTest(unittest.TestCase):
             driver = {**zero, "merged_index": self.expansion_count(number, number)}
             return {"view_worker": view, "driver": driver,
                     "index_upkeep": self.expansion_count(number, 0)}
-        return {"mode": mode, "measurement_version": 28,
+        return {"mode": mode, "measurement_version": 29,
                 "configuration": {"front_code_byte_keys": truncation,
                                   "elide_value_headers": elision},
                 "sequence": {"block_expansions": block_expansions(3)},
@@ -1664,7 +1702,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.measurement_version_problems(report), [])
         report["measurement_version"] = 13
         self.assertEqual(measure.measurement_version_problems(report),
-                         ["measurement_version is 13, expected 28"])
+                         ["measurement_version is 13, expected 29"])
         del report["measurement_version"]
         self.assertIn("is None", measure.measurement_version_problems(report)[0])
         self.assertEqual(measure.measurement_version_problems({"mode": "other"}), [])
@@ -1691,7 +1729,7 @@ class RefreshBaseTest(unittest.TestCase):
     @staticmethod
     def files(digest: str) -> dict[str, dict[str, str]]:
         return {name: {"path": f"/base/{name}.tbl", "sha256": f"{digest}-{name}"}
-                for name in ("customer", "orders", "lineitem")}
+                for name in ("customer", "nation", "orders", "lineitem")}
 
     def write_manifest(self, **fields: object) -> None:
         (self.out / measure.PREPARE_MANIFEST).write_text(json.dumps(fields))
@@ -1706,8 +1744,19 @@ class RefreshBaseTest(unittest.TestCase):
     def test_refreshes_of_another_base_are_refused(self) -> None:
         self.write_manifest(inputs=self.files("dbgen"), refresh_base=self.files("uuid"))
         problems = measure.refresh_base_problems(self.refreshes, self.files("dbgen"))
-        self.assertEqual(len(problems), 3)
+        self.assertEqual(len(problems), 4)
         self.assertIn("orders", " ".join(problems))
+        self.assertIn("nation", " ".join(problems))
+
+    def test_refreshes_prepared_without_nation_are_refused_by_images_that_loaded_it(self) -> None:
+        # A prepare manifest of before Nation was a base file names no `nation` input.
+        older = {name: entry for name, entry in self.files("dbgen").items() if name != "nation"}
+        self.write_manifest(inputs=older)
+        problems = measure.refresh_base_problems(self.refreshes, self.files("dbgen"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("prepared without nation", problems[0])
+        # Images that loaded no Nation (a build without V10) have nothing to compare.
+        self.assertEqual(measure.refresh_base_problems(self.refreshes, older), [])
 
     def test_a_manifest_without_refresh_base_names_its_dbgen_inputs(self) -> None:
         self.write_manifest(inputs=self.files("dbgen"))

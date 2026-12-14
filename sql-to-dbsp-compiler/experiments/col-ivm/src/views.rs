@@ -2,7 +2,7 @@
 //!
 //! The program maintains a chosen subset of `q3.sql`'s views, fixed when it is built and the same
 //! in both modes, so that one view's cost is the full set against the set without it. The Cargo
-//! features `view-v3`, `view-v12` and `view-v4` (all on by default) select the set. Native's
+//! features `view-v3`, `view-v12`, `view-v4` and `view-v10` (all on by default) select the set. Native's
 //! circuit is generated from the same subset (`generate.sh --views`, which records it as
 //! `q3_view_circuit::VIEWS`), and the reconstructed circuit and the COL scan are built from the
 //! same features, so a build whose parts disagree does not compile. Everything else, from the
@@ -15,9 +15,14 @@ use std::collections::BTreeMap;
 
 use super::Reference;
 
-#[cfg(not(any(feature = "view-v3", feature = "view-v12", feature = "view-v4")))]
+#[cfg(not(any(
+    feature = "view-v3",
+    feature = "view-v12",
+    feature = "view-v4",
+    feature = "view-v10"
+)))]
 compile_error!(
-    "the program maintains at least one view: enable `view-v3`, `view-v12` or `view-v4`"
+    "the program maintains at least one view: enable `view-v3`, `view-v12`, `view-v4` or `view-v10`"
 );
 
 /// A view of `q3.sql`.
@@ -26,12 +31,13 @@ pub(crate) enum View {
     V3,
     V12,
     V4,
+    V10,
 }
 
 impl View {
     /// Every view, in the order of `q3.sql`, which is the order of the report and the
     /// transcripts.
-    pub(crate) const ALL: [View; 3] = [View::V3, View::V12, View::V4];
+    pub(crate) const ALL: [View; 4] = [View::V3, View::V12, View::V4, View::V10];
 
     /// The view's name in `q3.sql` and in the catalog.
     pub(crate) const fn name(self) -> &'static str {
@@ -39,6 +45,7 @@ impl View {
             View::V3 => "V3",
             View::V12 => "V12",
             View::V4 => "V4",
+            View::V10 => "V10",
         }
     }
 
@@ -48,6 +55,7 @@ impl View {
             View::V3 => cfg!(feature = "view-v3"),
             View::V12 => cfg!(feature = "view-v12"),
             View::V4 => cfg!(feature = "view-v4"),
+            View::V10 => cfg!(feature = "view-v10"),
         }
     }
 }
@@ -169,6 +177,7 @@ mod tests {
             (cfg!(feature = "view-v3"), "V3"),
             (cfg!(feature = "view-v12"), "V12"),
             (cfg!(feature = "view-v4"), "V4"),
+            (cfg!(feature = "view-v10"), "V10"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -198,7 +207,7 @@ mod tests {
             assert!(!names_are_the_built_set(&other), "{other:?}");
         }
         assert!(!names_are_the_built_set(&[]));
-        assert!(!names_are_the_built_set(&["V3", "V12", "V4", "V10"]));
+        assert!(!names_are_the_built_set(&["V3", "V12", "V4", "V10", "V5"]));
         let repeated: Vec<&str> = built.iter().copied().chain(built.iter().copied()).collect();
         assert!(!names_are_the_built_set(&repeated));
     }
@@ -242,9 +251,9 @@ mod tests {
                 .views
                 .iter()
                 .cloned()
-                .chain(["V10".to_owned()])
+                .chain(["V5".to_owned()])
                 .collect(),
-            vec!["V10".to_owned()],
+            vec!["V5".to_owned()],
         ];
         for views in other_sets {
             let image = crate::ImageSettings {
@@ -261,20 +270,5 @@ mod tests {
         };
         let error = image.check_against(&wanted).unwrap_err().to_string();
         assert!(error.contains("the image was written with"), "{error}");
-    }
-
-    #[test]
-    fn an_image_written_before_the_view_set_existed_holds_every_view() {
-        // Measurement version 28 images (`ImageManifest::FORMAT` 2) have no `views`. They hold
-        // every view, so they stay valid for a build of the full set and no other.
-        let wanted = crate::ImageSettings::of(&crate::Config::default());
-        let mut json = serde_json::to_value(&wanted).unwrap();
-        assert!(json.as_object_mut().unwrap().remove("views").is_some());
-        let legacy: crate::ImageSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy.views, ["V3", "V12", "V4"]);
-        assert_eq!(
-            legacy.check_against(&wanted).is_ok(),
-            names() == ["V3", "V12", "V4"]
-        );
     }
 }

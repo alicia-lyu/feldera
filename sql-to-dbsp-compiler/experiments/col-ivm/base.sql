@@ -44,3 +44,14 @@ CREATE TABLE Lineitem (
     l_shipmode VARCHAR NOT NULL,
     PRIMARY KEY (l_orderkey, l_linenumber)
 );
+
+-- Nation lies outside COL, so it is not in schema.sql, and `base_tables_are_cols_schema` covers
+-- only the three tables above. Q10 joins it (and Q5, Q7, Q8 and Q21 will); it is assumed
+-- unchanging, so the driver loads it in the first load transaction and refuses a later change.
+-- It carries every dbgen column.
+CREATE TABLE Nation (
+    n_nationkey BIGINT NOT NULL PRIMARY KEY,
+    n_name VARCHAR NOT NULL,
+    n_regionkey BIGINT NOT NULL,
+    n_comment VARCHAR NOT NULL
+);

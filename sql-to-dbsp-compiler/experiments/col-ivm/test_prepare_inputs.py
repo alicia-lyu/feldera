@@ -51,6 +51,9 @@ def make_dbgen_fixture(root: Path) -> tuple[Path, Path]:
     base.mkdir()
     updates.mkdir()
     write_lines(base / "customer.tbl", [customer_row(key) for key in range(1, CUSTOMERS + 1)])
+    # dbgen's Nation: nationkey, name, regionkey, comment.
+    write_lines(base / "nation.tbl",
+                [f"{key}|NATION{key}|{key % 5}|comment|" for key in range(25)])
     # Customers whose key is a multiple of 3 place no Orders, as in dbgen.
     holders = [key for key in range(1, CUSTOMERS + 1) if key % 3]
     orders = [(sparse_key(i), holders[(i * 7) % len(holders)]) for i in range(BASE_ORDERS)]
@@ -480,8 +483,9 @@ class OrderKeySchemeTest(unittest.TestCase):
 
     def assert_base_follows(self, out: Path, keys: dict[int, int]) -> None:
         """The re-keyed base holds dbgen's rows under `keys`, sorted, Lineitems grouped."""
-        self.assertEqual((self.base / "customer.tbl").read_bytes(),
-                         (out / "base" / "customer.tbl").read_bytes())
+        for table in ("customer", "nation"):
+            self.assertEqual((self.base / f"{table}.tbl").read_bytes(),
+                             (out / "base" / f"{table}.tbl").read_bytes(), table)
         for table in ("orders", "lineitem"):
             old = (self.base / f"{table}.tbl").read_text().splitlines()
             new = (out / "base" / f"{table}.tbl").read_text().splitlines()

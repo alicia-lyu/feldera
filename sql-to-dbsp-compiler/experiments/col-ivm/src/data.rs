@@ -6,7 +6,8 @@ use crate::{cents, integer, string};
 /// The base tables' rows. Each carries every column of COL's `schema.sql` (the union of the
 /// columns of the eleven queries COL serves; user decision of 2026-12-03), so both modes store
 /// the same columns with real values; `base.sql` lists the same columns. Money is a count of
-/// hundredths. The view circuit reads only the columns that `view_json` lists: those of Q3, Q12, and Q4.
+/// hundredths. The view circuit reads only the columns that `view_json` lists: those of Q3, Q12,
+/// Q4, and Q10. [`Nation`] lies outside COL: its table is `base.sql`'s alone.
 #[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
 pub struct Customer {
     pub key: i64,
@@ -16,6 +17,17 @@ pub struct Customer {
     pub phone: String,
     pub balance_cents: i64,
     pub segment: String,
+    pub comment: String,
+}
+
+/// A row of Nation, the table that Q10's view joins outside the merged index. It is assumed
+/// unchanging (TPC-H fixes it at 25 rows): it loads in the first load transaction, and a later
+/// change is refused (`Pipeline::nation_open`).
+#[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
+pub struct Nation {
+    pub key: i64,
+    pub name: String,
+    pub region_key: i64,
     pub comment: String,
 }
 
@@ -122,6 +134,7 @@ fn date(value: &str) -> Result<String> {
 }
 
 // A dbgen row has these fields in order, `|`-separated with a trailing `|`:
+//   nation:   nationkey, name, regionkey, comment
 //   customer: custkey, name, address, nationkey, phone, acctbal, mktsegment, comment
 //   orders:   orderkey, custkey, orderstatus, totalprice, orderdate, orderpriority, clerk,
 //             shippriority, comment
@@ -153,10 +166,12 @@ impl Customer {
             "c_comment": self.comment})
     }
 
-    /// The row of the view circuit's `Customer` table (`q3.sql`). Q12 and Q4 read no customer
-    /// column, so it has only Q3's columns.
+    /// The row of the view circuit's `Customer` table (`q3.sql`): the columns of Q3 (its market
+    /// segment) and of Q10; Q12 and Q4 read no customer column.
     pub fn view_json(&self) -> Value {
-        json!({"c_custkey": self.key, "c_mktsegment": self.segment})
+        json!({"c_custkey": self.key, "c_mktsegment": self.segment, "c_name": self.name,
+            "c_address": self.address, "c_nationkey": self.nation_key, "c_phone": self.phone,
+            "c_acctbal": decimal_string(self.balance_cents), "c_comment": self.comment})
     }
 
     /// Reads a row of the base circuit's `Customer` table, as `json` writes it.
@@ -170,6 +185,39 @@ impl Customer {
             balance_cents: cents(row, "c_acctbal")?,
             segment: string(row, "c_mktsegment")?,
             comment: string(row, "c_comment")?,
+        })
+    }
+}
+
+impl Nation {
+    pub fn parse(row: &str) -> Result<Self> {
+        let f = fields(row, 4)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            region_key: f[2].parse()?,
+            comment: f[3].to_owned(),
+        })
+    }
+
+    /// The row of the base circuit's `Nation` table (`base.sql`).
+    pub fn json(&self) -> Value {
+        json!({"n_nationkey": self.key, "n_name": self.name, "n_regionkey": self.region_key,
+            "n_comment": self.comment})
+    }
+
+    /// The row of the view circuit's `Nation` table (`q3.sql`), which has the columns of Q10.
+    pub fn view_json(&self) -> Value {
+        json!({"n_nationkey": self.key, "n_name": self.name})
+    }
+
+    /// Reads a row of the base circuit's `Nation` table, as `json` writes it.
+    pub fn from_json(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "n_nationkey")?,
+            name: string(row, "n_name")?,
+            region_key: integer(row, "n_regionkey")?,
+            comment: string(row, "n_comment")?,
         })
     }
 }
@@ -198,7 +246,7 @@ impl Order {
     }
 
     /// The row of the view circuit's `Orders` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, and Q4.
+    /// Q12, Q4, and Q10.
     pub fn view_json(&self) -> Value {
         json!({"o_orderkey": self.key, "o_custkey": self.customer_key,
             "o_orderdate": self.date, "o_orderpriority": self.priority,
@@ -252,13 +300,14 @@ impl Line {
     }
 
     /// The row of the view circuit's `Lineitem` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, and Q4.
+    /// Q12, Q4, and Q10.
     pub fn view_json(&self) -> Value {
         json!({"l_orderkey": self.order_key, "l_linenumber": self.number,
             "l_extendedprice": decimal_string(self.price_cents),
             "l_discount": decimal_string(self.discount_hundredths),
             "l_shipdate": self.ship_date, "l_commitdate": self.commit_date,
-            "l_receiptdate": self.receipt_date, "l_shipmode": self.ship_mode})
+            "l_receiptdate": self.receipt_date, "l_shipmode": self.ship_mode,
+            "l_returnflag": self.return_flag})
     }
 
     /// Reads a row of the base circuit's `Lineitem` table, as `json` writes it.
@@ -295,6 +344,19 @@ impl Customer {
             balance_cents: 71_156,
             segment: "BUILDING".to_owned(),
             comment: "to the even, regular platelets".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Nation {
+    /// Nation 15, which `Customer::sample` belongs to.
+    pub fn sample() -> Self {
+        Self {
+            key: 15,
+            name: "MOROCCO".to_owned(),
+            region_key: 0,
+            comment: "rely pending ideas".to_owned(),
         }
     }
 }
@@ -408,6 +470,10 @@ mod tests {
                 ship_mode: "m".into(),
             }
         );
+        let nation = Nation::parse("15|MOROCCO|0|rely pending ideas|").unwrap();
+        assert_eq!(nation, Nation::sample());
+        assert!(Nation::parse("15|MOROCCO|").is_err());
+        assert!(Nation::parse("x|MOROCCO|0|c|").is_err());
         assert_eq!(delete_order_key("7|").unwrap(), 7);
         assert!(Line::parse("1|2|").is_err());
         assert!(Customer::parse("1|2|").is_err());
@@ -428,10 +494,12 @@ mod tests {
         assert_eq!(Order::from_json(&order.json()).unwrap(), order);
         let line = Line::sample();
         assert_eq!(Line::from_json(&line.json()).unwrap(), line);
+        let nation = Nation::sample();
+        assert_eq!(Nation::from_json(&nation.json()).unwrap(), nation);
     }
 
     #[test]
-    fn view_json_has_only_the_columns_of_q3_q12_and_q4() {
+    fn view_json_has_only_the_columns_of_q3_q12_q4_and_q10() {
         let names = |value: Value| -> Vec<String> {
             let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
             names.sort();
@@ -439,7 +507,20 @@ mod tests {
         };
         assert_eq!(
             names(Customer::sample().view_json()),
-            ["c_custkey", "c_mktsegment"]
+            [
+                "c_acctbal",
+                "c_address",
+                "c_comment",
+                "c_custkey",
+                "c_mktsegment",
+                "c_name",
+                "c_nationkey",
+                "c_phone"
+            ]
+        );
+        assert_eq!(
+            names(Nation::sample().view_json()),
+            ["n_name", "n_nationkey"]
         );
         assert_eq!(
             names(Order::sample().view_json()),
@@ -460,6 +541,7 @@ mod tests {
                 "l_linenumber",
                 "l_orderkey",
                 "l_receiptdate",
+                "l_returnflag",
                 "l_shipdate",
                 "l_shipmode"
             ]
@@ -495,15 +577,21 @@ mod tests {
             .collect()
     }
 
-    /// `base.sql` and COL's `schema.sql` list the same tables and columns, with the same types
-    /// and keys (user decision of 2026-12-03: both modes store COL's columns). `schema.sql` is
-    /// the source of truth, so a column added there fails this test until `base.sql` follows.
+    /// `base.sql` and COL's `schema.sql` list the same three tables and columns, with the same
+    /// types and keys (user decision of 2026-12-03: both modes store COL's columns). `schema.sql`
+    /// is the source of truth, so a column added there fails this test until `base.sql` follows.
+    /// `base.sql` also has Nation, which lies outside COL and so is not in `schema.sql`.
     #[test]
     fn base_tables_are_cols_schema() {
         let base = table_columns(include_str!("../base.sql"));
         let col = table_columns(include_str!("../../merged-index-col/schema.sql"));
-        assert_eq!(base.len(), 3, "base.sql defines the three tables");
-        assert_eq!(base, col);
+        assert_eq!(
+            base.len(),
+            4,
+            "base.sql defines COL's three tables and Nation"
+        );
+        assert_eq!(base[..3], col);
+        assert_eq!(base[3].0, "Nation");
     }
 
     /// Every column `json` writes is a column of `base.sql`, and every column of `base.sql` is
@@ -515,6 +603,7 @@ mod tests {
             ("Customer", Customer::sample().json()),
             ("Orders", Order::sample().json()),
             ("Lineitem", Line::sample().json()),
+            ("Nation", Nation::sample().json()),
         ];
         for ((table, columns), (name, row)) in base.iter().zip(written) {
             assert_eq!(table, name);
