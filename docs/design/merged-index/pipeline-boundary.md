@@ -66,7 +66,7 @@ Decided 2026-12-14 ([decisions.md](decisions.md#2026-12-14-an-unchanging-off-tri
 
 - **The join.** `W⁻ ⋈ ΔN` is zero, so the join is `ΔW ⋈ N⁺`: an index nested-loop join driven by `ΔW`, as in a query plan. Stock DBSP builds it from `stream_join` of the re-indexed `ΔW` with `N.integrate()`. These keep no integral of the pipeline side; the only state above the boundary is Nation's rows.
 - **The guard.** Each such table loads in the first load transaction, before any order or line, and both modes refuse a change to it in any later transaction. Without the guard, a Nation change would leave the view silently wrong.
-- **Caveat.** Native's optimizer cannot use the assumption, since Feldera cannot declare a table unchanging. Native keeps its traces for a Nation change that never comes, and the paper says so.
+- **Native under the same assumption.** Feldera cannot declare a table unchanging, so native's plan keeps state for a Nation change that never comes. Size comparisons exclude exactly the native traces that only the zeroed terms read. Then native is compared as if Feldera had the declaration, and both modes run under the same assumption. Decided 2026-12-14; no extra run is needed. In V10's bushy plan that is one trace, Customer by nationkey (read only by `C⁺ ← ΔN`), since `NC = N ⋈ C` becomes `ΔC ⋈ N⁺`. `N`, `NC`, and `LO` stay, because customer changes are not assumed away. RF1 and RF2 never change customers, so the excluded trace costs no refresh time, only load time and image size.
 
 ### Accounting and the guard
 

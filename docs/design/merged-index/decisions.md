@@ -660,7 +660,7 @@ The user decided on 2026-12-14 that the stored `W` of the [2026-12-09 decision](
 - **What the stored `W` is.** It is the stock join's integral of its pipeline input, keyed on the join key, and it serves only the term `W⁻ ⋈ Δ(partner)`. The term `ΔW ⋈ partner⁺` needs no stored `W`: the scan session derives `ΔW` each transaction from the index, which holds `W`'s state in trie order.
 - **Which tables are unchanging.** Only Nation and Region, whose sizes TPC-H fixes at 25 and 5 rows. Each loads in the first load transaction, and both modes refuse a change to it in any later transaction. The join is `ΔW ⋈ N⁺`, from stock operators that keep no integral of the pipeline side.
 - **Which are not.** Supplier and Part may change, so their joins (Q5, Q7, Q8, Q21) are full stock joins that keep the integral of the re-indexed `ΔW`.
-- **Caveat.** Native's optimizer cannot use the assumption, since Feldera cannot declare a table unchanging. Native keeps its traces for a Nation change that never comes, and the paper says so.
+- **Native under the same assumption.** Feldera cannot declare a table unchanging, so size comparisons exclude the native traces read only by the zeroed terms (for V10, Customer by nationkey). Native is thus compared as if Feldera had the declaration, so no extra run is needed ([pipeline-boundary.md](pipeline-boundary.md#an-unchanging-partner-needs-no-stored-w)).
 
 ### 2026-12-14: One view's cost comes from a build-time view set
 
