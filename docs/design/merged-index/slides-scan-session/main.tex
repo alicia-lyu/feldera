@@ -109,8 +109,7 @@
 \begin{frame}{One transaction on the tree}
   \centering
   {\tikzset{col delta, q3 reader rows}%
-   \resizebox{!}{0.7\textheight}{\coltxntree{C6/C6/{}/1.15}}}\par
-  \raggedright\small Red tags: the rows that drive each read. Black tags: the entries it takes.
+   \resizebox{!}{0.7\textheight}{\coltxntree{C6/C6/{}/1.15}}}
   \source{\srcpaper{Write-up, fig:q3deltas.} The transaction replaces $c_5$ by $c_5'$ and inserts $o_5$ with $l_{10}$, $l_{11}$.}
 \end{frame}
 
@@ -119,15 +118,13 @@
   \vfill\centering
   {\tikzset{col delta, show ranges,
      itree rec C6/.append style={opacity=0.4}, itree node C6/.append style={opacity=0.4}}%
-   \resizebox{!}{0.5\textheight}{\coltxntree{C5/L11/{touched: scanned}/1.15, C6/C6/{passed: one seek}/1.15}}}\par\vfill
-  \raggedright Touched customer: one with a row in $\Dlt$.
+   \resizebox{!}{0.7\textheight}{\coltxntree{C5/L11/{touched: scanned}/1.15, C6/C6/{passed: one seek}/1.15}}}
   \source{\srcpaper{Write-up, lem:locality.} \srccode{ScanSession, Pass::\{Seek, Step\}: crates/dbsp/src/trace/merged\_index/session.rs.}}
 \end{frame}
 
 % 6
 \begin{frame}{One scan of a touched group fills the requested slices}
-  \vfill\centering\resizebox{!}{0.62\textheight}{\input{figures/requested-slices.tex}}\par\vfill
-  \raggedright\small Requested slice: the entries a read's driving delta requests, each decoded once.\par
+  \vfill\centering\resizebox{!}{0.62\textheight}{\input{figures/requested-slices.tex}}
   Static requests come from $\Dlt$ before the scan; derived ones ($\Delta J$) during it.
   \source{\srcpaper{Write-up, sec:ivm-routing, fig:ivm-buffered.} \srccode{reader::route, Requests.}}
 \end{frame}
