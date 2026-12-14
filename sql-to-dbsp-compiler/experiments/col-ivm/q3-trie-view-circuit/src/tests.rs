@@ -258,9 +258,9 @@ fn check(transactions: Vec<Vec<Row>>) {
         let (inputs, views) = view(circuit, build_state.clone());
         Ok((
             inputs,
-            views.v3.output(),
-            views.v12.output(),
-            views.v4.output(),
+            views.v3.expect("the tests build every view").output(),
+            views.v12.expect("the tests build every view").output(),
+            views.v4.expect("the tests build every view").output(),
         ))
     })
     .unwrap();

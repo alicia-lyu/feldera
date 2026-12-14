@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -22,6 +23,22 @@ from typing import Any
 
 EXPERIMENT = Path(__file__).resolve().parent
 MODES = ("native", "merged-index")
+
+
+def _load_view_set() -> Any:
+    """`views.py`, which owns the view set's SQL filter and list syntax; loaded by path so that
+    this module and its tests import it the same way."""
+    spec = importlib.util.spec_from_file_location("views", EXPERIMENT / "views.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+view_set = _load_view_set()
+# The views of `q3.sql`, in its order: the full set, which a build maintains unless `--views`
+# names fewer (user decision of 2026-12-14: the views are a build-time set, in both modes).
+ALL_VIEWS = view_set.view_names(view_set.Q3_SQL.read_text())
 # The owners of `Component::ALL` (measurement version 11): the components that write storage and
 # whose reads are counted. `requested_slice` (the joins' reads of the readers' requested slices of
 # the index, reconstructed mode) and `partner_trace` (the joins' reads of their traces, native
@@ -488,6 +505,33 @@ def memory_model_problems(report: dict[str, Any], asked: str) -> list[str]:
     return []
 
 
+def views_problems(report: dict[str, Any], asked: list[str]) -> list[str]:
+    """List a mismatch between the view set the runner built (`--views`) and the one the driver
+    reports. A report that names neither mode is not checked."""
+    if report.get("mode") not in ("native", "reconstructed"):
+        return []
+    configuration = report.get("configuration", {})
+    if "views" not in configuration:
+        return [f"configuration.views is missing, expected {asked!r}"]
+    if configuration["views"] != asked:
+        return [f"configuration.views is {configuration['views']!r}, expected {asked!r}"]
+    return []
+
+
+def image_views_problems(images: dict[str, Any], asked: list[str]) -> list[str]:
+    """List each image of an images manifest that holds other views than `asked`: its circuits
+    maintain a fixed set, and a checkpoint restores only into the same circuits. An image
+    written before the view set existed holds every view."""
+    problems = []
+    for name, image in sorted(images.get("images", {}).items()):
+        held = image.get("settings", {}).get("views", ALL_VIEWS)
+        if held != asked:
+            problems.append(f"image {name} holds the views {','.join(held)}, but this run "
+                            f"builds {','.join(asked)}: build images for that set with "
+                            "--build-images --views")
+    return problems
+
+
 def compaction_settings(memory_model: str,
                         compaction_jobs: int | None) -> tuple[str | None, int | None]:
     """The compaction memory and the pool's limit that a run has: none under `rss`, which
@@ -942,18 +986,29 @@ def driver_command(spec: dict[str, Any], inputs: dict[str, str]) -> list[str]:
     return command
 
 
-def build_executables(destination: Path) -> dict[str, Path]:
+def build_executables(destination: Path, views: list[str] | None = None) -> dict[str, Path]:
+    """Builds both modes' release executables for the view set `views` (default: every view).
+    A subset generates the native circuit with `generate.sh --views` and builds both modes with
+    the driver's matching `view-*` features alone; the full set builds as it always did."""
     destination.mkdir(parents=True, exist_ok=True)
     cargo_target = Path(os.environ.get("CARGO_TARGET_DIR", EXPERIMENT / "target"))
     if not cargo_target.is_absolute():
         cargo_target = (EXPERIMENT / cargo_target).resolve()
     binaries: dict[str, Path] = {}
+    generate = [str(EXPERIMENT / "generate.sh")]
+    view_features: list[str] = []
+    if views is not None and views != ALL_VIEWS:
+        generate += ["--views", ",".join(views)]
+        view_features = view_set.feature_names(views)
     # One generation serves both builds: the reconstructed view circuit is written by hand.
-    subprocess.run([str(EXPERIMENT / "generate.sh")], cwd=EXPERIMENT, check=True)
+    subprocess.run(generate, cwd=EXPERIMENT, check=True)
     for mode in MODES:
         build = ["cargo", "+1.96.1", "build", "--release", "--offline", "--locked", "-j2"]
-        if mode == "merged-index":
-            build.extend(["--features", "merged-index"])
+        features = view_features + (["merged-index"] if mode == "merged-index" else [])
+        if view_features:
+            build.append("--no-default-features")
+        if features:
+            build.extend(["--features", ",".join(features)])
         subprocess.run(build, cwd=EXPERIMENT, check=True)
         source = cargo_target / "release" / "col-ivm"
         target = destination / f"q3-ivm-{mode}"
@@ -1101,9 +1156,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                              f"22; default {DEFAULT_COMPACTION_JOBS}, as RocksDB's "
                              "max_background_jobs); seals take no permit; needs --memory-model "
                              "budgets, whose compaction memory is the pool")
+    parser.add_argument("--views", metavar="LIST",
+                        help="the views both executables maintain, comma-separated (default: "
+                             f"{','.join(ALL_VIEWS)}); a build-time set (decision of "
+                             "2026-12-14): the runner generates the native circuit and builds "
+                             "both modes for it, and refuses images of another set. One view's "
+                             "cost is the full set against the set without it, each with its "
+                             "own images (MEASUREMENT.md)")
     parser.add_argument("--cgroup-root", type=Path)
     parser.add_argument("--total-memory-bytes", type=int)
     args = parser.parse_args(argv)
+    try:
+        args.views = (list(ALL_VIEWS) if args.views is None
+                      else view_set.parse_view_list(args.views, ALL_VIEWS))
+    except ValueError as error:
+        parser.error(f"--views: {error}")
     loading = args.build_images or args.complete_images
     if args.build_images and args.complete_images:
         parser.error("--build-images and --complete-images are alternatives")
@@ -1275,6 +1342,8 @@ def complete_images(args: argparse.Namespace) -> int:
     path = root / IMAGES_MANIFEST
     manifest = json.loads(path.read_text())
     binaries = {mode: Path(entry["path"]) for mode, entry in manifest["executables"].items()}
+    # The executables that wrote the other images fix the view set; the missing images must hold it.
+    views = manifest["configuration"].get("views", ALL_VIEWS)
     for mode, entry in manifest["executables"].items():
         if sha256(binaries[mode]) != entry["sha256"]:
             raise ValueError(f"{binaries[mode]} no longer matches images.json")
@@ -1310,6 +1379,7 @@ def complete_images(args: argparse.Namespace) -> int:
                 manifest["images"][name] = future.result()
             except Exception as error:
                 manifest["errors"].append(f"{type(error).__name__}: {error}")
+        manifest["errors"].extend(image_views_problems(manifest, views))
         manifest["status"] = ("complete" if not manifest["errors"]
                               and all(image_name(mode) in manifest["images"] for mode in MODES)
                               else "failed")
@@ -1340,6 +1410,7 @@ def build_images(args: argparse.Namespace) -> int:
         "configuration": {"cache_bytes": None, "batch": args.batch,
                           "compaction_timeout_secs": args.compaction_timeout_secs,
                           "setup_full_compaction": args.setup_full_compaction,
+                          "views": args.views,
                           "memory_target_bytes": None, "cgroup": None},
         "inputs": {}, "executables": {}, "images": {}, "errors": [],
     }
@@ -1365,7 +1436,7 @@ def build_images(args: argparse.Namespace) -> int:
                 raise FileNotFoundError(source)
             manifest["inputs"][name] = {"path": str(source), "sha256": sha256(source),
                                         **file_identity(source)}
-        binaries = build_executables(root / "executables")
+        binaries = build_executables(root / "executables", args.views)
         manifest["executables"] = {mode: {"path": str(binary), "sha256": sha256(binary)}
                                    for mode, binary in binaries.items()}
         # Taken after `build_executables`, whose `generate.sh` wrote the native circuits.
@@ -1381,6 +1452,8 @@ def build_images(args: argparse.Namespace) -> int:
                 manifest["images"][name] = future.result()
             except Exception as error:
                 failures.append(f"{type(error).__name__}: {error}")
+        # A driver records the views it was built with; they must be the ones asked for.
+        failures.extend(image_views_problems(manifest, args.views))
         write_json(path, manifest)
         if failures:
             raise RuntimeError("; ".join(failures))
@@ -1591,6 +1664,7 @@ def run(argv: list[str]) -> int:
                           "memtable_mib": args.memtable_mib,
                           "memory_model": args.memory_model,
                           "compaction_jobs": args.compaction_jobs,
+                          "views": args.views,
                           "total_memory_bytes": args.total_memory_bytes,
                           "cgroup_root": str(args.cgroup_root) if args.cgroup_root else None,
                           "images": str(args.images.resolve()) if args.images else None,
@@ -1602,6 +1676,9 @@ def run(argv: list[str]) -> int:
         images = None
         if args.images:
             images = read_images(args.images.resolve())
+            problems = image_views_problems(images, args.views)
+            if problems:
+                raise ValueError("; ".join(problems))
             manifest["images"] = {
                 "directory": str(args.images.resolve()),
                 "manifest_sha256": sha256(args.images.resolve() / IMAGES_MANIFEST),
@@ -1631,7 +1708,8 @@ def run(argv: list[str]) -> int:
                                         **file_identity(path)}
         if args.cgroup_root:
             cgroup_available(args.cgroup_root)
-        binaries = build_executables(EXPERIMENT / "target" / "r5-executables" / campaign_id)
+        binaries = build_executables(EXPERIMENT / "target" / "r5-executables" / campaign_id,
+                                     args.views)
         manifest["executables"] = {mode: {"path": str(path), "sha256": sha256(path)}
                                    for mode, path in binaries.items()}
         if images:
@@ -1706,6 +1784,7 @@ def run(argv: list[str]) -> int:
                             + index_prefix_filter_problems(raw)
                             + memtable_mib_problems(raw, args.memtable_mib)
                             + memory_model_problems(raw, args.memory_model)
+                            + views_problems(raw, args.views)
                             + compaction_memory_problems(
                                 raw, args.memory_model, args.compaction_jobs))
                 if problems:

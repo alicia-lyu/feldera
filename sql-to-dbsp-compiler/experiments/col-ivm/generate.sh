@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Generates the two chained circuits of the Q3 baseline:
 #   q3-base-circuit/src/lib.rs  from base.sql  (primary-key tables, no view)
-#   q3-view-circuit/src/lib.rs  from q3.sql    (keyless tables, V3 and V12), plus plan.json
+#   q3-view-circuit/src/lib.rs  from q3.sql    (keyless tables, V3, V12 and V4), plus plan.json
 # This is the native pair. The reconstructed build's view circuit is written by hand
 # (q3-trie-view-circuit), so it needs no generation.
+#
+# `--views LIST` (comma-separated, such as V3,V12) generates the view circuit with only those of
+# q3.sql's views (no flag: all). The program is built with a chosen set of views in both modes
+# (decision of 2026-12-14): this is the native side, and the driver's Cargo features `view-v3`,
+# `view-v12` and `view-v4` are the other. The generated crate records its set as
+# `pub const VIEWS`, which the driver checks at compile time. `views.py` does the filtering.
 set -euo pipefail
 
 experiment_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,9 +29,36 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
   export PATH="${JAVA_HOME}/bin:${PATH}"
 fi
 
-if [[ "$#" -ne 0 ]]; then
-  echo "usage: $0" >&2
-  exit 2
+views_requested=""
+case "$#" in
+  0) ;;
+  2)
+    if [[ "$1" != "--views" ]]; then
+      echo "usage: $0 [--views LIST]" >&2
+      exit 2
+    fi
+    views_requested="$2"
+    ;;
+  *)
+    echo "usage: $0 [--views LIST]" >&2
+    exit 2
+    ;;
+esac
+
+# The view circuit's SQL: q3.sql with only the requested views. views.py refuses an unknown,
+# repeated or empty list, and prints the canonical list (q3.sql's order).
+view_sql_dir="$(mktemp -d "${TMPDIR:-/tmp}/q3-generate-sql.XXXXXX")"
+# perl, since this script moves files rather than deleting them elsewhere.
+trap 'perl -e "unlink shift; rmdir shift" "${view_sql}" "${view_sql_dir}"' EXIT
+view_sql="${view_sql_dir}/q3.sql"
+if [[ "$#" -eq 2 ]]; then
+  view_list="$(python3 "${experiment_dir}/views.py" filter --views "${views_requested}" --output "${view_sql}")"
+else
+  view_list="$(python3 "${experiment_dir}/views.py" filter --output "${view_sql}")"
+fi
+if [[ -z "${view_list}" ]]; then
+  echo "$0: views.py gave no views" >&2
+  exit 1
 fi
 
 # generate_circuit SQL CRATE_DIR PLAN_FILE [COMPILER_ARG...]
@@ -47,6 +80,10 @@ generate_circuit() {
     exit 1
   fi
   perl -pi -e 's/[ \t]+$//' "${scratch}/lib.rs"
+  # A generated view circuit records the views it maintains, for the driver's compile-time check.
+  if [[ -n "${views_const:-}" ]]; then
+    printf '\n%s\n' "${views_const}" >> "${scratch}/lib.rs"
+  fi
   # Each generated library carries a global allocator and a malloc_conf symbol, and a binary
   # can link only one of them. The driver (src/main.rs) defines them for both circuits.
   perl -0pi -e 's{#\[cfg\(not\(target_env = "msvc"\)\)\]\n#\[global_allocator\]\nstatic ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;\n#\[allow\(non_upper_case_globals\)\]\n#\[export_name = "malloc_conf"\]\npub static malloc_conf: &\[u8\] = [^\n]*\n}{}' "${scratch}/lib.rs"
@@ -72,5 +109,6 @@ generate_circuit() {
 
 generate_circuit "${experiment_dir}/base.sql" "${experiment_dir}/q3-base-circuit" "" --alltables
 # plan.json is the relational plan of the view circuit.
-generate_circuit "${experiment_dir}/q3.sql" "${experiment_dir}/q3-view-circuit" \
+views_const="pub const VIEWS: &[&str] = &[\"${view_list//,/\", \"}\"];"
+generate_circuit "${view_sql}" "${experiment_dir}/q3-view-circuit" \
   "${experiment_dir}/plan.json"

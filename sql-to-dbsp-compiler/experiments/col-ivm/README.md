@@ -8,7 +8,9 @@ and projection. [query.sql](query.sql) has one predicate-free materialized view 
 view or join hint. The view circuit also maintains `V12`, Q12's view (Orders ⋈ Lineitem with its
 parameter-free predicate), and `V4`, Q4's view (the orders with a late line), from the same tables,
 which hold the union of the three views' columns. Both modes maintain the three views in one
-transaction from one scan, and a transcript entry has one object per view.
+transaction from one scan, and a transcript entry has one object per view. A build may maintain a
+subset of the three, the same in both modes, so that one view's cost is the full set against the set
+without it ([the view set](CLAUDE.md#the-view-set)).
 
 ## Two chained circuits
 

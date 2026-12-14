@@ -24,9 +24,16 @@ run_check() {
   fi
 }
 
+# Set while the native circuit is generated for a subset of the views (see the subset stage).
+subset_generated=0
+
 report_artifacts() {
   local status="$?"
   trap - EXIT
+  if [[ "${subset_generated}" -eq 1 ]]; then
+    # A stage failed between the subset's generation and the full set's: leave the tree as it was.
+    "${experiment_dir}/generate.sh" > "${artifacts}/generation-restore.log" 2>&1 || true
+  fi
   echo "Verification artifacts: ${artifacts}"
   exit "${status}"
 }
@@ -61,6 +68,43 @@ run_check transcript-comparison cmp "${artifacts}/native.json" "${artifacts}/rec
 run_check general-transcript-comparison cmp "${artifacts}/native-general.json" \
   "${artifacts}/reconstructed-general.json"
 
+# The program maintains a build-time set of views in both modes (decision of 2026-12-14), so one
+# view's cost is the full set against the set without it. The stages above ran the full set; this
+# one builds the set without DROPPED_VIEW, the last view, in both modes, and checks that its RF1/RF2
+# and general transcripts are the full set's with that view's objects removed. The next view only
+# changes this line.
+DROPPED_VIEW=V4
+subset_views="$(python3 "${experiment_dir}/views.py" list --without "${DROPPED_VIEW}")"
+subset_features="$(python3 "${experiment_dir}/views.py" features "${subset_views}")"
+transcript_tests=(--exact verification::rf1_rf2_transcript verification::general_transcript)
+subset_generated=1
+run_check subset-native-generation "${experiment_dir}/generate.sh" --views "${subset_views}"
+run_check subset-native-tests env Q3_VERIFICATION_TRANSCRIPT="${artifacts}/native-subset.json" \
+  Q3_GENERAL_TRANSCRIPT="${artifacts}/native-subset-general.json" \
+  cargo +1.96.1 test --manifest-path "${manifest}" --offline --locked -j2 \
+  --no-default-features --features "${subset_features}" -- "${transcript_tests[@]}"
+run_check subset-reconstructed-tests env \
+  Q3_VERIFICATION_TRANSCRIPT="${artifacts}/reconstructed-subset.json" \
+  Q3_GENERAL_TRANSCRIPT="${artifacts}/reconstructed-subset-general.json" \
+  cargo +1.96.1 test --manifest-path "${manifest}" --offline --locked -j2 \
+  --no-default-features --features "${subset_features},merged-index" -- "${transcript_tests[@]}"
+# Leave the generated circuit as the other stages and a later build expect it: the full set.
+run_check native-generation-restored "${experiment_dir}/generate.sh"
+subset_generated=0
+test -s "${artifacts}/native-subset.json"
+test -s "${artifacts}/reconstructed-subset.json"
+test -s "${artifacts}/native-subset-general.json"
+test -s "${artifacts}/reconstructed-subset-general.json"
+run_check subset-transcript-comparison cmp "${artifacts}/native-subset.json" \
+  "${artifacts}/reconstructed-subset.json"
+run_check subset-general-transcript-comparison cmp "${artifacts}/native-subset-general.json" \
+  "${artifacts}/reconstructed-subset-general.json"
+run_check subset-is-full-without-dropped python3 "${experiment_dir}/views.py" transcripts \
+  "${artifacts}/native.json" "${artifacts}/native-subset.json" --dropped "${DROPPED_VIEW}"
+run_check subset-general-is-full-without-dropped python3 "${experiment_dir}/views.py" transcripts \
+  "${artifacts}/native-general.json" "${artifacts}/native-subset-general.json" \
+  --dropped "${DROPPED_VIEW}"
+
 # The committed generated module must match what col.mi and the compiler produce now.
 run_check col-generation "${col_dir}/generate.sh" "${artifacts}/generated.rs"
 run_check col-generated-fresh cmp "${artifacts}/generated.rs" "${col_dir}/src/generated.rs"
@@ -69,6 +113,7 @@ run_check col-tests cargo +1.96.1 test --manifest-path "${col_manifest}" --offli
 run_check col-clippy cargo +1.96.1 clippy --manifest-path "${col_manifest}" \
   --offline --locked --all-targets -j2 -- -D warnings
 run_check runner-tests python3 -m unittest discover -s "${experiment_dir}" -p test_measure.py -v
+run_check views-tests python3 -m unittest discover -s "${experiment_dir}" -p test_views.py -v
 run_check summarize-tests python3 -m unittest discover -s "${experiment_dir}" -p test_summarize.py -v
 run_check prepare-inputs-tests python3 -m unittest discover -s "${experiment_dir}" -p test_prepare_inputs.py -v
 run_check spill-kinds-tests python3 -m unittest discover -s "${experiment_dir}" -p test_spill_kinds.py -v

@@ -541,8 +541,11 @@ class MeasureTest(unittest.TestCase):
             self.assertEqual(measure.run(["--adopt-image-sources", str(images)]), 2)
 
     def image_campaign(self, name: str, sources: str | None = "current",
-                       extra: list[str] = ()) -> tuple[int, dict, Path]:
-        """Runs a campaign over fake images, with drivers that report success."""
+                       extra: list[str] = (),
+                       image_views: list[str] | None = None) -> tuple[int, dict, Path]:
+        """Runs a campaign over fake images, with drivers that report success. The images
+        record the views they hold if `image_views` is given, as images do since the view set
+        (2026-12-14); otherwise they are older images, which hold every view."""
         images = self.root / f"{name}-images"
         binaries = {mode: self.root / f"{name}-{mode}" for mode in measure.MODES}
         for binary in binaries.values():
@@ -553,6 +556,8 @@ class MeasureTest(unittest.TestCase):
             (image / "storage").mkdir(parents=True)
             (image / "storage" / "batch.feldera").write_text("batch")
             entries[image.name] = {"directory": str(image), "checkpoint": "u"}
+            if image_views is not None:
+                entries[image.name]["settings"] = {"views": image_views}
         # The images were written by other executables: only their sources digest matters.
         (images / measure.IMAGES_MANIFEST).write_text(json.dumps({
             "status": "complete", "revision": "older", "inputs": {}, "images": entries,
@@ -592,6 +597,38 @@ class MeasureTest(unittest.TestCase):
         code, manifest, _ = self.image_campaign("unadopted", sources=None)
         self.assertEqual(code, 1)
         self.assertIn("--adopt-image-sources", manifest["errors"][0])
+
+    def test_a_campaign_refuses_images_of_another_view_set(self) -> None:
+        # Images written before the view set existed hold every view: a subset refuses them.
+        code, manifest, storage = self.image_campaign("subset", extra=["--views", "V12,V3"])
+        self.assertEqual(code, 1)
+        self.assertIn("holds the views V3,V12,V4, but this run builds V3,V12",
+                      manifest["errors"][0])
+        self.assertEqual(manifest["runs"], [])
+        self.assertFalse(storage.exists() and any(storage.iterdir()))
+        # Images that record a subset are refused by the full set, and by another subset.
+        code, manifest, _ = self.image_campaign("full", image_views=["V3", "V12"])
+        self.assertEqual(code, 1)
+        self.assertIn("holds the views V3,V12, but this run builds V3,V12,V4",
+                      manifest["errors"][0])
+        code, manifest, _ = self.image_campaign("other", extra=["--views", "V12,V4"],
+                                                image_views=["V3", "V12"])
+        self.assertEqual(code, 1)
+        self.assertIn("but this run builds V12,V4", manifest["errors"][0])
+        # Images of the set the campaign builds are reopened.
+        code, manifest, _ = self.image_campaign("same", image_views=["V3", "V12", "V4"])
+        self.assertEqual(code, 0, manifest["errors"])
+
+    def test_image_views_problems_name_each_image_of_another_set(self) -> None:
+        images = {"images": {"native-A": {"settings": {"views": ["V3"]}},
+                             "merged-index-A": {"settings": {"views": ["V3", "V12", "V4"]}},
+                             "older-A": {}}}
+        problems = measure.image_views_problems(images, ["V3", "V12", "V4"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("image native-A holds the views V3,", problems[0])
+        self.assertEqual(measure.image_views_problems(images, ["V3"])[0][:20],
+                         "image merged-index-A")
+        self.assertEqual(measure.image_views_problems({}, ["V3"]), [])
 
     def test_a_completed_run_deletes_its_copy_unless_asked_to_keep_it(self) -> None:
         code, manifest, storage = self.image_campaign("delete")
@@ -764,7 +801,7 @@ class MeasureTest(unittest.TestCase):
         return {"mode": mode,
                 "configuration": {"index_prefix_filter": True, "memtable_mib": None,
                                   "memory_model": "rss", "compaction_memory": None,
-                                  "compaction_jobs": None},
+                                  "compaction_jobs": None, "views": ["V3", "V12", "V4"]},
                 "sequence": {"resources": resources},
                 "refreshes": [{"refresh": 1, "resources": resources}]}
 
@@ -1125,6 +1162,27 @@ class MeasureTest(unittest.TestCase):
             self.assertIn("missing", measure.memory_model_problems(report(mode, {}), "rss")[0])
         self.assertEqual(measure.memory_model_problems({}, "budgets"), [])
 
+    def test_reported_views_must_be_the_requested_set(self) -> None:
+        def report(mode: str, configuration: dict) -> dict:
+            return {"mode": mode, "configuration": configuration}
+        full, subset = ["V3", "V12", "V4"], ["V3", "V12"]
+        for mode in ("native", "reconstructed"):
+            self.assertEqual(measure.views_problems(report(mode, {"views": full}), full), [])
+            self.assertEqual(measure.views_problems(report(mode, {"views": subset}), subset), [])
+            self.assertIn("is ['V3', 'V12'], expected ['V3', 'V12', 'V4']",
+                          measure.views_problems(report(mode, {"views": subset}), full)[0])
+            self.assertIn("missing", measure.views_problems(report(mode, {}), full)[0])
+        self.assertEqual(measure.views_problems({}, subset), [])
+
+    def test_views_flag_takes_the_canonical_order_and_refuses_mistakes(self) -> None:
+        self.assertEqual(measure.parse_args(self.args).views, measure.ALL_VIEWS)
+        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4"])
+        self.assertEqual(measure.parse_args([*self.args, "--views", "V4,V3"]).views,
+                         ["V3", "V4"])
+        for bad in ("", "V3,V9", "V3,V3", "v3"):
+            with self.subTest(bad=bad), patch("sys.stderr"), self.assertRaises(SystemExit):
+                measure.parse_args([*self.args, "--views", bad])
+
     def test_memory_model_flag_reaches_the_driver(self) -> None:
         spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
                 "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
@@ -1243,6 +1301,40 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(set(binaries), set(measure.MODES))
         builds = [command for command in calls if "build" in command]
         self.assertEqual(["merged-index" in command for command in builds], [False, True])
+
+    def test_a_subset_generates_and_builds_both_modes_for_its_views(self) -> None:
+        calls = []
+
+        def process(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        release = self.root / "cargo" / "release"
+        release.mkdir(parents=True)
+        (release / "col-ivm").write_bytes(b"binary")
+        with patch.dict(measure.os.environ, {"CARGO_TARGET_DIR": str(self.root / "cargo")}), \
+             patch.object(measure.subprocess, "run", side_effect=process):
+            measure.build_executables(self.root / "executables", ["V3", "V12"])
+        generations = [command for command in calls if command[0].endswith("generate.sh")]
+        self.assertEqual(generations, [[str(measure.EXPERIMENT / "generate.sh"),
+                                        "--views", "V3,V12"]])
+        builds = [command for command in calls if "build" in command]
+        self.assertEqual(len(builds), 2)
+        native, reconstructed = builds
+        for command in builds:
+            self.assertIn("--no-default-features", command)
+        self.assertEqual(native[native.index("--features") + 1], "view-v3,view-v12")
+        self.assertEqual(reconstructed[reconstructed.index("--features") + 1],
+                         "view-v3,view-v12,merged-index")
+        # Naming every view builds the default way, as does naming none.
+        for views in (None, measure.ALL_VIEWS):
+            calls.clear()
+            with patch.dict(measure.os.environ, {"CARGO_TARGET_DIR": str(self.root / "cargo")}), \
+                 patch.object(measure.subprocess, "run", side_effect=process):
+                measure.build_executables(self.root / "executables", views)
+            self.assertEqual([command for command in calls if command[0].endswith("generate.sh")],
+                             [[str(measure.EXPERIMENT / "generate.sh")]])
+            self.assertTrue(all("--no-default-features" not in command for command in calls))
 
     def test_cli_rejects_invalid_cache_and_timeout(self) -> None:
         with self.assertRaises(SystemExit):

@@ -5,6 +5,14 @@ edition = "2021"
 publish = false
 description = "The Q3 view circuit written by hand to meet assumptions (A1) and (A2) of the buffered-execution write-up. It replaces the generated view circuit in the merged-index build."
 
+[features]
+# The views the circuit maintains, a build-time set (decision of 2026-12-14); `view-vN` is the
+# view `VN` of `../q3.sql`. The driver forwards its own features of the same names.
+default = ["view-v3", "view-v12", "view-v4"]
+view-v3 = []
+view-v12 = []
+view-v4 = []
+
 [dependencies]
 arcstr = "1"
 compare = "0.1"

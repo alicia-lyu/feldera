@@ -77,7 +77,8 @@ fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
     combined
 }
 
-/// The three views of a reference, as the independent full joins evaluate them.
+/// The three views of a reference, as the independent full joins evaluate them. A view outside
+/// the build's set is empty (`views::evaluate_built`).
 struct ViewStates {
     v3: BTreeMap<Q3Row, i64>,
     v12: BTreeMap<Q12Row, i64>,
@@ -87,9 +88,9 @@ struct ViewStates {
 impl ViewStates {
     fn of(reference: &Reference) -> Self {
         Self {
-            v3: reference.evaluate(),
-            v12: reference.evaluate_q12(),
-            v4: reference.evaluate_q4(),
+            v3: views::evaluate_built(View::V3, reference, Reference::evaluate),
+            v12: views::evaluate_built(View::V12, reference, Reference::evaluate_q12),
+            v4: views::evaluate_built(View::V4, reference, Reference::evaluate_q4),
         }
     }
 }
@@ -165,8 +166,8 @@ fn discount(value: i64) -> Result<SqlDecimal<4, 2>> {
     SqlDecimal::new(i128::from(value), 2).context("invalid line discount")
 }
 
-/// Checks the four partner reads against brute force over the references: each reader's
-/// requested slice, at the requests that the references' own driving deltas make. The check
+/// Checks the partner reads of the build's views against brute force over the references: each
+/// reader's requested slice, at the requests that the references' own driving deltas make. The check
 /// collects the readers in a state of its own, from the published `Old` and `Dlt`, and leaves the
 /// pipeline's for the view circuit.
 #[cfg(feature = "merged-index")]
@@ -176,7 +177,7 @@ fn check_readers(
     after: &Reference,
     change: &Change,
 ) -> Result<()> {
-    let readers = ColViews::default();
+    let readers = ColViews::new(q3.view_set());
     readers.enable_contract_check();
     readers
         .publish(
@@ -266,11 +267,26 @@ fn check_collected_readers(
     after: &Reference,
     _change: &Change,
 ) -> Result<()> {
+    let (old, new) = (IndexState::of(before), IndexState::of(after));
+    if View::V3.is_built() {
+        check_q3_readers(q3, &old, &new)?;
+    }
+    if View::V12.is_built() {
+        check_q12_readers(q3, &old, &new)?;
+    }
+    if View::V4.is_built() {
+        check_q4_readers(q3, &old, &new)?;
+    }
+    Ok(())
+}
+
+/// Q3's four readers against brute force over the two index states.
+#[cfg(feature = "merged-index")]
+fn check_q3_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
     // The driving deltas are the differences of the two index states, by brute force from the
     // references, independent of `prepare`: `ΔC` names the customers whose row differs, `ΔO` the
     // owners (before and after) of the orders whose entry differs, and `ΔL` the nodes of the line
     // items whose entry differs.
-    let (old, new) = (IndexState::of(before), IndexState::of(after));
     let customers_of_delta_customers: BTreeSet<i64> =
         differing_nodes(&old.customers, &new.customers, |c| (*c, 0))
             .into_iter()
@@ -412,8 +428,7 @@ fn check_collected_readers(
         ),
         expected_lines
     );
-    check_q12_readers(q3, &old, &new)?;
-    check_q4_readers(q3, &old, &new)
+    Ok(())
 }
 
 /// Q12's two readers against brute force over the two index states. `O⁺` is read at the nodes
@@ -647,12 +662,29 @@ fn verify_output(
     after: &ViewStates,
     name: &str,
 ) -> Result<Value> {
-    Ok(json!({
-        "transaction": name,
-        "V3": verify_view(catalog, "V3", &before.v3, &after.v3, name)?,
-        "V12": verify_view(catalog, "V12", &before.v12, &after.v12, name)?,
-        "V4": verify_view(catalog, "V4", &before.v4, &after.v4, name)?,
-    }))
+    // One object per view of the build's set, so the entry of a subset build is the full set's
+    // entry without the other views' objects (`views.py transcripts`).
+    let mut entry = serde_json::Map::new();
+    entry.insert("transaction".into(), json!(name));
+    if View::V3.is_built() {
+        entry.insert(
+            "V3".into(),
+            verify_view(catalog, "V3", &before.v3, &after.v3, name)?,
+        );
+    }
+    if View::V12.is_built() {
+        entry.insert(
+            "V12".into(),
+            verify_view(catalog, "V12", &before.v12, &after.v12, name)?,
+        );
+    }
+    if View::V4.is_built() {
+        entry.insert(
+            "V4".into(),
+            verify_view(catalog, "V4", &before.v4, &after.v4, name)?,
+        );
+    }
+    Ok(Value::Object(entry))
 }
 
 /// Publishes the net delta to the merged index and checks the readers against the references

@@ -19,6 +19,10 @@
 //! 4. [`ColViews::finish`] releases the readers once the view transaction has committed: a later
 //!    join may flush after an earlier one has passed every group.
 //!
+//! A transaction maintains a chosen set of the views ([`ViewSet`], user decision of 2026-12-14):
+//! the scan visits only those queries, and the others' parts of the collection are empty. The
+//! driver builds its circuit for the same set, so no join reads a part that was not collected.
+//!
 //! The partner reads can check the contract that every key of the circuit's delta is one of their
 //! reader's requests ([`ColViews::enable_contract_check`]). The check walks the circuit's delta, so
 //! it is off by default and the measured driver never enables it; tests and the driver's
@@ -27,19 +31,123 @@
 use std::{sync::Arc, time::Duration};
 
 use dbsp::{
-    trace::merged_index::{measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts},
+    trace::merged_index::{
+        build_deltas, measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts,
+    },
     utils::Tup2,
 };
 
 use crate::{
-    col_transaction::ColTransaction,
+    col_transaction::{ColQuery, ColTransaction},
     prefix_custkey_orderkey,
     q12::{Q12DrivingDeltas, Q12Query, Q12Readers},
     q3::{DrivingDeltas, Q3Query, Q3Readers},
     q4::{Q4DrivingDeltas, Q4Query, Q4Readers},
+    CustomerOrdersLineitemDefinition as Definition,
 };
 
 pub use dbsp::trace::merged_index::{OwnerExpansions, OwnerReads, SessionReads, SourceSnapshot};
+
+/// A view that COL's one scan can maintain. A further COL view adds a variant here, its query to
+/// [`ColViews::collect`], and its entry to the driver's list of views.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColView {
+    V3,
+    V12,
+    V4,
+}
+
+impl ColView {
+    /// Every view, in the order the driver lists them.
+    pub const ALL: [ColView; 3] = [ColView::V3, ColView::V12, ColView::V4];
+
+    /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
+    pub const fn name(self) -> &'static str {
+        match self {
+            ColView::V3 => "V3",
+            ColView::V12 => "V12",
+            ColView::V4 => "V4",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// A set of [`ColView`]s: the views a transaction maintains. It is a `const` value, so a build
+/// can fix it from its Cargo features and compare it with another crate's set at compile time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ViewSet(u8);
+
+impl ViewSet {
+    /// The empty set, a starting point for [`ViewSet::with`].
+    pub const NONE: ViewSet = ViewSet(0);
+
+    /// Every view.
+    pub const ALL: ViewSet = {
+        let mut set = ViewSet::NONE;
+        let mut position = 0;
+        while position < ColView::ALL.len() {
+            set = set.with(ColView::ALL[position], true);
+            position += 1;
+        }
+        set
+    };
+
+    /// This set with `view` added if `enabled` (so a `const` set can follow `cfg!` flags).
+    pub const fn with(self, view: ColView, enabled: bool) -> ViewSet {
+        if enabled {
+            ViewSet(self.0 | view.bit())
+        } else {
+            self
+        }
+    }
+
+    pub const fn contains(self, view: ColView) -> bool {
+        self.0 & view.bit() != 0
+    }
+
+    /// Whether the set holds the view called `name` (`"V12"`); false for an unknown name.
+    pub const fn contains_name(self, name: &str) -> bool {
+        let mut position = 0;
+        while position < ColView::ALL.len() {
+            let view = ColView::ALL[position];
+            if same_name(view.name(), name) {
+                return self.contains(view);
+            }
+            position += 1;
+        }
+        false
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The views of the set, in [`ColView::ALL`]'s order.
+    pub fn iter(self) -> impl Iterator<Item = ColView> {
+        ColView::ALL
+            .into_iter()
+            .filter(move |view| self.contains(*view))
+    }
+}
+
+/// Whether two strings are equal; `==` on `str` is not a `const fn`.
+const fn same_name(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut position = 0;
+    while position < left.len() {
+        if left[position] != right[position] {
+            return false;
+        }
+        position += 1;
+    }
+    true
+}
 
 /// The readers of one transaction, one part per query, sealed by [`ColViews::collect`]. Nothing in
 /// it changes after `collect`, so it is `Sync` and the joins' callbacks share it without a lock.
@@ -50,7 +158,8 @@ pub(crate) struct CollectedReaders {
 }
 
 /// What [`ColViews::collect`] hands the driver: each query's driving deltas, which leave
-/// `ColViews` here, once per transaction (collecting again errors).
+/// `ColViews` here, once per transaction (collecting again errors). The part of a view outside
+/// the state's [`ViewSet`] is empty.
 pub struct Collection {
     /// Q3's driving deltas, `ΔC`, `ΔO`, and `ΔL`, for the view circuit's input handles.
     pub q3: DrivingDeltas,
@@ -94,13 +203,13 @@ impl NamedReaderCounts {
 #[derive(Clone)]
 pub struct ColViews {
     pub(crate) transaction: ColTransaction<CollectedReaders>,
+    views: ViewSet,
 }
 
 impl Default for ColViews {
+    /// The state of a transaction that maintains every view.
     fn default() -> Self {
-        Self {
-            transaction: ColTransaction::new("COL"),
-        }
+        Self::new(ViewSet::ALL)
     }
 }
 
@@ -113,6 +222,23 @@ pub(crate) fn order_request(&Tup2(customer, order): &Tup2<i64, i64>) -> (Vec<u8>
 }
 
 impl ColViews {
+    /// The state of a transaction that maintains `views`, which must hold at least one.
+    pub fn new(views: ViewSet) -> Self {
+        assert!(
+            !views.is_empty(),
+            "a COL transaction maintains at least one view"
+        );
+        Self {
+            transaction: ColTransaction::new("COL"),
+            views,
+        }
+    }
+
+    /// The views this state maintains: the scan visits their queries only.
+    pub fn view_set(&self) -> ViewSet {
+        self.views
+    }
+
     /// Makes every partner read check its contract (all clones of this state share the setting):
     /// each key of the circuit's delta must be one of its reader's requests, or the read errors.
     /// The check reads the circuit's delta once more, so a measured run must not enable it.
@@ -124,8 +250,9 @@ impl ColViews {
         self.transaction.views().publish(old, dlt)
     }
 
-    /// Reads `Dlt` and `Old` once each and fills every query's readers, which are sealed and kept
-    /// until [`Self::finish`]. The index is read here, on the calling thread under the merged
+    /// Reads `Dlt` and `Old` once each and fills the readers of every query in the state's
+    /// [`ViewSet`], which are sealed and kept until [`Self::finish`]. The other queries are not
+    /// scanned: their readers and driving deltas are empty. The index is read here, on the calling thread under the merged
     /// index's read owner, and nowhere else; the caller binds the runtime's buffer cache to this
     /// thread.
     ///
@@ -137,9 +264,30 @@ impl ColViews {
             let mut q3 = Q3Query::new()?;
             let mut q12 = Q12Query::new()?;
             let mut q4 = Q4Query::new()?;
-            let scanned = self
-                .transaction
-                .scan(pass, &mut [&mut q3, &mut q12, &mut q4])?;
+            let scanned = {
+                let mut scanned: Vec<&mut dyn ColQuery> = Vec::new();
+                if self.views.contains(ColView::V3) {
+                    scanned.push(&mut q3);
+                }
+                if self.views.contains(ColView::V12) {
+                    scanned.push(&mut q12);
+                }
+                if self.views.contains(ColView::V4) {
+                    scanned.push(&mut q4);
+                }
+                self.transaction.scan(pass, &mut scanned)?
+            };
+            // A query the scan did not visit has no entries to build its deltas from; sealing
+            // them empty lets it hand over the same parts as the others.
+            for (view, query) in [
+                (ColView::V3, &mut q3 as &mut dyn ColQuery),
+                (ColView::V12, &mut q12),
+                (ColView::V4, &mut q4),
+            ] {
+                if !self.views.contains(view) {
+                    build_deltas::<Definition>(Vec::new(), &mut query.deltas())?;
+                }
+            }
             let (q3_readers, q3_driving) = q3.into_collected()?;
             let (q12_readers, q12_driving) = q12.into_collected()?;
             let (q4_readers, q4_driving) = q4.into_collected()?;
@@ -175,9 +323,16 @@ impl ColViews {
     pub fn reader_counts(&self) -> Result<Vec<NamedReaderCounts>, String> {
         let views = self.views()?;
         let readers = views.collected()?;
-        let mut counts = readers.q3.counts();
-        counts.extend(readers.q12.counts());
-        counts.extend(readers.q4.counts());
+        let mut counts = Vec::new();
+        if self.views.contains(ColView::V3) {
+            counts.extend(readers.q3.counts());
+        }
+        if self.views.contains(ColView::V12) {
+            counts.extend(readers.q12.counts());
+        }
+        if self.views.contains(ColView::V4) {
+            counts.extend(readers.q4.counts());
+        }
         Ok(counts)
     }
 

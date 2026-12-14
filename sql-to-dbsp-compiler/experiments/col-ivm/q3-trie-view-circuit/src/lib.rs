@@ -40,6 +40,12 @@
 //! (`col-ivm/src/main.rs`, `traces_by_region`). A view that later needs stock operators
 //! (their own ordinary traces) builds them outside the region, above a sort boundary.
 //!
+//! The circuit maintains a build-time set of these views ([`VIEWS`], user decision of 2026-12-14),
+//! selected by the Cargo features `view-v3`, `view-v12` and `view-v4` (all on by default). A view
+//! outside the set has no input handle, no join and no catalog entry, and the state the circuit
+//! is built with ([`ColViews`]) must scan the same set. All the code compiles under every set; the
+//! features decide only which views [`view`] builds.
+//!
 //! There is no `ERROR_VIEW`.
 
 use dbsp::{
@@ -51,7 +57,7 @@ use dbsp_adapters::Catalog;
 use feldera_sqllib::{Date, SqlDecimal, SqlString, Variant};
 use feldera_types::{deserialize_table_record, serialize_table_record};
 use merged_index_col::{
-    col_views::ColViews,
+    col_views::{ColView, ColViews, ViewSet},
     q12::{self, OrderPriorityByNodeVector, Q12DrivingDeltas, Q12LineitemVector},
     q3::{
         join_lineitems_orders, join_orders_customers, CustomerByCustkeyVector, DrivingDeltas,
@@ -59,6 +65,18 @@ use merged_index_col::{
     },
     q4::{self, OrdersVector, Q4DrivingDeltas, Q4LineitemVector},
 };
+
+#[cfg(not(any(feature = "view-v3", feature = "view-v12", feature = "view-v4")))]
+compile_error!(
+    "the circuit maintains at least one view: enable `view-v3`, `view-v12` or `view-v4`"
+);
+
+/// The views this build of the circuit maintains, from its Cargo features. The driver forwards
+/// its own features here, and the state that [`view`] receives must hold exactly this set.
+pub const VIEWS: ViewSet = ViewSet::NONE
+    .with(ColView::V3, cfg!(feature = "view-v3"))
+    .with(ColView::V12, cfg!(feature = "view-v12"))
+    .with(ColView::V4, cfg!(feature = "view-v4"));
 
 /// The name of the circuit region that holds the trie pipeline, the operators that read the index
 /// through the scan session. It is the `label` of one cluster in the graph profile.
@@ -75,115 +93,175 @@ pub type ViewTuple12 = Tup5<i64, i32, SqlString, SqlString, Date>;
 /// A row of `V4`: `(o_orderkey, o_orderdate, o_orderpriority)`.
 pub type ViewTuple4 = Tup3<i64, Date, SqlString>;
 
-/// The circuit's input handles: Q3's three driving deltas, Q12's two, and Q4's two. Each takes one whole
-/// driving delta, already indexed by its join key, a prefix of its trie path.
+/// Q3's input handles, which `V3` has and the other views do not.
 #[derive(Clone)]
-pub struct TrieInputs {
+pub struct Q3Inputs {
     pub customers: InputHandle<CustomerByCustkeyVector>,
     pub orders: InputHandle<OrdersByCustkeyVector>,
     pub lines: InputHandle<LineitemByCustkeyOrderkeyVector>,
+}
+
+/// Q12's input handles.
+#[derive(Clone)]
+pub struct Q12Inputs {
     /// Q12's `ΔO`, driving its `L⁻`.
-    pub q12_orders: InputHandle<OrderPriorityByNodeVector>,
+    pub orders: InputHandle<OrderPriorityByNodeVector>,
     /// Q12's `ΔL`, driving its `O⁺`.
-    pub q12_lines: InputHandle<Q12LineitemVector>,
+    pub lines: InputHandle<Q12LineitemVector>,
+}
+
+/// Q4's input handles.
+#[derive(Clone)]
+pub struct Q4Inputs {
     /// Q4's `ΔO`, which drives `D⁻`'s read of the join.
-    pub q4_orders: InputHandle<OrdersVector>,
+    pub orders: InputHandle<OrdersVector>,
     /// Q4's `ΔL`, whose late lines drive the aggregate.
-    pub q4_lines: InputHandle<Q4LineitemVector>,
+    pub lines: InputHandle<Q4LineitemVector>,
+}
+
+/// The circuit's input handles, one group per view of [`VIEWS`]: Q3's three driving deltas,
+/// Q12's two, and Q4's two. Each takes one whole driving delta, already indexed by its join key,
+/// a prefix of its trie path. The group of a view outside the set is `None`.
+#[derive(Clone)]
+pub struct TrieInputs {
+    pub q3: Option<Q3Inputs>,
+    pub q12: Option<Q12Inputs>,
+    pub q4: Option<Q4Inputs>,
 }
 
 impl TrieInputs {
     /// Hands one transaction's driving deltas to the circuit's one worker. `Input` emits them
-    /// on the transaction's next step.
+    /// on the transaction's next step. The deltas of a view outside the set (which
+    /// [`ColViews::collect`] leaves empty) are dropped.
     pub fn set(&self, deltas: DrivingDeltas, q12: Q12DrivingDeltas, q4: Q4DrivingDeltas) {
-        self.customers.set_for_worker(0, deltas.customers);
-        self.orders.set_for_worker(0, deltas.orders);
-        self.lines.set_for_worker(0, deltas.lines);
-        self.q12_orders.set_for_worker(0, q12.orders);
-        self.q12_lines.set_for_worker(0, q12.lines);
-        self.q4_orders.set_for_worker(0, q4.orders);
-        self.q4_lines.set_for_worker(0, q4.lines);
+        if let Some(inputs) = &self.q3 {
+            inputs.customers.set_for_worker(0, deltas.customers);
+            inputs.orders.set_for_worker(0, deltas.orders);
+            inputs.lines.set_for_worker(0, deltas.lines);
+        }
+        if let Some(inputs) = &self.q12 {
+            inputs.orders.set_for_worker(0, q12.orders);
+            inputs.lines.set_for_worker(0, q12.lines);
+        }
+        if let Some(inputs) = &self.q4 {
+            inputs.orders.set_for_worker(0, q4.orders);
+            inputs.lines.set_for_worker(0, q4.lines);
+        }
     }
 }
 
-/// The circuit's three views.
+/// The circuit's views of [`VIEWS`]; the stream of a view outside the set is `None`.
 pub struct Views {
-    pub v3: Stream<RootCircuit, OrdZSet<ViewTuple>>,
-    pub v12: Stream<RootCircuit, OrdZSet<ViewTuple12>>,
-    pub v4: Stream<RootCircuit, OrdZSet<ViewTuple4>>,
+    pub v3: Option<Stream<RootCircuit, OrdZSet<ViewTuple>>>,
+    pub v12: Option<Stream<RootCircuit, OrdZSet<ViewTuple12>>>,
+    pub v4: Option<Stream<RootCircuit, OrdZSet<ViewTuple4>>>,
 }
 
-/// Builds the joins in `circuit` and returns the input handles and the streams of `V3`, `V12`, and `V4`.
+/// Builds the joins of the views in [`VIEWS`] in `circuit` and returns their input handles and
+/// streams. `state` must scan exactly that set, or a join would read a part nobody collected.
 pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
-    let (customers_by_custkey, customers) = circuit.add_input_stream::<CustomerByCustkeyVector>();
-    let (orders_by_custkey, orders) = circuit.add_input_stream::<OrdersByCustkeyVector>();
-    let (lines_by_order, lines) = circuit.add_input_stream::<LineitemByCustkeyOrderkeyVector>();
-    let (q12_orders_by_node, q12_orders) = circuit.add_input_stream::<OrderPriorityByNodeVector>();
-    let (q12_lines_by_node, q12_lines) = circuit.add_input_stream::<Q12LineitemVector>();
-    let (q4_orders_by_node, q4_orders) = circuit.add_input_stream::<OrdersVector>();
-    let (q4_lines_by_node, q4_lines) = circuit.add_input_stream::<Q4LineitemVector>();
+    assert_eq!(
+        state.view_set(),
+        VIEWS,
+        "the circuit and the COL state maintain different sets of views"
+    );
+    // A view's inputs, each a stream for the joins and the handle for the driver.
+    let q3_streams = VIEWS.contains(ColView::V3).then(|| {
+        (
+            circuit.add_input_stream::<CustomerByCustkeyVector>(),
+            circuit.add_input_stream::<OrdersByCustkeyVector>(),
+            circuit.add_input_stream::<LineitemByCustkeyOrderkeyVector>(),
+        )
+    });
+    let q12_streams = VIEWS.contains(ColView::V12).then(|| {
+        (
+            circuit.add_input_stream::<OrderPriorityByNodeVector>(),
+            circuit.add_input_stream::<Q12LineitemVector>(),
+        )
+    });
+    let q4_streams = VIEWS.contains(ColView::V4).then(|| {
+        (
+            circuit.add_input_stream::<OrdersVector>(),
+            circuit.add_input_stream::<Q4LineitemVector>(),
+        )
+    });
 
     // Every operator that reads the index sits in one region, so a driver can tell the
     // pipeline from operators above a sort boundary, which keep their own ordinary traces.
     let (v3, v12, v4) = circuit.region(TRIE_PIPELINE_REGION, || {
         // `J` keeps `(custkey, orderkey)`: the node at which `V3` reads it.
-        let joined = join_orders_customers(
-            &orders_by_custkey,
-            &customers_by_custkey,
-            state.clone(),
-            |custkey, order, customer| {
-                Some((
-                    Tup2::new(custkey.0, order.0),
-                    Tup3::new(customer.0.clone(), order.1, order.2),
-                ))
-            },
-        );
-        let v12 = q12::join_lineitems_orders(
-            &q12_lines_by_node,
-            &q12_orders_by_node,
-            state.clone(),
-            |node, line, order| -> ViewTuple12 {
-                Tup5::new(node.1, line.0, order.0.clone(), line.4.clone(), line.3)
-            },
-        );
-        let v4 = q4::view_v4(
-            &q4_lines_by_node,
-            &q4_orders_by_node,
-            state.clone(),
-            |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
-        );
-        let v3 = join_lineitems_orders(
-            &lines_by_order,
-            &joined,
-            state,
-            |node, line, order| -> ViewTuple {
-                Tup9::new(
-                    node.0,
-                    order.0.clone(),
-                    node.1,
-                    order.1,
-                    order.2,
-                    line.0,
-                    line.1,
-                    line.2,
-                    line.3,
+        let joined =
+            q3_streams
+                .as_ref()
+                .map(|((customers_by_custkey, _), (orders_by_custkey, _), _)| {
+                    join_orders_customers(
+                        orders_by_custkey,
+                        customers_by_custkey,
+                        state.clone(),
+                        |custkey, order, customer| {
+                            Some((
+                                Tup2::new(custkey.0, order.0),
+                                Tup3::new(customer.0.clone(), order.1, order.2),
+                            ))
+                        },
+                    )
+                });
+        let v12 = q12_streams
+            .as_ref()
+            .map(|((orders_by_node, _), (lines_by_node, _))| {
+                q12::join_lineitems_orders(
+                    lines_by_node,
+                    orders_by_node,
+                    state.clone(),
+                    |node, line, order| -> ViewTuple12 {
+                        Tup5::new(node.1, line.0, order.0.clone(), line.4.clone(), line.3)
+                    },
+                )
+            });
+        let v4 = q4_streams
+            .as_ref()
+            .map(|((orders_by_node, _), (lines_by_node, _))| {
+                q4::view_v4(
+                    lines_by_node,
+                    orders_by_node,
+                    state.clone(),
+                    |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
+                )
+            });
+        let v3 = q3_streams.as_ref().zip(joined.as_ref()).map(
+            |((_, _, (lines_by_order, _)), joined)| {
+                join_lineitems_orders(
+                    lines_by_order,
+                    joined,
+                    state,
+                    |node, line, order| -> ViewTuple {
+                        Tup9::new(
+                            node.0,
+                            order.0.clone(),
+                            node.1,
+                            order.1,
+                            order.2,
+                            line.0,
+                            line.1,
+                            line.2,
+                            line.3,
+                        )
+                    },
                 )
             },
         );
         (v3, v12, v4)
     });
-    (
-        TrieInputs {
+    let inputs = TrieInputs {
+        q3: q3_streams.map(|((_, customers), (_, orders), (_, lines))| Q3Inputs {
             customers,
             orders,
             lines,
-            q12_orders,
-            q12_lines,
-            q4_orders,
-            q4_lines,
-        },
-        Views { v3, v12, v4 },
-    )
+        }),
+        q12: q12_streams.map(|((_, orders), (_, lines))| Q12Inputs { orders, lines }),
+        q4: q4_streams.map(|((_, orders), (_, lines))| Q4Inputs { orders, lines }),
+    };
+    (inputs, Views { v3, v12, v4 })
 }
 
 /// `V3` as the catalog registers it: the same record and relation as the generated circuit's.
@@ -332,26 +410,32 @@ serialize_table_record!(ViewRecord4[3]{
 
 const VIEW_SCHEMA_4: &str = r#"{"name":"v4","case_sensitive":false,"fields":[{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"o_orderpriority","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false}],"materialized":true}"#;
 
-/// Builds the circuit and registers `V3`, `V12`, and `V4` as materialized outputs, as the generated
-/// circuit does. Returns the catalog, which holds the three views, and the input handles.
+/// Builds the circuit and registers the views of [`VIEWS`] as materialized outputs, as the
+/// generated circuit does. Returns the catalog, which holds those views, and the input handles.
 pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, TrieInputs), Error> {
     let mut catalog = Catalog::new();
     let (inputs, views) = view(circuit, state);
-    catalog.register_materialized_output_zset_persistent::<_, ViewRecord>(
-        Some("q3-trie-view-circuit/v3"),
-        views.v3,
-        VIEW_SCHEMA,
-    );
-    catalog.register_materialized_output_zset_persistent::<_, ViewRecord12>(
-        Some("q3-trie-view-circuit/v12"),
-        views.v12,
-        VIEW_SCHEMA_12,
-    );
-    catalog.register_materialized_output_zset_persistent::<_, ViewRecord4>(
-        Some("q3-trie-view-circuit/v4"),
-        views.v4,
-        VIEW_SCHEMA_4,
-    );
+    if let Some(v3) = views.v3 {
+        catalog.register_materialized_output_zset_persistent::<_, ViewRecord>(
+            Some("q3-trie-view-circuit/v3"),
+            v3,
+            VIEW_SCHEMA,
+        );
+    }
+    if let Some(v12) = views.v12 {
+        catalog.register_materialized_output_zset_persistent::<_, ViewRecord12>(
+            Some("q3-trie-view-circuit/v12"),
+            v12,
+            VIEW_SCHEMA_12,
+        );
+    }
+    if let Some(v4) = views.v4 {
+        catalog.register_materialized_output_zset_persistent::<_, ViewRecord4>(
+            Some("q3-trie-view-circuit/v4"),
+            v4,
+            VIEW_SCHEMA_4,
+        );
+    }
     Ok((catalog, inputs))
 }
 

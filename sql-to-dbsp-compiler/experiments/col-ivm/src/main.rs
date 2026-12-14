@@ -11,6 +11,7 @@ mod reconstruction;
 mod run_counts;
 #[cfg(test)]
 mod verification;
+mod views;
 mod window_memory;
 mod workload;
 
@@ -66,6 +67,7 @@ use merged_index_col::q4::Q4DrivingDeltas;
 use reconstruction::{ManualIndex, OrphanLines};
 use serde_json::{json, Value};
 use size_of::SizeOf;
+use views::View;
 
 // The generated circuit crates define no allocator, because a binary links only one. These
 // are the definitions that the compiler emits at the top of every generated circuit.
@@ -336,7 +338,9 @@ enum DeleteStyle {
 
 /// The JSON input streams of one circuit's three tables.
 struct Inputs {
-    customers: Box<dyn dbsp_adapters::DeCollectionStream>,
+    /// `None` in a native view circuit whose views read no customer (a build without `V3`): the
+    /// compiler drops a table that no view uses, so that circuit has no Customer input.
+    customers: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
     orders: Box<dyn dbsp_adapters::DeCollectionStream>,
     lines: Box<dyn dbsp_adapters::DeCollectionStream>,
     deletes: DeleteStyle,
@@ -344,15 +348,26 @@ struct Inputs {
 
 impl Inputs {
     fn new(catalog: &impl CircuitCatalog, deletes: DeleteStyle) -> Result<Self> {
+        let optional_input =
+            |name: &str| -> Result<Option<Box<dyn dbsp_adapters::DeCollectionStream>>> {
+                catalog
+                    .input_collection_handle(&SqlIdentifier::from(name))
+                    .map(|input| {
+                        Ok(input
+                            .handle
+                            .configure_deserializer(RecordFormat::Json(Default::default()))?)
+                    })
+                    .transpose()
+            };
         let input = |name: &str| -> Result<Box<dyn dbsp_adapters::DeCollectionStream>> {
-            Ok(catalog
-                .input_collection_handle(&SqlIdentifier::from(name))
-                .with_context(|| format!("missing input {name}"))?
-                .handle
-                .configure_deserializer(RecordFormat::Json(Default::default()))?)
+            optional_input(name)?.with_context(|| format!("missing input {name}"))
         };
         Ok(Self {
-            customers: input("CUSTOMER")?,
+            // The base circuit has every table; a view circuit has those its views read.
+            customers: match deletes {
+                DeleteStyle::ByKey => Some(input("CUSTOMER")?),
+                DeleteStyle::WholeRow => optional_input("CUSTOMER")?,
+            },
             orders: input("ORDERS")?,
             lines: input("LINEITEM")?,
             deletes,
@@ -383,7 +398,10 @@ impl Inputs {
             (true, DeleteStyle::ByKey) => row.json(),
             (true, DeleteStyle::WholeRow) => row.view_json(),
         };
-        Self::submit(&mut *self.customers, json, insert)
+        match self.customers.as_deref_mut() {
+            Some(customers) => Self::submit(customers, json, insert),
+            None => Ok(()),
+        }
     }
     fn order(&mut self, row: &Order, insert: bool) -> Result<()> {
         let json = match (self.whole_row(insert), self.deletes) {
@@ -402,7 +420,9 @@ impl Inputs {
         Self::submit(&mut *self.lines, json, insert)
     }
     fn flush(&mut self) {
-        self.customers.flush();
+        if let Some(customers) = self.customers.as_deref_mut() {
+            customers.flush();
+        }
         self.orders.flush();
         self.lines.flush();
     }
@@ -508,7 +528,7 @@ impl Pipeline {
     #[cfg_attr(not(feature = "merged-index"), allow(unused_variables))]
     fn new(config: CircuitConfig, index_prefix_filter: bool) -> Result<Self> {
         #[cfg(feature = "merged-index")]
-        let q3_state = ColViews::default();
+        let q3_state = ColViews::new(q3_trie_view_circuit::VIEWS);
         let base_constructor = CircuitConstructor::new(|circuit: &mut RootCircuit| {
             q3_base_circuit::circuit::SqlCircuit::build(circuit).map_err(anyhow::Error::from)
         });
@@ -911,15 +931,15 @@ fn transact_inner(
     let verification_started = Instant::now();
     let before = state
         .as_ref()
-        .map(|state| state.evaluate())
+        .map(|state| views::evaluate_built(View::V3, state, Reference::evaluate))
         .unwrap_or_default();
     let before_q12 = state
         .as_ref()
-        .map(|state| state.evaluate_q12())
+        .map(|state| views::evaluate_built(View::V12, state, Reference::evaluate_q12))
         .unwrap_or_default();
     let before_q4 = state
         .as_ref()
-        .map(|state| state.evaluate_q4())
+        .map(|state| views::evaluate_built(View::V4, state, Reference::evaluate_q4))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -1112,24 +1132,33 @@ fn transact_inner(
     if let (Some(state), Some(change)) = (state.as_deref_mut(), reference_change) {
         // Reference maintenance belongs exclusively to independent validation.
         update_reference(state, change);
-        let after = state.evaluate();
-        let after_q12 = state.evaluate_q12();
-        let after_q4 = state.evaluate_q4();
-        let (positive, negative) = check_view(pipeline, "V3", &before, &after)?;
-        *stats.delta_positive.get_or_insert(0) += positive;
-        *stats.delta_negative.get_or_insert(0) += negative;
-        stats.view_rows = Some(after.values().sum());
-        let (positive, negative) = check_view(pipeline, "V12", &before_q12, &after_q12)?;
-        *stats.v12_delta_positive.get_or_insert(0) += positive;
-        *stats.v12_delta_negative.get_or_insert(0) += negative;
-        stats.v12_view_rows = Some(after_q12.values().sum());
-        let (positive, negative) = check_view(pipeline, "V4", &before_q4, &after_q4)?;
-        *stats.v4_delta_positive.get_or_insert(0) += positive;
-        *stats.v4_delta_negative.get_or_insert(0) += negative;
-        stats.v4_view_rows = Some(after_q4.values().sum());
+        // A view outside the build's set is neither evaluated nor checked.
+        if View::V3.is_built() {
+            let after = state.evaluate();
+            let (positive, negative) = check_view(pipeline, View::V3.name(), &before, &after)?;
+            *stats.delta_positive.get_or_insert(0) += positive;
+            *stats.delta_negative.get_or_insert(0) += negative;
+            stats.view_rows = Some(after.values().sum());
+        }
+        if View::V12.is_built() {
+            let after_q12 = state.evaluate_q12();
+            let (positive, negative) =
+                check_view(pipeline, View::V12.name(), &before_q12, &after_q12)?;
+            *stats.v12_delta_positive.get_or_insert(0) += positive;
+            *stats.v12_delta_negative.get_or_insert(0) += negative;
+            stats.v12_view_rows = Some(after_q12.values().sum());
+        }
+        if View::V4.is_built() {
+            let after_q4 = state.evaluate_q4();
+            let (positive, negative) =
+                check_view(pipeline, View::V4.name(), &before_q4, &after_q4)?;
+            *stats.v4_delta_positive.get_or_insert(0) += positive;
+            *stats.v4_delta_negative.get_or_insert(0) += negative;
+            stats.v4_view_rows = Some(after_q4.values().sum());
+        }
     } else {
         let cleanup_started = Instant::now();
-        for name in VIEWS {
+        for name in views::names() {
             let output = pipeline
                 .view
                 .catalog
@@ -1146,9 +1175,6 @@ fn transact_inner(
     }
     Ok(())
 }
-
-/// The view circuit's output views, in the order the report and the transcripts list them.
-const VIEWS: [&str; 3] = ["V3", "V12", "V4"];
 
 /// Checks one view's emitted delta and materialized state against the independent join
 /// (`before` and `after` are the reference's evaluation of that view around the transaction).
@@ -1767,6 +1793,19 @@ struct ImageSettings {
     /// existed have none.
     #[serde(default)]
     index_prefix_filter: bool,
+    /// The views the image's circuits maintain (a build-time set, decision of 2026-12-14); a
+    /// checkpoint restores only into the same circuits. Images written before the set existed
+    /// hold every view.
+    #[serde(default = "every_view_name")]
+    views: Vec<String>,
+}
+
+/// The `views` of an image written before the view set existed: all of them.
+fn every_view_name() -> Vec<String> {
+    View::ALL
+        .iter()
+        .map(|view| view.name().to_owned())
+        .collect()
 }
 
 impl ImageSettings {
@@ -1777,7 +1816,24 @@ impl ImageSettings {
             front_code_byte_keys: config.front_code_byte_keys,
             elide_value_headers: config.elide_value_headers,
             index_prefix_filter: config.index_prefix_filter,
+            views: views::names().into_iter().map(str::to_owned).collect(),
         }
+    }
+
+    /// Fails unless these settings, an image's, are the `wanted` ones, a refresh's.
+    fn check_against(&self, wanted: &ImageSettings) -> Result<()> {
+        // The views come first: an image of another set is the commonest mismatch.
+        if self.views != wanted.views {
+            bail!(
+                "the image holds the views {:?}, but this build maintains {:?}",
+                self.views,
+                wanted.views
+            );
+        }
+        if self != wanted {
+            bail!("the image was written with {self:?}, but this refresh runs with {wanted:?}");
+        }
+        Ok(())
     }
 }
 
@@ -1826,14 +1882,7 @@ impl ImageManifest {
 
     /// Fails unless the image was loaded with the settings that `config` refreshes with.
     fn check(&self, config: &Config) -> Result<()> {
-        let wanted = ImageSettings::of(config);
-        if self.settings != wanted {
-            bail!(
-                "the image was written with {:?}, but this refresh runs with {wanted:?}",
-                self.settings
-            );
-        }
-        Ok(())
+        self.settings.check_against(&ImageSettings::of(config))
     }
 }
 
@@ -2451,12 +2500,13 @@ fn finish_loading(
 /// A loaded pipeline and a pipeline reopened from an image both need it before their first
 /// refresh: after a restore, the output snapshots are empty until a transaction runs.
 fn republish(pipeline: &mut Pipeline, base: &mut workload::BaseState) -> Result<()> {
+    let view_names = views::names();
     for (stage, names) in [
         (
             &pipeline.base,
             ["CUSTOMER", "ORDERS", "LINEITEM"].as_slice(),
         ),
-        (&pipeline.view, VIEWS.as_slice()),
+        (&pipeline.view, view_names.as_slice()),
     ] {
         for name in names {
             let output = stage
@@ -2491,15 +2541,13 @@ fn republish(pipeline: &mut Pipeline, base: &mut workload::BaseState) -> Result<
     #[cfg(feature = "merged-index")]
     finish?;
     *base = pipeline.take_base_state()?;
+    let drained_views: Vec<&str> = view_names.iter().copied().chain(["ERROR_VIEW"]).collect();
     for (stage, names) in [
         (
             &pipeline.base,
             ["CUSTOMER", "ORDERS", "LINEITEM", "ERROR_VIEW"].as_slice(),
         ),
-        (
-            &pipeline.view,
-            [VIEWS[0], VIEWS[1], "ERROR_VIEW"].as_slice(),
-        ),
+        (&pipeline.view, drained_views.as_slice()),
     ] {
         for name in names {
             // The reconstructed build's view circuit has no `ERROR_VIEW`.
@@ -2657,7 +2705,7 @@ fn upkeep_reads_json(reads: &RunReads) -> Result<Value> {
 /// relations from the base circuit and `V3` from the view circuit.
 fn storage_evidence(base: &workload::BaseState, pipeline: &Pipeline) -> Result<Value> {
     let mut evidence = base.storage_evidence();
-    for view in VIEWS {
+    for view in views::names() {
         let reader = pipeline
             .view
             .catalog
@@ -3205,7 +3253,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let storage_evidence = if config.verify {
         let mut evidence = base.storage_evidence();
-        for view in VIEWS {
+        for view in views::names() {
             evidence.insert(
                 view.into(),
                 json!({"unavailable": format!("validation consumed the {view} output snapshot")}),
@@ -3316,6 +3364,8 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     });
     // Beside the macro above, which is at its recursion limit.
     report["sequence"]["reader_counts"] = sequence_reader_counts;
+    // The build's view set (decision of 2026-12-14): the runner checks it against its request.
+    report["configuration"]["views"] = json!(views::names());
     report["sequence"]
         .as_object_mut()
         .context("sequence is an object")?

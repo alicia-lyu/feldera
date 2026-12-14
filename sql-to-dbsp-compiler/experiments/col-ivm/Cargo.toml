@@ -8,6 +8,13 @@ publish = false
 
 [features]
 merged-index = ["dep:merged-index-col", "dep:crossbeam", "dep:q3-trie-view-circuit"]
+# The views the program maintains in both modes, a build-time set (decision of 2026-12-14): `view-vN`
+# is the view `VN` of `q3.sql`. The native circuit must have been generated for the same set
+# (`generate.sh --views`); the reconstructed circuit and scan take the features forwarded here.
+default = ["view-v3", "view-v12", "view-v4"]
+view-v3 = ["q3-trie-view-circuit?/view-v3"]
+view-v12 = ["q3-trie-view-circuit?/view-v12"]
+view-v4 = ["q3-trie-view-circuit?/view-v4"]
 
 [dependencies]
 anyhow = "1"
@@ -27,7 +34,7 @@ feldera-types = { path = "../../../crates/feldera-types" }
 feldera-macros = { path = "../../../crates/feldera-macros" }
 paste = "1"
 q3-base-circuit = { path = "q3-base-circuit" }
-q3-trie-view-circuit = { path = "q3-trie-view-circuit", optional = true }
+q3-trie-view-circuit = { path = "q3-trie-view-circuit", optional = true, default-features = false }
 q3-view-circuit = { path = "q3-view-circuit" }
 rkyv = { version = "0.7", default-features = false, features = ["std", "size_64"] }
 serde = { version = "1", features = ["derive"] }

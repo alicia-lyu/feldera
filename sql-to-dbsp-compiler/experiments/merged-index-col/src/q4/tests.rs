@@ -2,10 +2,14 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use super::*;
 use crate::{
-    build_batch, col_transaction::ColTransaction, col_views::Collection, prefix_custkey_orderkey,
-    q12::Q12Query, q3::Q3Query, LineitemByCustkeyOrderkeyLinenumberKey,
-    LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
-    OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    build_batch,
+    col_transaction::ColTransaction,
+    col_views::{ColView, Collection, NamedReaderCounts, ViewSet},
+    prefix_custkey_orderkey,
+    q12::Q12Query,
+    q3::Q3Query,
+    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
+    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
 };
 use dbsp::{
     circuit::CircuitConfig,
@@ -805,4 +809,99 @@ fn the_collection_has_one_part_per_query() {
     assert_eq!(tuples(&q12.lines).len(), 3);
     assert_eq!(tuples(&q4.lines).len(), 3);
     state.finish().unwrap();
+}
+
+/// The seven driving deltas of a collection, by view, as printed rows.
+fn driving_rows(collection: &Collection) -> Vec<(ColView, String)> {
+    vec![
+        (
+            ColView::V3,
+            format!("{:?}", tuples(&collection.q3.customers)),
+        ),
+        (ColView::V3, format!("{:?}", tuples(&collection.q3.orders))),
+        (ColView::V3, format!("{:?}", tuples(&collection.q3.lines))),
+        (
+            ColView::V12,
+            format!("{:?}", tuples(&collection.q12.orders)),
+        ),
+        (ColView::V12, format!("{:?}", tuples(&collection.q12.lines))),
+        (ColView::V4, format!("{:?}", tuples(&collection.q4.orders))),
+        (ColView::V4, format!("{:?}", tuples(&collection.q4.lines))),
+    ]
+}
+
+/// Collects the worked transaction in a state of `views`. Returns the driving deltas and the
+/// reader counts of that state.
+fn collect_worked(views: ViewSet) -> (Vec<(ColView, String)>, Vec<NamedReaderCounts>) {
+    let (old, dlt) = worked_old_and_dlt();
+    let state = ColViews::new(views);
+    assert_eq!(state.view_set(), views);
+    state.enable_contract_check();
+    state.publish(source(vec![old]), run(dlt)).unwrap();
+    let collection = state.collect(Pass::Seek).unwrap();
+    let counts = state.reader_counts().unwrap();
+    state.finish().unwrap();
+    (driving_rows(&collection), counts)
+}
+
+/// A state of some of the views scans only their queries (user decision of 2026-12-14): the
+/// other queries' parts of the collection are empty, the views' own parts and reader counts are
+/// those of a state of every view, and the reader counts name only the views of the set.
+#[test]
+fn a_subset_of_the_views_collects_only_its_own_parts() {
+    let (whole, whole_counts) = collect_worked(ViewSet::ALL);
+    for view in ColView::ALL {
+        assert!(
+            whole
+                .iter()
+                .any(|(owner, rows)| *owner == view && rows != "[]"),
+            "{view:?} has no driving rows in the worked transaction"
+        );
+    }
+    for mask in 1u8..8 {
+        let views = ColView::ALL
+            .iter()
+            .enumerate()
+            .fold(ViewSet::NONE, |set, (position, view)| {
+                set.with(*view, mask >> position & 1 == 1)
+            });
+        let (rows, counts) = collect_worked(views);
+        for ((view, rows), (_, whole_rows)) in rows.iter().zip(&whole) {
+            if views.contains(*view) {
+                assert_eq!(rows, whole_rows, "{views:?}: the part of {view:?}");
+            } else {
+                assert_eq!(rows, "[]", "{views:?}: {view:?} is not in the set");
+            }
+        }
+        let expected: Vec<_> = whole_counts
+            .iter()
+            .filter(|named| views.iter().any(|view| view.name() == named.view))
+            .copied()
+            .collect();
+        assert_eq!(counts, expected, "{views:?}: reader counts");
+    }
+}
+
+#[test]
+fn view_sets_name_their_views() {
+    let set = ViewSet::NONE
+        .with(ColView::V12, true)
+        .with(ColView::V4, false);
+    assert!(set.contains(ColView::V12) && !set.contains(ColView::V4));
+    assert!(set.contains_name("V12"));
+    for absent in ["V3", "V4", "V10", "v12", ""] {
+        assert!(!set.contains_name(absent), "{absent:?}");
+    }
+    assert_eq!(set.iter().collect::<Vec<_>>(), vec![ColView::V12]);
+    assert!(ViewSet::NONE.is_empty() && !set.is_empty());
+    assert_eq!(ViewSet::ALL.iter().collect::<Vec<_>>(), ColView::ALL);
+    assert!(ColView::ALL
+        .iter()
+        .all(|view| ViewSet::ALL.contains_name(view.name())));
+}
+
+#[test]
+#[should_panic(expected = "at least one view")]
+fn a_state_of_no_views_is_refused() {
+    let _ = ColViews::new(ViewSet::NONE);
 }

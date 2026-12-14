@@ -145,8 +145,17 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
 5. **Native.** One more `CREATE MATERIALIZED VIEW` in the native view circuit's SQL. Its tables widen to the union of the views' columns, not to all of the index's. Regenerate with `generate.sh`.
 6. **The driver.** A row type (`Q3Row`, `Q12Row`) and a reference evaluator per view. The checks, `republish`, and the transcripts name each view; a transcript entry is one object per view.
 7. **A non-join operator reads the index too** (Q4 is the example, [decisions.md](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator)). A view whose plan has an aggregate or an `EXISTS` keeps DBSP's operators, and the readers supply their traces' state: for `aggregate_linear`, `dyn_aggregate_linear_with_snapshot_readers` takes a reader of the input integral after the step and one of the output integral before it ([crates/dbsp/CLAUDE.md](../../../crates/dbsp/CLAUDE.md#aggregate-with-supplied-snapshot-readers)). The readers are built by the hook (`PARTNER_STREAM = None`), because the state is a function of an entry's children, known only after its last child: the hook opens the parent at its position, counts at each child, and closes it at the next parent, the next group, or `ColQuery::finish`. The readers follow workflow steps 2 to 5; `V4`'s are in `CIRCUIT.md`'s [V4 section](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md#v4-native).
-8. **Measurement.** The views run in one transaction, so the view phase is one figure (`views_ms`). Only the per-reader counters (`ReaderCounts`: `requests`, `entries_filtered`, `keys_kept`, `values_taken`) split by view. Bump the measurement version, say what changed in the image sources, and note that results of earlier versions do not compare directly. Each view joins the one transaction, so `views_ms` grows with every query and no single view's cost can be read from it; how to isolate one is an open question (below).
+8. **Measurement.** The views run in one transaction, so the view phase is one figure (`views_ms`). Only the per-reader counters (`ReaderCounts`: `requests`, `entries_filtered`, `keys_kept`, `values_taken`) split by view. Bump the measurement version, say what changed in the image sources, and note that results of earlier versions do not compare directly. Each view joins the one transaction, so `views_ms` grows with every query and no single view's cost can be read from it. One view's cost is the full set against the set without it, from a build-time view set (item 10, [decided 2026-12-14](decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set)).
 9. **Tables outside the index** (decided 2026-12-09, [pipeline-boundary.md](pipeline-boundary.md)). The scan session maintains the view's trie pipeline `W` and emits `ΔW` in trie order; `ΔW` is re-indexed on the off-trie key, and every operator and trace above that boundary is DBSP's own. No off-trie join enters the pipeline, and no hook looks rows up in a separate index. `W`'s trace and the separate indexes count as view state above the boundary.
+10. **The view set** (decided 2026-12-14, [decisions.md](decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set)). The program is built with a chosen subset of its views, the same in both modes, and a view's marginal cost is the full set against the set without it, each with its own images. A runtime switch was rejected: native's view circuit is generated from `q3.sql` as one unit, a checkpoint restores only into the same circuit, and a reconstructed mode may keep stock state of its own. A view is one more entry in the set:
+
+    - `q3.sql` lists the views, and its order is the canonical one; `generate.sh --views LIST` generates the native circuit for a subset and records it as `VIEWS`.
+    - The COL library gets a `ColView` variant and its query in `ColViews::collect`, which scans only the chosen queries (`ViewSet`); the hand-written circuit gets a feature `view-vN` and its branch of `view`.
+    - The driver gets one `View` entry and one feature in `Cargo.toml`. Everything else (checks, transcripts, the report, `republish`) follows `views::built()`, and the generated circuit, the circuit's features and the driver's must agree or the build fails.
+    - Images record their set (`ImageSettings.views`) and reports give `configuration.views`; `measure.py --views` builds and checks them.
+    - `verify.sh` keeps every stage on the full set and adds one that builds the set without the last view (`DROPPED_VIEW`) and compares its transcripts with the full set's; the new view becomes `DROPPED_VIEW`.
+
+    The Q3 program's instance is in [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md#the-view-set).
 
 ## Open questions
 
@@ -154,9 +163,11 @@ These are not decided. Record each answer in [decisions.md](decisions.md), or in
 own decision log if it is driver-specific.
 
 - Whether MI_P's measurement shares code with the Q3 driver. (Its index crate is `merged-index-p/`, and its first query is Q14: decision of 2026-11-19. Its readers live in that crate, on DBSP's generic `merged_index::transaction`; its Q14 view circuit and correctness driver, are in `q14-ivm-baseline/`: decisions of 2026-11-20.)
-- How to measure one view's cost when every view runs in one transaction (`views_ms` covers
-  `V3`, `V12`, and `V4`): a switch that disables a view, or a build from an earlier version.
-  The user's to decide, best before COL's fourth view ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#pending-linux-campaign), Pending item 2).
+- Decided 2026-12-14: a build-time view set. How to measure one view's cost when every view
+  runs in one transaction (`views_ms` covers `V3`, `V12`, and `V4`): build the program with a chosen
+  subset of the views in both modes, and take the full set against the set without the view
+  ([decisions.md](decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set), [mechanics](#mechanics) item 10,
+  [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#measuring-one-views-cost)).
 - How an aggregation on a key of the trie (Q17's `A`) or an antijoin (Q16) reads the index. An
   `EXISTS` aggregate does (`V4`, decision of 2026-12-08), through hook-built readers; Q17's average
   and Q16's antijoin are not built. The appendix's last section also proposes storing such
