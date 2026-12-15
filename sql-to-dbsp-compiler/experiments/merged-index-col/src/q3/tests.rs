@@ -449,13 +449,13 @@ fn joined_orders_are_read_at_the_customer_and_order_of_the_request() {
         ]
     );
     // The order `(2, 21)` has a row in `ΔJ` too (it is in `ΔC`'s customer), and
-    // is requested, but holds no line item.
+    // is requested, but holds no line item: the read at its key is empty.
     let with_empty = delta(vec![(
         Tup2(2, 21),
         Tup3(SqlString::from("x"), Date::from_days(10), 7),
         1,
     )]);
-    assert!(tuples(&state_with_lines.lineitems_before(&with_empty).unwrap()).len() == 2);
+    assert!(tuples(&state_with_lines.lineitems_before(&with_empty).unwrap()).is_empty());
     // `(2, 22)` has a line item but no order: `ΔJ` has no row there, so a
     // request for it is outside `L⁻`'s requests.
     let stray = delta(vec![(
@@ -1128,7 +1128,7 @@ fn the_contract_check_is_off_unless_enabled() {
         .unwrap();
     state.collect(Pass::Seek).unwrap();
     let outside = delta(vec![(Tup1(9), Tup3(90, Date::from_days(0), 0), 1)]);
-    let (result, _, other) = run_reads_of(|| state.customers_after(&outside));
+    let (result, _, other) = run_reads_of(|| state.chain_customers_after(&outside));
     assert!(tuples(&result.unwrap()).is_empty());
     // Nothing of the delta was read under any owner.
     assert_eq!(other, RunReads::default());
@@ -1140,7 +1140,7 @@ fn the_contract_check_is_off_unless_enabled() {
         .unwrap();
     checked.collect(Pass::Seek).unwrap();
     assert!(checked
-        .customers_after(&outside)
+        .chain_customers_after(&outside)
         .unwrap_err()
         .contains("outside the requests"));
 }

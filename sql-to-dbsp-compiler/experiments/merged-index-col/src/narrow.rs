@@ -215,6 +215,31 @@ impl NarrowDeltas for Collection {
     }
 }
 
+/// A partner snapshot at the keys of `delta`, with each row taken to a view's own columns. A
+/// shared reader's partner batch holds the rows that every consumer requested, and the join of one
+/// view reads it at its own delta's keys only; this is that read, so a check or a test sees what
+/// the view's join sees.
+pub fn narrow_at<K: DBData, V: DBData, DV: DBData, K2: DBData, V2: DBData>(
+    snapshot: &SpineSnapshot<OrdIndexedZSet<K, V>>,
+    delta: &SpineSnapshot<OrdIndexedZSet<K, DV>>,
+    row: impl Fn(&K, &V) -> (K2, V2),
+) -> SpineSnapshot<OrdIndexedZSet<K2, V2>> {
+    let keys: std::collections::BTreeSet<K> =
+        rows(delta).into_iter().map(|(key, ..)| key).collect();
+    let batch = OrdIndexedZSet::from_tuples(
+        (),
+        rows(snapshot)
+            .into_iter()
+            .filter(|(key, ..)| keys.contains(key))
+            .map(|(key, value, weight)| {
+                let (key, value) = row(&key, &value);
+                Tup2(Tup2(key, value), weight)
+            })
+            .collect(),
+    );
+    TypedBatch::new(batch.into_inner().into_ro_snapshot())
+}
+
 /// A partner snapshot with each row taken to a view's own columns.
 pub fn narrow_snapshot<K: DBData, V: DBData, K2: DBData, V2: DBData>(
     snapshot: &SpineSnapshot<OrdIndexedZSet<K, V>>,
@@ -292,7 +317,7 @@ impl NarrowQ3 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<CustomerByCustkeyVector>, String> {
         let after = self.chain_customers_after(delta)?;
-        Ok(narrow_snapshot(&after, |key, value| {
+        Ok(narrow_at(&after, delta, |key, value| {
             (*key, q3_customer(value))
         }))
     }
@@ -309,7 +334,7 @@ impl NarrowQ3 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
     ) -> Result<SpineSnapshot<JoinedByCustkeyOrderkeyVector>, String> {
         let joined = self.chain_joined_orders_after(delta)?;
-        Ok(narrow_snapshot(&joined, |key, value| {
+        Ok(narrow_at(&joined, delta, |key, value| {
             (*key, q3_joined(value))
         }))
     }
@@ -319,7 +344,9 @@ impl NarrowQ3 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
     ) -> Result<SpineSnapshot<LineitemByCustkeyOrderkeyVector>, String> {
         let lines = self.lines_before(delta)?;
-        Ok(narrow_snapshot(&lines, |key, value| (*key, q3_line(value))))
+        Ok(narrow_at(&lines, delta, |key, value| {
+            (*key, q3_line(value))
+        }))
     }
 }
 
@@ -349,7 +376,7 @@ impl NarrowQ10 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<Q10CustomerVector>, String> {
         let after = self.chain_customers_after(delta)?;
-        Ok(narrow_snapshot(&after, |key, value| {
+        Ok(narrow_at(&after, delta, |key, value| {
             (*key, q10_customer(value))
         }))
     }
@@ -359,7 +386,7 @@ impl NarrowQ10 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<Q10OrdersVector>, String> {
         let orders = self.chain_orders_before(delta)?;
-        Ok(narrow_snapshot(&orders, |key, value| {
+        Ok(narrow_at(&orders, delta, |key, value| {
             (*key, Tup2(value.0, value.1))
         }))
     }
@@ -369,7 +396,7 @@ impl NarrowQ10 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
     ) -> Result<SpineSnapshot<Q10JoinedVector>, String> {
         let joined = self.chain_joined_orders_after(delta)?;
-        Ok(narrow_snapshot(&joined, |key, value| {
+        Ok(narrow_at(&joined, delta, |key, value| {
             (*key, q10_joined(value))
         }))
     }
@@ -379,7 +406,7 @@ impl NarrowQ10 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
     ) -> Result<SpineSnapshot<Q10LineVector>, String> {
         let lines = self.lines_before(delta)?;
-        Ok(narrow_snapshot(&lines, |key, value| {
+        Ok(narrow_at(&lines, delta, |key, value| {
             (*key, q10_line(value))
         }))
     }
@@ -425,7 +452,7 @@ impl NarrowQ12 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<OrderNode, V>>,
     ) -> Result<SpineSnapshot<OrderPriorityByNodeVector>, String> {
         let orders = self.orders_after(delta)?;
-        Ok(narrow_snapshot(&orders, |key, value| {
+        Ok(narrow_at(&orders, delta, |key, value| {
             (*key, Tup1(value.1.clone()))
         }))
     }
@@ -435,7 +462,7 @@ impl NarrowQ12 for ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<OrderNode, V>>,
     ) -> Result<SpineSnapshot<Q12LineitemVector>, String> {
         let lines = self.lines_before(delta)?;
-        Ok(narrow_snapshot(&lines, |key, value| {
+        Ok(narrow_at(&lines, delta, |key, value| {
             (*key, q12_line(value))
         }))
     }
@@ -471,7 +498,10 @@ impl NarrowQ4 for ColViews {
         &self,
         delta: &SpineSnapshot<OrdIndexedZSet<OrderNode, V>>,
     ) -> Result<SpineSnapshot<OrdersVector>, String> {
-        self.orders_after(delta)
+        let orders = self.orders_after(delta)?;
+        Ok(narrow_at(&orders, delta, |key, value| {
+            (*key, value.clone())
+        }))
     }
 }
 

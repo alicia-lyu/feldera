@@ -4594,9 +4594,10 @@ mod reconstructed_tests {
         );
         assert!(!graph.contains("shard_accumulate_trace"));
         assert!(graph.contains("JoinTrace"));
-        // The six joins read their partners from readers: `J`, `V3`'s, `V12`'s, `V4`'s, and
-        // `V10`'s two (`J` and `W`), and `V4`'s aggregate reads its two integrals from readers.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 6);
+        // The four joins read their partners from readers: the chain's two, which `V3` and `V10`
+        // share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, and `V4`'s; `V4`'s aggregate reads its
+        // two integrals from readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 4);
         assert_eq!(
             graph
                 .matches("aggregate_linear_with_snapshot_readers")

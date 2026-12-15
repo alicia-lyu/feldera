@@ -14,16 +14,20 @@
 //! `J` keeps `(custkey, orderkey)`.
 //!
 //! **(A2) Complete deltas.** The inputs are the transaction's `Dlt`: the driver sets the
-//! readers' `Dlt` batches (the `driving` field that [`ColViews::collect`] returns) into three input handles of
-//! DBSP's `Input` operator, as native mode feeds its own, every row at its full trie path. The joins are the
-//! snapshot-reader joins of `merged_index_col::q3`, so the four partner reads are
+//! transaction's driving deltas (the `driving` field that [`ColViews::collect`] returns) into three
+//! input handles of DBSP's `Input` operator, as native mode feeds its own, every row at its full
+//! trie path and with the union of the views' columns (one delta for each relation, whatever the
+//! views; `view-sharing.md`). A join on a prefix of the path re-keys with `map_index`, which is
+//! stateless, inside the pipeline's region, and each view takes its own columns out there too. The
+//! joins are the snapshot-reader joins of `merged_index_col::q3`, so the four partner reads are
 //! `C⁺`, `O⁻`, `J⁺`, and `L⁻`; only their keys differ from the generated circuit's.
 //!
 //! `V3`'s output columns and JSON match the generated circuit's (`q3.sql`).
 //!
 //! The same circuit maintains Q12's view `V12 = Orders ⋈ σ(Lineitem)` from the same scan: one
 //! join of `ΔL` and `ΔO` on `(custkey, orderkey)`, with `O⁺` and `L⁻` read from the index
-//! (`merged_index_col::q12`). σ, Q12's predicate that uses no substitution parameter, is applied
+//! (`merged_index_col::q12`); both readers are shared with other views, and the join takes `V12`'s
+//! columns out of their rows. σ, Q12's predicate that uses no substitution parameter, is applied
 //! below that join. `V12` has no customer column, so an order that only changes customer nets to
 //! zero. `V12`'s columns and JSON match the generated circuit's (`q3.sql`).
 //!
@@ -35,8 +39,9 @@
 //!
 //! The same circuit maintains Q10's view `V10 = σ(Lineitem) ⋈ Orders ⋈ Customer ⋈ Nation`, the
 //! first view with a table outside the merged index (`pipeline-boundary.md`). Its trie pipeline
-//! is the two snapshot-reader joins of `merged_index_col::q10`, `J = O ⋈ C` and `W = σ(L) ⋈ J`,
-//! which emit `ΔW` in trie order. Above a sort boundary, in stock DBSP, `ΔW` is re-indexed on
+//! is the chain that `V3` runs, `J = O ⋈ C` and `W = L ⋈ J` (`merged_index_col::q3`), shared by
+//! the two views: `V3` projects `ΔW`, and `V10` takes σ over it. `ΔW` is emitted in trie order.
+//! With `V10` alone, the chain gates `ΔL` by σ, as `J⁺`'s request filter does. Above a sort boundary, in stock DBSP, `ΔW` is re-indexed on
 //! `c_nationkey` and joined to Nation by an index nested-loop join: `stream_join` of `ΔW` with
 //! Nation's integral. The other delta term, `W⁻ ⋈ ΔN`, is zero because Nation is assumed
 //! unchanging (TPC-H fixes it at 25 rows; user decision of 2026-12-14), so no integral of `W`
@@ -45,7 +50,7 @@
 //! Nation's delta goes straight to its input handle, never through the index. `V10`'s columns and
 //! JSON match the generated circuit's (`q3.sql`).
 //!
-//! The operators that read the index (the six snapshot-reader joins and `V4`'s aggregate) are
+//! The operators that read the index (the four snapshot-reader joins and `V4`'s aggregate) are
 //! built inside one named DBSP region, [`TRIE_PIPELINE_REGION`]. The region groups nodes for the
 //! graph profile only, and does not change evaluation. It marks the boundary below which no
 //! operator keeps a trace of its own: the driver's guard checks that no trace lies inside it
@@ -70,14 +75,14 @@ use feldera_macros::declare_tuple;
 use feldera_sqllib::{Date, SqlDecimal, SqlString, Variant};
 use feldera_types::{deserialize_table_record, serialize_table_record};
 use merged_index_col::{
+    col_deltas::{line_row, CustomerDeltaVector, LineDeltaVector, OrderDeltaVector},
+    col_scan::{LinesByNodeVector, OrdersByNodeVector},
     col_views::{ColView, ColViews, Collection, ViewSet},
-    q10::{self, CustomerByCustkeyVector as Q10CustomerVector, Q10DrivingDeltas},
-    q12::{self, OrderPriorityByNodeVector, Q12LineitemVector},
+    q10, q12,
     q3::{
-        join_lineitems_orders, join_orders_customers, CustomerByCustkeyVector,
-        LineitemByCustkeyOrderkeyVector, OrdersByCustkeyVector,
+        join_lineitems_orders, join_orders_customers, line_gate, ChainRow, OrdersByCustkeyVector,
     },
-    q4::{self, OrdersVector, Q4LineitemVector},
+    q4,
 };
 
 #[cfg(not(any(
@@ -160,87 +165,34 @@ pub type PipelineRow10 = Tup12<
 /// so the driver builds this delta from the net delta of the base circuit's `Nation` table.
 pub type NationVector = OrdIndexedZSet<Tup1<i64>, Tup1<SqlString>>;
 
-/// Q3's input handles, which `V3` has and the other views do not.
-#[derive(Clone)]
-pub struct Q3Inputs {
-    pub customers: InputHandle<CustomerByCustkeyVector>,
-    pub orders: InputHandle<OrdersByCustkeyVector>,
-    pub lines: InputHandle<LineitemByCustkeyOrderkeyVector>,
-}
-
-/// Q12's input handles.
-#[derive(Clone)]
-pub struct Q12Inputs {
-    /// Q12's `ΔO`, driving its `L⁻`.
-    pub orders: InputHandle<OrderPriorityByNodeVector>,
-    /// Q12's `ΔL`, driving its `O⁺`.
-    pub lines: InputHandle<Q12LineitemVector>,
-}
-
-/// Q4's input handles.
-#[derive(Clone)]
-pub struct Q4Inputs {
-    /// Q4's `ΔO`, which drives `D⁻`'s read of the join.
-    pub orders: InputHandle<OrdersVector>,
-    /// Q4's `ΔL`, whose late lines drive the aggregate.
-    pub lines: InputHandle<Q4LineitemVector>,
-}
-
-/// Q10's input handles: the pipeline's three driving deltas, and Nation, which does not come from
-/// the index.
-#[derive(Clone)]
-pub struct Q10Inputs {
-    pub customers: InputHandle<Q10CustomerVector>,
-    pub orders: InputHandle<q10::OrdersByCustkeyVector>,
-    pub lines: InputHandle<q10::LineitemByCustkeyOrderkeyVector>,
-    /// Nation's delta, which stays outside the trie pipeline.
-    pub nation: InputHandle<NationVector>,
-}
-
-/// The circuit's input handles, one group per view of [`VIEWS`]: Q3's three driving deltas,
-/// Q12's two, Q4's two, and Q10's three and Nation's. Each takes one whole driving delta, already
-/// indexed by its join key, a prefix of its trie path. The group of a view outside the set is
-/// `None`.
+/// The circuit's input handles: the transaction's three driving deltas, one for each relation
+/// and shared by every view, each keyed by its full trie path and valued with the union of the
+/// views' columns ([`merged_index_col::col_deltas`]), and Nation, which does not come from the
+/// index.
 #[derive(Clone)]
 pub struct TrieInputs {
-    pub q3: Option<Q3Inputs>,
-    pub q12: Option<Q12Inputs>,
-    pub q4: Option<Q4Inputs>,
-    pub q10: Option<Q10Inputs>,
+    /// `ΔC`, which only the chain (`V3` and `V10`) reads; `None` when neither is built.
+    pub customers: Option<InputHandle<CustomerDeltaVector>>,
+    pub orders: InputHandle<OrderDeltaVector>,
+    pub lines: InputHandle<LineDeltaVector>,
+    /// Nation's delta, which stays outside the trie pipeline; `None` unless `V10` is built.
+    pub nation: Option<InputHandle<NationVector>>,
 }
 
 impl TrieInputs {
     /// Hands one transaction's driving deltas to the circuit's one worker. `Input` emits them
-    /// on the transaction's next step. The deltas of a view outside the set (which
-    /// [`ColViews::collect`] leaves empty) are dropped. `nation` is the transaction's change to
-    /// Nation, which never reaches the index.
+    /// on the transaction's next step. `ΔC` of a set with neither `V3` nor `V10`, which
+    /// [`ColViews::collect`] leaves empty, is dropped. `nation` is the transaction's change to
+    /// Nation, which never reaches the index; without `V10` it is dropped.
     pub fn set(&self, collection: Collection, nation: NationVector) {
-        let Collection {
-            q3, q12, q4, q10, ..
-        } = collection;
-        if let Some(inputs) = &self.q3 {
-            inputs.customers.set_for_worker(0, q3.customers);
-            inputs.orders.set_for_worker(0, q3.orders);
-            inputs.lines.set_for_worker(0, q3.lines);
+        let driving = collection.driving;
+        if let Some(customers) = &self.customers {
+            customers.set_for_worker(0, driving.customers);
         }
-        if let Some(inputs) = &self.q12 {
-            inputs.orders.set_for_worker(0, q12.orders);
-            inputs.lines.set_for_worker(0, q12.lines);
-        }
-        if let Some(inputs) = &self.q4 {
-            inputs.orders.set_for_worker(0, q4.orders);
-            inputs.lines.set_for_worker(0, q4.lines);
-        }
-        if let Some(inputs) = &self.q10 {
-            let Q10DrivingDeltas {
-                customers,
-                orders,
-                lines,
-            } = q10;
-            inputs.customers.set_for_worker(0, customers);
-            inputs.orders.set_for_worker(0, orders);
-            inputs.lines.set_for_worker(0, lines);
-            inputs.nation.set_for_worker(0, nation);
+        self.orders.set_for_worker(0, driving.orders);
+        self.lines.set_for_worker(0, driving.lines);
+        if let Some(handle) = &self.nation {
+            handle.set_for_worker(0, nation);
         }
     }
 }
@@ -261,129 +213,103 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
         VIEWS,
         "the circuit and the COL state maintain different sets of views"
     );
-    // A view's inputs, each a stream for the joins and the handle for the driver.
-    let q3_streams = VIEWS.contains(ColView::V3).then(|| {
-        (
-            circuit.add_input_stream::<CustomerByCustkeyVector>(),
-            circuit.add_input_stream::<OrdersByCustkeyVector>(),
-            circuit.add_input_stream::<LineitemByCustkeyOrderkeyVector>(),
-        )
-    });
-    let q12_streams = VIEWS.contains(ColView::V12).then(|| {
-        (
-            circuit.add_input_stream::<OrderPriorityByNodeVector>(),
-            circuit.add_input_stream::<Q12LineitemVector>(),
-        )
-    });
-    let q4_streams = VIEWS.contains(ColView::V4).then(|| {
-        (
-            circuit.add_input_stream::<OrdersVector>(),
-            circuit.add_input_stream::<Q4LineitemVector>(),
-        )
-    });
-
-    let q10_streams = VIEWS.contains(ColView::V10).then(|| {
-        (
-            circuit.add_input_stream::<Q10CustomerVector>(),
-            circuit.add_input_stream::<q10::OrdersByCustkeyVector>(),
-            circuit.add_input_stream::<q10::LineitemByCustkeyOrderkeyVector>(),
-            circuit.add_input_stream::<NationVector>(),
-        )
-    });
+    let chain_built = VIEWS.contains(ColView::V3) || VIEWS.contains(ColView::V10);
+    let (orders_delta, orders) = circuit.add_input_stream::<OrderDeltaVector>();
+    let (lines_delta, lines) = circuit.add_input_stream::<LineDeltaVector>();
+    let customers = chain_built.then(|| circuit.add_input_stream::<CustomerDeltaVector>());
+    let nation = VIEWS
+        .contains(ColView::V10)
+        .then(|| circuit.add_input_stream::<NationVector>());
 
     // Every operator that reads the index sits in one region, so a driver can tell the
     // pipeline from operators above a sort boundary, which keep their own ordinary traces.
+    // The `map_index` re-keyings are stateless: they take each view's keys and columns out of
+    // the shared driving deltas and keep no trace.
     let (v3, v12, v4, pipeline10) = circuit.region(TRIE_PIPELINE_REGION, || {
-        // `J` keeps `(custkey, orderkey)`: the node at which `V3` reads it.
-        let joined =
-            q3_streams
-                .as_ref()
-                .map(|((customers_by_custkey, _), (orders_by_custkey, _), _)| {
-                    join_orders_customers(
-                        orders_by_custkey,
-                        customers_by_custkey,
-                        state.clone(),
-                        |custkey, order, customer| {
-                            Some((
-                                Tup2::new(custkey.0, order.0),
-                                Tup3::new(customer.0.clone(), order.1, order.2),
-                            ))
-                        },
+        // `ΔL` and `ΔO` at their order's node `(custkey, orderkey)`, which every join reads
+        // them by: the line's number joins its columns, the order's date and priority are what
+        // `O⁺` holds.
+        let lines_by_node: Stream<_, LinesByNodeVector> = lines_delta
+            .map_index(|(key, columns)| (Tup2::new(key.0, key.1), line_row(key.2, columns)));
+        let orders_by_node: Stream<_, OrdersByNodeVector> = orders_delta
+            .map_index(|(key, columns)| (*key, Tup2::new(columns.0, columns.2.clone())));
+
+        // The chain, shared by `V3` and `V10`: `J = O ⋈ C`, then `ΔW = L ⋈ J`, with `ΔO` by
+        // `custkey` and every column of the union.
+        let chain: Option<Stream<RootCircuit, OrdZSet<ChainRow>>> =
+            customers.as_ref().map(|(customers_delta, _)| {
+                let orders_by_custkey: Stream<_, OrdersByCustkeyVector> =
+                    orders_delta.map_index(|(key, columns)| {
+                        (Tup1::new(key.0), Tup3::new(key.1, columns.0, columns.1))
+                    });
+                let joined =
+                    join_orders_customers(&orders_by_custkey, customers_delta, state.clone());
+                join_lineitems_orders(&lines_by_node, &joined, state.clone(), line_gate(VIEWS))
+            });
+        let v3 = VIEWS
+            .contains(ColView::V3)
+            .then(|| chain.as_ref().expect("V3 reads the chain"))
+            .map(|chain| {
+                chain.map(|row| -> ViewTuple {
+                    let (node, joined, line) = (&row.0, &row.1, &row.2);
+                    Tup9::new(
+                        node.0,
+                        joined.0 .0.clone(),
+                        node.1,
+                        joined.1 .0,
+                        joined.1 .1,
+                        line.0,
+                        line.1,
+                        line.2,
+                        line.3,
                     )
-                });
-        let v12 = q12_streams
-            .as_ref()
-            .map(|((orders_by_node, _), (lines_by_node, _))| {
-                q12::join_lineitems_orders(
-                    lines_by_node,
-                    orders_by_node,
-                    state.clone(),
-                    |node, line, order| -> ViewTuple12 {
-                        Tup5::new(node.1, line.0, order.0.clone(), line.4.clone(), line.3)
-                    },
-                )
+                })
             });
-        let v4 = q4_streams
-            .as_ref()
-            .map(|((orders_by_node, _), (lines_by_node, _))| {
-                q4::view_v4(
-                    lines_by_node,
-                    orders_by_node,
-                    state.clone(),
-                    |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
-                )
-            });
-        // `V10`'s pipeline: `J = O ⋈ C`, then `W = σ(L) ⋈ J`, whose output is the pipeline's
+        let v12 = VIEWS.contains(ColView::V12).then(|| {
+            q12::join_lineitems_orders(
+                &lines_by_node,
+                &orders_by_node,
+                state.clone(),
+                |node, line, order| -> ViewTuple12 {
+                    Tup5::new(node.1, line.0, order.1.clone(), line.6.clone(), line.5)
+                },
+            )
+        });
+        let v4 = VIEWS.contains(ColView::V4).then(|| {
+            q4::view_v4(
+                &lines_by_node,
+                &orders_by_node,
+                state.clone(),
+                |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
+            )
+        });
+        // `V10`'s pipeline: `σ(ΔW)` over the shared chain, whose output is the pipeline's
         // `ΔW`. Nation is not read here.
-        let pipeline10 =
-            q10_streams
-                .as_ref()
-                .map(|((customers, _), (orders, _), (lines, _), _)| {
-                    let joined = q10::join_orders_customers(orders, customers, state.clone());
-                    q10::join_lineitems_orders(
-                        lines,
-                        &joined,
-                        state.clone(),
-                        |node, line, joined| -> PipelineRow10 {
-                            Tup12::new(
-                                node.0,
-                                joined.0.clone(),
-                                joined.1.clone(),
-                                joined.2,
-                                joined.3.clone(),
-                                joined.4,
-                                joined.5.clone(),
-                                node.1,
-                                joined.6,
-                                line.0,
-                                line.1,
-                                line.2,
-                            )
-                        },
-                    )
-                });
-        let v3 = q3_streams.as_ref().zip(joined.as_ref()).map(
-            |((_, _, (lines_by_order, _)), joined)| {
-                join_lineitems_orders(
-                    lines_by_order,
-                    joined,
-                    state,
-                    |node, line, order| -> ViewTuple {
-                        Tup9::new(
+        let pipeline10 = VIEWS
+            .contains(ColView::V10)
+            .then(|| chain.as_ref().expect("V10 reads the chain"))
+            .map(|chain| {
+                chain
+                    .filter(|row| q10::passes_view_predicate(&row.2))
+                    .map(|row| -> PipelineRow10 {
+                        let (node, joined, line) = (&row.0, &row.1, &row.2);
+                        let customer = &joined.0;
+                        Tup12::new(
                             node.0,
-                            order.0.clone(),
+                            customer.1.clone(),
+                            customer.2.clone(),
+                            customer.3,
+                            customer.4.clone(),
+                            customer.5,
+                            customer.6.clone(),
                             node.1,
-                            order.1,
-                            order.2,
+                            joined.1 .0,
                             line.0,
                             line.1,
                             line.2,
-                            line.3,
                         )
-                    },
-                )
-            },
-        );
+                    })
+            });
         (v3, v12, v4, pipeline10)
     });
 
@@ -392,46 +318,34 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
     // keeps no integral of `ΔW`, and the other term of the delta, `W⁻ ⋈ ΔN`, is zero because
     // Nation never changes once `W` has rows (the driver refuses such a change). The integral of
     // Nation (25 rows) is the only state here.
-    let v10 =
-        q10_streams
-            .as_ref()
-            .zip(pipeline10.as_ref())
-            .map(|((_, _, _, (nation, _)), pipeline)| {
-                pipeline
-                    .map_index(|row| (Tup1::new(row.3), row.clone()))
-                    .stream_join(&nation.integrate(), |_, row, nation| -> ViewTuple10 {
-                        Tup12::new(
-                            row.0,
-                            row.1.clone(),
-                            row.5,
-                            row.2.clone(),
-                            row.4.clone(),
-                            row.6.clone(),
-                            nation.0.clone(),
-                            row.7,
-                            row.8,
-                            row.9,
-                            row.10,
-                            row.11,
-                        )
-                    })
-            });
+    let v10 = nation
+        .as_ref()
+        .zip(pipeline10.as_ref())
+        .map(|((nation, _), pipeline)| {
+            pipeline
+                .map_index(|row| (Tup1::new(row.3), row.clone()))
+                .stream_join(&nation.integrate(), |_, row, nation| -> ViewTuple10 {
+                    Tup12::new(
+                        row.0,
+                        row.1.clone(),
+                        row.5,
+                        row.2.clone(),
+                        row.4.clone(),
+                        row.6.clone(),
+                        nation.0.clone(),
+                        row.7,
+                        row.8,
+                        row.9,
+                        row.10,
+                        row.11,
+                    )
+                })
+        });
     let inputs = TrieInputs {
-        q3: q3_streams.map(|((_, customers), (_, orders), (_, lines))| Q3Inputs {
-            customers,
-            orders,
-            lines,
-        }),
-        q12: q12_streams.map(|((_, orders), (_, lines))| Q12Inputs { orders, lines }),
-        q4: q4_streams.map(|((_, orders), (_, lines))| Q4Inputs { orders, lines }),
-        q10: q10_streams.map(
-            |((_, customers), (_, orders), (_, lines), (_, nation))| Q10Inputs {
-                customers,
-                orders,
-                lines,
-                nation,
-            },
-        ),
+        customers: customers.map(|(_, handle)| handle),
+        orders,
+        lines,
+        nation: nation.map(|(_, handle)| handle),
     };
     (inputs, Views { v3, v12, v4, v10 })
 }

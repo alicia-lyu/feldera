@@ -16,6 +16,9 @@ use dbsp::{
 };
 #[cfg(feature = "merged-index")]
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
+// Each view's own columns of the shared partner reads, which the checks compare to brute force.
+#[cfg(feature = "merged-index")]
+use merged_index_col::narrow::{NarrowQ10, NarrowQ12, NarrowQ3, NarrowQ4};
 
 /// The nations of the fixtures: customer `key` is in nation `key + 13` (customers 2, 3 and 4 are
 /// in 15, 16 and 17), which Q10's `V10` joins. Nation is loaded in the first fixture, before any
@@ -669,7 +672,7 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
 
 /// Q10's customer columns as `C⁺` and `ΔC` hold them.
 #[cfg(feature = "merged-index")]
-fn q10_customer(customer: &Customer) -> Result<merged_index_col::q10::Q10Customer> {
+fn q10_customer(customer: &Customer) -> Result<merged_index_col::narrow::Q10Customer> {
     Ok(Tup6(
         SqlString::from(customer.name.as_str()),
         SqlString::from(customer.address.as_str()),
@@ -682,7 +685,7 @@ fn q10_customer(customer: &Customer) -> Result<merged_index_col::q10::Q10Custome
 
 /// Q10's line columns as `L⁻` and `ΔL` hold them.
 #[cfg(feature = "merged-index")]
-fn q10_line(line: &Line) -> Result<merged_index_col::q10::Q10Line> {
+fn q10_line(line: &Line) -> Result<merged_index_col::narrow::Q10Line> {
     Ok(Tup4(
         line.number,
         decimal(line.price_cents)?,
@@ -693,7 +696,7 @@ fn q10_line(line: &Line) -> Result<merged_index_col::q10::Q10Line> {
 
 /// A row of `J = O ⋈ C` as `J⁺` holds it: the customer's columns, then the order's date.
 #[cfg(feature = "merged-index")]
-fn q10_joined(customer: &Customer, order: &Order) -> Result<merged_index_col::q10::Q10Joined> {
+fn q10_joined(customer: &Customer, order: &Order) -> Result<merged_index_col::narrow::Q10Joined> {
     let c = q10_customer(customer)?;
     Ok(Tup7(c.0, c.1, c.2, c.3, c.4, c.5, date(&order.date)?))
 }
