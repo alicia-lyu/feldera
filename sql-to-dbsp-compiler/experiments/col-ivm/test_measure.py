@@ -21,6 +21,19 @@ assert SPEC and SPEC.loader
 measure = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(measure)
 
+# Several tests patch `subprocess.run`, which `platform.platform()` also calls (for `uname -p`)
+# the first time and then caches. A fixed answer keeps each test independent of whether an
+# earlier test filled that cache.
+PLATFORM_PATCH = patch.object(measure.platform, "platform", return_value="test-platform")
+
+
+def setUpModule() -> None:
+    PLATFORM_PATCH.start()
+
+
+def tearDownModule() -> None:
+    PLATFORM_PATCH.stop()
+
 
 class MeasureTest(unittest.TestCase):
     def setUp(self) -> None:
