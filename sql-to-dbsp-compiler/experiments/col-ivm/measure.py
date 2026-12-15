@@ -100,8 +100,11 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # gains V10's four readers (`C+`, `O-`, `J+`, `L-`), and the view circuits' tables widen by Q10's
 # columns. Native's view circuit gains V10's bushy plan; the reconstructed circuit gains the
 # pipeline's two joins inside the region and, above its sort boundary, Nation's integral and one
-# stream join: new images.
-MEASUREMENT_VERSION = 29
+# stream join: new images. 30 shares the deltas, the chain and the readers across the views
+# (decided 2026-12-15) with no change to any view's output: `reader_counts` becomes one row per
+# reader, labeled with the views it serves, with the shared counters and `requests_by_view`; the
+# reconstructed images are invalid (the index crate's sources changed) and native's are not.
+MEASUREMENT_VERSION = 30
 # The base files a load reads, in the driver's flag order. Nation lies outside COL: a build with
 # V10 needs it, and one without V10 may omit it.
 BASE_INPUT_NAMES = ("customer", "nation", "orders", "lineitem")

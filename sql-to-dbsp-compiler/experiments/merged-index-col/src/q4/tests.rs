@@ -907,10 +907,63 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
         }
         let actual: Vec<(&str, &str)> = counts
             .iter()
-            .map(|named| (named.view, named.reader))
+            .map(|named| (named.consumers, named.reader))
             .collect();
         assert_eq!(actual, expected, "{views:?}: reader counts");
     }
+}
+
+/// A reader's row names the requests of each built consumer apart, before the union (user
+/// decision of 2026-12-15): a consumer's own requests do not depend on which other views are
+/// built, a single-consumer reader's one entry is its requests, and the union lies between the
+/// largest source and the sum of the sources.
+#[test]
+fn a_shared_reader_reports_each_consumers_requests_apart() {
+    use std::collections::HashMap;
+    // `(reader, consumer label)` to the requests of that source, from the first state to report it.
+    let mut own: HashMap<(&str, &str), u64> = HashMap::new();
+    let mut some_source_asked = false;
+    for mask in 1u8..16 {
+        let views = ColView::ALL
+            .iter()
+            .enumerate()
+            .fold(ViewSet::NONE, |set, (position, view)| {
+                set.with(*view, mask >> position & 1 == 1)
+            });
+        for row in collect_worked(views).1 {
+            let by_view = &row.requests_by_view;
+            let total: u64 = by_view.iter().map(|(_, requests)| requests).sum();
+            let largest = by_view.iter().map(|(_, requests)| *requests).max().unwrap();
+            assert!(
+                largest <= row.counts.requests && row.counts.requests <= total,
+                "{views:?} {}: the union {} of sources {by_view:?}",
+                row.reader,
+                row.counts.requests
+            );
+            // A source of a view outside the set is left out, and each label is a built view
+            // (or the chain, which is one consumer).
+            for (label, _) in by_view {
+                assert!(
+                    label.split('+').all(|name| views.contains_name(name)),
+                    "{views:?} {}: {label} is not built",
+                    row.reader
+                );
+            }
+            if matches!(row.reader, "C+" | "O-" | "N+" | "D-") {
+                assert_eq!(by_view, &vec![(row.consumers, row.counts.requests)]);
+            }
+            for (label, requests) in by_view {
+                some_source_asked |= *requests > 0;
+                let first = own.entry((row.reader, label)).or_insert(*requests);
+                assert_eq!(
+                    *first, *requests,
+                    "{views:?} {}: {label}'s own requests change with the other views",
+                    row.reader
+                );
+            }
+        }
+    }
+    assert!(some_source_asked, "the worked transaction makes requests");
 }
 
 #[test]

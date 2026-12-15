@@ -1001,10 +1001,10 @@ struct Measurements {
     v10_delta_positive: Option<i64>,
     v10_delta_negative: Option<i64>,
     v10_view_rows: Option<i64>,
-    /// What each reader did, summed over the view transactions, by view and reader name
-    /// (reconstructed mode; measurement version 27).
+    /// What each reader did, summed over the view transactions: one row per reader, keyed by the
+    /// views it serves and its name (reconstructed mode; measurement versions 27 and 30).
     #[cfg(feature = "merged-index")]
-    reader_counts: BTreeMap<(&'static str, &'static str), ReaderCounts>,
+    reader_counts: ReaderRows,
     /// What the scan session read from the merged index in the view transactions: its moves and
     /// the run reads they cost, counted on the driver thread (reconstructed mode).
     #[cfg(feature = "merged-index")]
@@ -1265,13 +1265,8 @@ fn transact_inner(
     #[cfg(feature = "merged-index")]
     {
         stats.session_reads += finish_result?;
-        for NamedReaderCounts {
-            view,
-            reader,
-            counts,
-        } in reader_counts.context("a finished transaction has reader counts")??
-        {
-            *stats.reader_counts.entry((view, reader)).or_default() += counts;
+        for row in reader_counts.context("a finished transaction has reader counts")?? {
+            stats.reader_counts.add(row);
         }
     }
     stats.delta += delta;
@@ -2841,24 +2836,69 @@ fn driver_reads_json(reads: &SessionReads) -> Result<Value> {
     view_reads_json(&reads.driver_reads)
 }
 
-/// What each reader did, summed over the view transactions, by view and reader: the requests it
-/// ended with, the driving entries its request filter dropped, the entries it kept, and the
-/// values it took from decoded payloads (measurement version 27). The scan's positions and seeks
-/// are shared by the views, so only these counters can be split per view.
+/// What the readers did, summed over the view transactions: one row per reader, keyed by the
+/// views it serves and its name (measurement version 30). A shared reader is one row labeled with
+/// its views; its `requests`, `entries_filtered`, `keys_kept` and `values_taken` are shared work,
+/// never divided among the views, and only `requests_by_view` is per consumer. The scan's
+/// positions and seeks are shared by the views too, so they are not split.
 #[cfg(feature = "merged-index")]
-fn reader_counts_json(
-    counts: &BTreeMap<(&'static str, &'static str), ReaderCounts>,
-) -> Result<Value> {
-    let mut views = serde_json::Map::new();
-    for ((view, reader), counts) in counts {
-        views
-            .entry(*view)
-            .or_insert_with(|| Value::Object(serde_json::Map::new()))
-            .as_object_mut()
-            .context("a view's readers are an object")?
-            .insert((*reader).to_owned(), serde_json::to_value(counts)?);
+#[derive(Default)]
+struct ReaderRows(BTreeMap<(&'static str, &'static str), ReaderRow>);
+
+/// One reader's counters, summed.
+#[cfg(feature = "merged-index")]
+#[derive(Default)]
+struct ReaderRow {
+    counts: ReaderCounts,
+    /// Each consumer's own requests, counted before the union of the sources.
+    requests_by_view: BTreeMap<&'static str, u64>,
+}
+
+#[cfg(feature = "merged-index")]
+impl ReaderRows {
+    /// Adds one transaction's counters of a reader.
+    fn add(&mut self, named: NamedReaderCounts) {
+        let row = self.0.entry((named.consumers, named.reader)).or_default();
+        row.counts += named.counts;
+        for (consumer, requests) in named.requests_by_view {
+            *row.requests_by_view.entry(consumer).or_default() += requests;
+        }
     }
-    Ok(Value::Object(views))
+
+    /// Adds the rows of another sum, such as the sequence's total over its refreshes.
+    fn merge(&mut self, other: &Self) {
+        for ((consumers, reader), row) in &other.0 {
+            let total = self.0.entry((*consumers, *reader)).or_default();
+            total.counts += row.counts;
+            for (consumer, requests) in &row.requests_by_view {
+                *total.requests_by_view.entry(consumer).or_default() += requests;
+            }
+        }
+    }
+
+    /// The rows as a JSON array, ordered by consumers and reader:
+    /// `{"reader", "consumers", "requests", "entries_filtered", "keys_kept", "values_taken",
+    /// "requests_by_view": {consumer: requests}}`.
+    fn to_json(&self) -> Result<Value> {
+        let rows = self
+            .0
+            .iter()
+            .map(|((consumers, reader), row)| {
+                let mut json = serde_json::to_value(row.counts)?;
+                let fields = json
+                    .as_object_mut()
+                    .context("reader counters are an object")?;
+                fields.insert("reader".to_owned(), json!(reader));
+                fields.insert("consumers".to_owned(), json!(consumers));
+                fields.insert(
+                    "requests_by_view".to_owned(),
+                    serde_json::to_value(&row.requests_by_view)?,
+                );
+                Ok(json)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Value::Array(rows))
+    }
 }
 
 /// What the scan session did, summed over the view transactions: groups handed out, logical
@@ -3187,8 +3227,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     #[cfg(feature = "merged-index")]
     let mut sequence_upkeep_reads = RunReads::default();
     #[cfg(feature = "merged-index")]
-    let mut sequence_reader_counts =
-        BTreeMap::<(&'static str, &'static str), ReaderCounts>::new();
+    let mut sequence_reader_counts = ReaderRows::default();
     let mut sequence_view_reads = [RunReads::default(); Component::ALL.len()];
     let mut sequence_view_expansions = [BlockExpansions::default(); Component::ALL.len()];
     #[cfg(feature = "merged-index")]
@@ -3319,10 +3358,8 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
             report["index_session_counts"] = session_counts_json(&measurement.session_reads)?;
             report["driver_run_reads"] = driver_reads_json(&measurement.session_reads)?;
             report["index_upkeep_run_reads"] = upkeep_reads_json(&measurement.upkeep_reads)?;
-            for (key, counts) in &measurement.reader_counts {
-                *sequence_reader_counts.entry(*key).or_default() += *counts;
-            }
-            report["reader_counts"] = reader_counts_json(&measurement.reader_counts)?;
+            sequence_reader_counts.merge(&measurement.reader_counts);
+            report["reader_counts"] = measurement.reader_counts.to_json()?;
         }
         #[cfg(not(feature = "merged-index"))]
         {
@@ -3379,7 +3416,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     #[cfg(not(feature = "merged-index"))]
     let sequence_driver_run_reads = Value::Null;
     #[cfg(feature = "merged-index")]
-    let sequence_reader_counts = reader_counts_json(&sequence_reader_counts)?;
+    let sequence_reader_counts = sequence_reader_counts.to_json()?;
     #[cfg(not(feature = "merged-index"))]
     let sequence_reader_counts = Value::Null;
     #[cfg(feature = "merged-index")]
@@ -3465,7 +3502,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 29,
+        "measurement_version": 30,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -5197,7 +5234,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 29);
+        assert_eq!(output["measurement_version"], 30);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -5368,7 +5405,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 29);
+        assert_eq!(output["measurement_version"], 30);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart

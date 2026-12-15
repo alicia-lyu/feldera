@@ -116,9 +116,8 @@ impl RequestSource for ChainJoin {
 
 // ---- The scan ----
 
-/// The sources of the two shared readers, to read each consumer's requests apart (the tests do).
+/// The sources of the two shared readers, to read each consumer's requests apart.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SharedSources {
     pub(crate) orders_v12: SourceId,
     pub(crate) orders_v4: SourceId,
@@ -248,34 +247,54 @@ pub(crate) struct CollectedReaders {
     pub(crate) q4: Q4Readers,
     pub(crate) orders_after: SealedSharedReader<OrdersAfterPartner>,
     pub(crate) lines_before: SealedSharedReader<LinesBeforePartner>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) sources: SharedSources,
 }
 
 impl CollectedReaders {
     /// What each reader did, under the views that use it: a shared reader's work is shared, so
-    /// it is reported once under the names of its consumers, not split by view.
+    /// it is reported once under the names of its consumers, not split by view. Only
+    /// `requests_by_view` is split: each built consumer's own requests, before the union. The
+    /// chain is one consumer of `L⁻`, labeled `V3+V10`.
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
-        let chain_built = views.contains(ColView::V3) || views.contains(ColView::V10);
+        let chain = consumers(views, &[ColView::V3, ColView::V10]);
         let mut counts = Vec::new();
-        if chain_built {
-            counts.extend(
-                self.chain
-                    .counts(consumers(views, &[ColView::V3, ColView::V10])),
-            );
+        if !chain.is_empty() {
+            counts.extend(self.chain.counts(chain, views));
         }
         if views.contains(ColView::V12) || views.contains(ColView::V4) {
+            let reader = &self.orders_after;
+            let sources = [
+                (ColView::V12, self.sources.orders_v12),
+                (ColView::V4, self.sources.orders_v4),
+            ];
             counts.push(NamedReaderCounts::new(
                 consumers(views, &[ColView::V12, ColView::V4]),
                 "O+",
-                self.orders_after.counts(),
+                reader.counts(),
+                sources
+                    .into_iter()
+                    .filter(|(view, _)| views.contains(*view))
+                    .map(|(view, id)| (view.name(), reader.source_counts(id).requests))
+                    .collect(),
             ));
         }
-        if chain_built || views.contains(ColView::V12) {
+        if !chain.is_empty() || views.contains(ColView::V12) {
+            let reader = &self.lines_before;
+            let mut by_view = Vec::new();
+            if !chain.is_empty() {
+                by_view.push((
+                    chain,
+                    reader.source_counts(self.sources.lines_chain).requests,
+                ));
+            }
+            if views.contains(ColView::V12) {
+                by_view.push(("V12", reader.source_counts(self.sources.lines_v12).requests));
+            }
             counts.push(NamedReaderCounts::new(
                 consumers(views, &[ColView::V3, ColView::V10, ColView::V12]),
                 "L-",
-                self.lines_before.counts(),
+                reader.counts(),
+                by_view,
             ));
         }
         if views.contains(ColView::V4) {

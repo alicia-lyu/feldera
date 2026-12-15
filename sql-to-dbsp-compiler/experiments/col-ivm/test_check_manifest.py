@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 import sys
 import unittest
@@ -9,17 +8,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_manifest  # noqa: E402
 
 
-def counts(requests: int, filtered: int) -> dict:
-    return {"requests": requests, "entries_filtered": filtered, "keys_kept": 1, "values_taken": 1}
+def row(reader: str, consumers: str, requests: int, filtered: int, by_view: dict) -> dict:
+    return {"reader": reader, "consumers": consumers, "requests": requests,
+            "entries_filtered": filtered, "keys_kept": 1, "values_taken": 1,
+            "requests_by_view": by_view}
 
 
 def reconstructed_report() -> dict:
+    """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10` is one consumer."""
     return {"mode": "reconstructed",
-            "configuration": {"views": ["V12", "V4", "V10"], "verification": False},
-            "sequence": {"reader_counts": {
-                "V12": {"O+": counts(5, 2)},
-                "V4": {"N+": counts(5, 3), "O+": counts(5, 3), "D-": counts(8, 0)},
-                "V10": {"J+": counts(4, 6)}}}}
+            "configuration": {"views": ["V3", "V12", "V4", "V10"], "verification": False},
+            "sequence": {"reader_counts": [
+                row("C+", "V3+V10", 3, 0, {"V3+V10": 3}),
+                row("O-", "V3+V10", 3, 0, {"V3+V10": 3}),
+                row("J+", "V3+V10", 9, 6, {"V3": 9, "V10": 4}),
+                row("L-", "V3+V10+V12", 9, 0, {"V3+V10": 9, "V12": 5}),
+                row("O+", "V12+V4", 6, 5, {"V12": 5, "V4": 3}),
+                row("N+", "V4", 3, 3, {"V4": 3}),
+                row("D-", "V4", 8, 0, {"V4": 8})]}}
+
+
+def set_row(report: dict, reader: str, **fields: object) -> None:
+    """Changes fields of one reader's row."""
+    next(r for r in report["sequence"]["reader_counts"] if r["reader"] == reader).update(fields)
 
 
 def manifest(report: dict, status: str = "complete") -> dict:
@@ -46,18 +57,64 @@ class CheckManifestTest(unittest.TestCase):
 
     def test_a_filtering_reader_that_filters_nothing_fails(self) -> None:
         report = reconstructed_report()
-        report["sequence"]["reader_counts"]["V10"]["J+"] = counts(4, 0)
-        self.assertEqual(check_manifest.reader_problems(report), ["V10.J+ has entries_filtered 0"])
+        set_row(report, "J+", entries_filtered=0)
+        self.assertEqual(check_manifest.reader_problems(report), ["J+ has entries_filtered 0"])
 
-    def test_v4_readers_share_their_driving_delta(self) -> None:
-        report = copy.deepcopy(reconstructed_report())
-        report["sequence"]["reader_counts"]["V4"]["O+"] = counts(5, 2)
-        self.assertIn("V4.N+ and V4.O+ differ", check_manifest.reader_problems(report)[0])
+    def test_the_orders_reader_must_filter_when_v12_or_v4_is_built(self) -> None:
+        report = reconstructed_report()
+        set_row(report, "O+", entries_filtered=0)
+        self.assertEqual(check_manifest.reader_problems(report), ["O+ has entries_filtered 0"])
+
+    def test_v4s_source_of_the_orders_reader_matches_n_plus(self) -> None:
+        report = reconstructed_report()
+        set_row(report, "O+", requests_by_view={"V12": 5, "V4": 2})
+        self.assertEqual(check_manifest.reader_problems(report),
+                         ["N+ and O+'s V4 source differ: requests 3 and 2"])
+
+    def test_with_v4_alone_on_the_orders_reader_the_filtered_entries_match_too(self) -> None:
+        report = reconstructed_report()
+        report["configuration"]["views"] = ["V4"]
+        report["sequence"]["reader_counts"] = [
+            row("O+", "V4", 3, 3, {"V4": 3}), row("L-", "V4", 0, 0, {"V4": 0}),
+            row("N+", "V4", 3, 3, {"V4": 3}), row("D-", "V4", 8, 0, {"V4": 8})]
+        report["sequence"]["reader_counts"].pop(1)   # `L-` is not V4's reader
+        self.assertEqual(check_manifest.reader_problems(report), [])
+        set_row(report, "O+", entries_filtered=2)
+        self.assertIn("N+ and O+ differ", check_manifest.reader_problems(report)[0])
+
+    def test_d_minus_filters_nothing_and_requests_at_least_n_plus(self) -> None:
+        report = reconstructed_report()
+        set_row(report, "D-", entries_filtered=1, requests=2, requests_by_view={"V4": 2})
+        self.assertEqual(check_manifest.reader_problems(report),
+                         ["D- has entries_filtered 1, expected 0",
+                          "D- has 2 requests, fewer than N+'s 3"])
+
+    def test_the_union_lies_between_the_largest_source_and_their_sum(self) -> None:
+        report = reconstructed_report()
+        set_row(report, "L-", requests=3)
+        self.assertEqual(check_manifest.reader_problems(report),
+                         ["L- has 3 requests, outside its sources {'V3+V10': 9, 'V12': 5}"])
+        set_row(report, "L-", requests=15)
+        self.assertIn("outside its sources", check_manifest.reader_problems(report)[0])
+
+    def test_a_source_of_a_view_that_is_not_built_is_reported(self) -> None:
+        report = reconstructed_report()
+        report["configuration"]["views"] = ["V3", "V12", "V4"]
+        self.assertIn("J+.requests_by_view names V10, which is not built",
+                      check_manifest.reader_problems(report))
+
+    def test_a_reader_reported_twice_or_without_sources_is_reported(self) -> None:
+        report = reconstructed_report()
+        report["sequence"]["reader_counts"].append(row("D-", "V4", 8, 0, {"V4": 8}))
+        self.assertIn("reader D- is reported twice", check_manifest.reader_problems(report))
+        set_row(report, "C+", requests_by_view={})
+        self.assertIn("C+.requests_by_view is {}", check_manifest.reader_problems(report))
 
     def test_a_view_outside_the_set_is_not_checked_and_native_has_no_readers(self) -> None:
         report = reconstructed_report()
         report["configuration"]["views"] = ["V12"]
-        del report["sequence"]["reader_counts"]["V10"]
+        report["sequence"]["reader_counts"] = [
+            row("O+", "V12", 5, 2, {"V12": 5}), row("L-", "V12", 5, 0, {"V12": 5})]
         self.assertEqual(check_manifest.reader_problems(report), [])
         self.assertEqual(check_manifest.reader_problems({"mode": "native"}), [])
 
