@@ -1265,8 +1265,7 @@ fn transact_inner(
     #[cfg(feature = "merged-index")]
     {
         stats.session_reads += finish_result?;
-        for row in reader_counts.context("a finished transaction has reader counts")??
-        {
+        for row in reader_counts.context("a finished transaction has reader counts")?? {
             stats.reader_counts.add(row);
         }
     }
