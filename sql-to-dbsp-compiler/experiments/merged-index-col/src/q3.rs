@@ -170,8 +170,7 @@ pub(crate) struct ChainReaders {
     pub(crate) customers: SealedReader<CustomersAfter>,
     pub(crate) orders: SealedReader<OrdersBefore>,
     pub(crate) joined: SealedSharedReader<JoinedAfter>,
-    /// `J⁺`'s sources, to read each consumer's requests apart (the tests do).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// `J⁺`'s sources, in the order of V3 and V10, to read each consumer's requests apart.
     line_sources: [SourceId; 2],
 }
 
@@ -205,12 +204,20 @@ impl ChainReaders {
     }
 
     /// What each reader did, reported under the views that share the chain (`label`): the work of
-    /// a shared reader is shared, so it is not split by view.
-    pub(crate) fn counts(&self, label: &'static str) -> Vec<NamedReaderCounts> {
+    /// a shared reader is shared, so it is not split by view. The chain is one consumer of `C⁺`
+    /// and `O⁻`; `J⁺` also reports what each built view's line source asked for, before the
+    /// union.
+    pub(crate) fn counts(&self, label: &'static str, views: ViewSet) -> Vec<NamedReaderCounts> {
+        let joined_by_view = [ColView::V3, ColView::V10]
+            .into_iter()
+            .zip(self.line_sources)
+            .filter(|(view, _)| views.contains(*view))
+            .map(|(view, source)| (view.name(), self.joined.source_counts(source).requests))
+            .collect();
         vec![
-            NamedReaderCounts::new(label, "C+", self.customers.counts()),
-            NamedReaderCounts::new(label, "O-", self.orders.counts()),
-            NamedReaderCounts::new(label, "J+", self.joined.counts()),
+            NamedReaderCounts::single(label, "C+", self.customers.counts()),
+            NamedReaderCounts::single(label, "O-", self.orders.counts()),
+            NamedReaderCounts::new(label, "J+", self.joined.counts(), joined_by_view),
         ]
     }
 }

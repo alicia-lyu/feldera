@@ -457,7 +457,8 @@ fn a_view_set_without_v10_reads_nothing_for_it() {
         .reader_counts()
         .unwrap()
         .iter()
-        .all(|counts| counts.view != "V10"));
+        .all(|row| row.consumers == "V3"
+            && row.requests_by_view.iter().all(|(label, _)| *label == "V3")));
     state.finish().unwrap();
 }
 

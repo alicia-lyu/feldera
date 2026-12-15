@@ -161,24 +161,47 @@ pub struct Collection {
     pub delta_preparation: Duration,
 }
 
-/// What one reader did in the last collection, with the view it serves and its name.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What one reader did in the last collection, with the views it serves and its name. A reader
+/// is reported once; its work is shared by its consumers, so it is never divided among them.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedReaderCounts {
-    /// The views the reader serves: `"V12"`, or `"V3+V10"` for the chain that V3 and V10 share.
-    /// The work of a shared reader is shared, so it is not split by view.
-    pub view: &'static str,
+    /// The built views the reader serves: `"V12"`, `"V12+V4"`, or `"V3+V10"` for the chain that
+    /// V3 and V10 share. The label names only the views of the state's [`ViewSet`].
+    pub consumers: &'static str,
     /// The reader's name in the delta rules, such as `"C+"` or `"L-"`.
     pub reader: &'static str,
+    /// The shared work: `requests` (the union of the sources), `entries_filtered` (summed over
+    /// the sources), `keys_kept`, and `values_taken`.
     pub counts: ReaderCounts,
+    /// What each consumer's own source asked for, counted before the union: `(label, requests)`
+    /// per enabled source. The label is a built view, or the chain's `"V3+V10"`, which is one
+    /// consumer. A source of a view outside the set is left out.
+    pub requests_by_view: Vec<(&'static str, u64)>,
 }
 
 impl NamedReaderCounts {
-    pub(crate) fn new(view: &'static str, reader: &'static str, counts: ReaderCounts) -> Self {
+    pub(crate) fn new(
+        consumers: &'static str,
+        reader: &'static str,
+        counts: ReaderCounts,
+        requests_by_view: Vec<(&'static str, u64)>,
+    ) -> Self {
         Self {
-            view,
+            consumers,
             reader,
             counts,
+            requests_by_view,
         }
+    }
+
+    /// A reader with one consumer, whose requests are that consumer's own.
+    pub(crate) fn single(
+        consumers: &'static str,
+        reader: &'static str,
+        counts: ReaderCounts,
+    ) -> Self {
+        let requests_by_view = vec![(consumers, counts.requests)];
+        Self::new(consumers, reader, counts, requests_by_view)
     }
 }
 

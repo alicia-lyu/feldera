@@ -344,8 +344,8 @@ impl Q4Readers {
     /// What each reader did, for the view `V4`.
     pub(crate) fn counts(&self) -> Vec<NamedReaderCounts> {
         vec![
-            NamedReaderCounts::new("V4", "N+", self.counts.counts()),
-            NamedReaderCounts::new("V4", "D-", self.late_orders.counts()),
+            NamedReaderCounts::single("V4", "N+", self.counts.counts()),
+            NamedReaderCounts::single("V4", "D-", self.late_orders.counts()),
         ]
     }
 }
