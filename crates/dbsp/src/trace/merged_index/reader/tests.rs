@@ -1235,8 +1235,8 @@ mod shared_readers {
         scan_reader(old, dlt, &mut odd, pass).unwrap();
 
         let mut shared = SharedReader::<EvenBByA>::new().unwrap();
-        let even_id = shared.add_source::<EvenBByA>(true).unwrap();
-        let odd_id = shared.add_source::<OddA>(true).unwrap();
+        let even_id = shared.add_source::<EvenBByA>().unwrap();
+        let odd_id = shared.add_source::<OddA>().unwrap();
         let captured = scan_shared(old, dlt, &mut shared, pass).unwrap();
 
         // Each source asks for what its separate reader asks for, and counts the same.
@@ -1304,8 +1304,8 @@ mod shared_readers {
 
         // Spelled out: the even source asks for groups 1 and 3, the odd one for 2, 3, and 4.
         let mut shared = SharedReader::<EvenBByA>::new().unwrap();
-        let even = shared.add_source::<EvenBByA>(true).unwrap();
-        let odd = shared.add_source::<OddA>(true).unwrap();
+        let even = shared.add_source::<EvenBByA>().unwrap();
+        let odd = shared.add_source::<OddA>().unwrap();
         scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
         let requests = |id| {
             shared
@@ -1366,8 +1366,8 @@ mod shared_readers {
             row(Key::B(5, 3), 9, 1),
         ];
         let mut shared = SharedReader::<EvenBByA>::new().unwrap();
-        let even = shared.add_source::<EvenBByA>(true).unwrap();
-        let hook = shared.add_source::<HookRequests>(true).unwrap();
+        let even = shared.add_source::<EvenBByA>().unwrap();
+        let hook = shared.add_source::<HookRequests>().unwrap();
         // The hook's groups come before and after the stream source's group 3.
         shared.source_mut(hook).request(&group_of(1)).unwrap();
         shared.source_mut(hook).request(&group_of(5)).unwrap();
@@ -1396,59 +1396,12 @@ mod shared_readers {
     }
 
     #[test]
-    fn a_disabled_source_asks_for_nothing_and_drives_nothing() {
-        let old = five_groups();
-        let dlt = mixed_parity_dlt();
-        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
-        let even = shared.add_source::<EvenBByA>(true).unwrap();
-        let odd = shared.add_source::<OddA>(false).unwrap();
-        let hook = shared.add_source::<HookRequests>(false).unwrap();
-        // The hook may still call: the disabled source ignores the request.
-        shared.source_mut(hook).request(&group_of(2)).unwrap();
-        assert!(!shared.source(odd).is_enabled());
-        let captured = scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
-
-        assert!(shared.source(odd).requests().is_empty());
-        assert!(shared.source(hook).requests().is_empty());
-        assert_eq!(shared.source_counts(odd), SourceCounts::default());
-        assert_eq!(shared.source_counts(hook), SourceCounts::default());
-        // The reader is what an even-only reader would be.
-        let mut alone = Reader::<EvenBByA>::new().unwrap();
-        scan_reader(&old, &dlt, &mut alone, Pass::Seek).unwrap();
-        assert_eq!(
-            requests_of(&alone),
-            shared
-                .source(even)
-                .requests()
-                .iter()
-                .map(<[u8]>::to_vec)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(
-            rows::<u8, Tup2<u8, u8>>(shared.partner().unwrap().inner()),
-            partner_rows(&alone)
-        );
-        assert_eq!(shared.counts().entries_filtered, 2);
-        // The enabled source drives the capture's decodes.
-        assert_eq!(captured.payload_decodes_dlt, 5);
-
-        // With every source disabled, nothing is requested, kept, or decoded.
-        let mut idle = SharedReader::<EvenBByA>::new().unwrap();
-        idle.add_source::<EvenBByA>(false).unwrap();
-        idle.add_source::<OddA>(false).unwrap();
-        let captured = scan_shared(&old, &dlt, &mut idle, Pass::Seek).unwrap();
-        assert_eq!(captured.payload_decodes_dlt, 0);
-        assert_eq!(idle.counts(), ReaderCounts::default());
-        assert!(rows::<u8, Tup2<u8, u8>>(idle.partner().unwrap().inner()).is_empty());
-    }
-
-    #[test]
     fn a_source_is_checked_against_the_partner_when_it_is_added() {
         // A hook's prefix must have the request node's width (a tag and a value byte), and only a
         // join source takes requests from the hook.
         let mut shared = SharedReader::<EvenBByA>::new().unwrap();
-        let even = shared.add_source::<EvenBByA>(true).unwrap();
-        let hook = shared.add_source::<HookRequests>(true).unwrap();
+        let even = shared.add_source::<EvenBByA>().unwrap();
+        let hook = shared.add_source::<HookRequests>().unwrap();
         assert_eq!(shared.request_width(), Some(2));
         assert!(
             shared
@@ -1493,12 +1446,12 @@ mod shared_readers {
         let mut hookless = SharedReader::<NoPartner>::new().unwrap();
         assert!(
             hookless
-                .add_source::<HookRequests>(true)
+                .add_source::<HookRequests>()
                 .err()
                 .unwrap()
                 .contains("needs a partner stream")
         );
-        hookless.add_source::<PathsOfB>(true).unwrap();
+        hookless.add_source::<PathsOfB>().unwrap();
         assert_eq!(hookless.request_width(), Some(4));
     }
 
@@ -1619,13 +1572,13 @@ mod shared_readers {
     fn a_stream_source_whose_path_differs_above_the_request_node_is_refused() {
         let mut shared = SharedReader::<PartnerB>::new().unwrap();
         // `B` itself, at the same node, is fine.
-        shared.add_source::<StreamSource<2>>(true).unwrap();
+        shared.add_source::<StreamSource<2>>().unwrap();
         assert_eq!(shared.request_width(), Some(4));
         // `C` is under the same group but at another node: the fields above the request node
         // differ, so a prefix of its keys would name another node.
         assert!(
             shared
-                .add_source::<StreamSource<3>>(true)
+                .add_source::<StreamSource<3>>()
                 .err()
                 .unwrap()
                 .contains("streams 2 and 3 differ above the request node")
@@ -1633,14 +1586,14 @@ mod shared_readers {
         // `A` has fewer fields than the request node's depth, and no stream 9 exists.
         assert!(
             shared
-                .add_source::<StreamSource<1>>(true)
+                .add_source::<StreamSource<1>>()
                 .err()
                 .unwrap()
                 .contains("fewer than")
         );
         assert!(
             shared
-                .add_source::<StreamSource<9>>(true)
+                .add_source::<StreamSource<9>>()
                 .err()
                 .unwrap()
                 .contains("no stream 9")
@@ -1654,8 +1607,8 @@ mod shared_readers {
         let old = five_groups();
         let dlt = vec![row(Key::A(3), 4, 1), row(Key::B(1, 3), 9, 1)];
         let mut shared = SharedReader::<EvenBByA>::new().unwrap();
-        shared.add_source::<EvenBByA>(true).unwrap();
-        let hook = shared.add_source::<HookRequests>(true).unwrap();
+        shared.add_source::<EvenBByA>().unwrap();
+        let hook = shared.add_source::<HookRequests>().unwrap();
         shared.source_mut(hook).request(&group_of(1)).unwrap();
         scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
         let sealed = shared.into_sealed().unwrap();

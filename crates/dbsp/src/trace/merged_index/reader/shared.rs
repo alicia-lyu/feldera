@@ -25,8 +25,9 @@
 //!   entry only to apply the source's request filter, and that is a plain function pointer
 //!   (`RowFilter`) built when the source is added. The typed driving deltas stay in
 //!   [`Delta`](super::Delta), which the caller owns, one for each stream source.
-//! * A source can be added *disabled*: a view outside the build's view set contributes no requests
-//!   and does not drive the capture. The generic layer knows nothing of the view set.
+//! * A reader has exactly the sources its caller adds, so a build whose view set leaves a consumer
+//!   out simply does not add that consumer's source. The generic layer knows nothing of the view
+//!   set.
 //!
 //! The counters keep the same split. [`ReaderCounts`] is the shared work (`keys_kept`,
 //! `values_taken`, and the requests of the union); [`SourceCounts`] is what each source asked for.
@@ -185,12 +186,10 @@ pub struct SourceCounts {
 pub struct SourceRequests<D: MergedIndexDefinition> {
     driving: DrivingDelta,
     /// The partner stream whose `Dlt` entries the reader's after state needs, if any. Every
-    /// source reports it, so the capture decodes the stream while some source is enabled.
+    /// source reports it, so the capture decodes the stream while the reader has a source.
     after_stream: Option<u8>,
     /// The byte length of a request prefix, which is the request node's width.
     width: usize,
-    /// A disabled source asks for nothing and drives nothing.
-    enabled: bool,
     /// Set only for a source that filters its requests.
     filter: Option<RowFilter<D>>,
     requests: Requests,
@@ -198,11 +197,6 @@ pub struct SourceRequests<D: MergedIndexDefinition> {
 }
 
 impl<D: MergedIndexDefinition> SourceRequests<D> {
-    /// Whether the source asks for anything.
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
     /// The requests of this source alone.
     pub fn requests(&self) -> &Requests {
         &self.requests
@@ -218,7 +212,6 @@ impl<D: MergedIndexDefinition> SourceRequests<D> {
 
     /// Adds a request that the hook computed, for a [`DrivingDelta::Join`] source. The prefix
     /// must have the request node's width, and the hook's prefixes must ascend within the source.
-    /// A disabled source ignores the request.
     pub fn request(&mut self, prefix: &[u8]) -> Result<(), String> {
         if self.driving != DrivingDelta::Join {
             return Err("only a source driven by a join takes requests from the hook".into());
@@ -230,27 +223,24 @@ impl<D: MergedIndexDefinition> SourceRequests<D> {
                 self.width
             ));
         }
-        if self.enabled {
-            self.requests.push(prefix)?;
-        }
-        Ok(())
+        self.requests.push(prefix)
     }
 }
 
 impl<D: MergedIndexDefinition> DeltaReader<D> for SourceRequests<D> {
     fn driving_stream(&self) -> Option<u8> {
-        match (self.enabled, self.driving) {
-            (true, DrivingDelta::Stream(stream)) => Some(stream),
+        match self.driving {
+            DrivingDelta::Stream(stream) => Some(stream),
             _ => None,
         }
     }
 
     fn after_stream(&self) -> Option<u8> {
-        self.after_stream.filter(|_| self.enabled)
+        self.after_stream
     }
 
     fn filters_requests(&self) -> bool {
-        self.enabled && self.filter.is_some()
+        self.filter.is_some()
     }
 
     fn note_request(
@@ -258,9 +248,6 @@ impl<D: MergedIndexDefinition> DeltaReader<D> for SourceRequests<D> {
         folded: &[u8],
         entry: Option<(&D::Key, &[(D::Payload, ZWeight)])>,
     ) -> Result<(), String> {
-        if !self.enabled {
-            return Ok(());
-        }
         let prefix = folded
             .get(..self.width)
             .ok_or_else(|| format!("delta key {folded:?} is shorter than its request prefix"))?;
@@ -317,13 +304,8 @@ impl<P: PartnerDefinition> SharedReader<P> {
 
     /// Adds a source `S`, which asks for request nodes of this reader's partner. Checks it as
     /// [`Reader::new`](super::Reader::new) checks a definition: a stream source's path must equal
-    /// the partner's down to the request node. A disabled source (`enabled` false) is a view
-    /// outside the build's view set: it makes no request and drives no capture, but keeps its
-    /// place, so the other sources' ids do not depend on the build.
-    pub fn add_source<S: RequestSource<Index = P::Index>>(
-        &mut self,
-        enabled: bool,
-    ) -> Result<SourceId, String> {
+    /// the partner's down to the request node. A view outside the build's view set adds no source.
+    pub fn add_source<S: RequestSource<Index = P::Index>>(&mut self) -> Result<SourceId, String> {
         let trie = &<P::Index as MergedIndexDefinition>::TRIE;
         let stream_width =
             driving_request_width(trie, P::REQUEST_DEPTH, P::PARTNER_STREAM, S::DRIVING_DELTA)?;
@@ -346,7 +328,6 @@ impl<P: PartnerDefinition> SharedReader<P> {
                 PartnerState::Before => None,
             },
             width: request_width,
-            enabled,
             filter: S::FILTERS_REQUESTS.then_some(row_passes::<S> as RowFilter<P::Index>),
             requests: Requests::default(),
             entries_filtered: 0,

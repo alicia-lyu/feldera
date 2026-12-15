@@ -153,12 +153,12 @@ stays unambiguous when `PartnerDefinition` is in scope; `Type::unfold_delta` and
 not renamed, so qualify them (`<Type as ReaderDefinition>::unfold_delta`) when both traits are in
 scope.
 
-- `SharedReader<P: PartnerDefinition>` keeps one partner batch and a list of sources. `add_source::<S>(enabled)`
+- `SharedReader<P: PartnerDefinition>` keeps one partner batch and a list of sources. `add_source::<S>()`
   checks the source as `Reader::new` checks a definition (a stream source's path equals the partner's
-  down to the request node) and returns a `SourceId`. A disabled source, for a view outside the
-  build's view set, asks for nothing and drives no capture, and the generic layer never sees the view
-  set. The caller passes `sources_mut()` to `capture` (each `SourceRequests` is a `DeltaReader`) and
-  the reader itself to `route` (it is a `StoredReader`).
+  down to the request node) and returns a `SourceId`. A view outside the build's view set adds no
+  source, and the generic layer never sees the view set. The caller passes `sources_mut()` to
+  `capture` (each `SourceRequests` is a `DeltaReader`) and the reader itself to `route` (it is a
+  `StoredReader`).
 - Each source keeps its own `Requests` list, since `Requests::push` needs ascending order and a stream
   source fills at capture while a join source (`SourceRequests::request`, which checks the prefix has
   the node's width) fills during the scan. `has`, `has_below`, and `contains` answer with the union.
@@ -173,7 +173,7 @@ scope.
   check accepts a key requested by any source and rejects the rest.
 
 Tests: `reader::tests::shared_readers` (union equals two separate readers, also as a proptest; a
-stream and a join source; a disabled source; the checks at `add_source` and `request`; the contract
+stream and a join source; the checks at `add_source` and `request`; the contract
 check).
 
 The request filter (`requests_row`) runs in `capture`, which unfolds the entry's key and calls `unfold_delta` on each decoded value only for a reader that sets `FILTERS_REQUESTS`; an entry makes a request if any value passes. It drops requests, not driving-delta rows ([shared-traversal.md](../../../../../docs/design/merged-index/shared-traversal.md#the-request-filter)). A position's payloads are decoded once whole, whatever the number of keepers, not as the union of their requested columns ([decoding once](../../../../../docs/design/merged-index/shared-traversal.md#decoding-once-for-several-readers)). Tests: `reader::tests::a_request_filter_drops_the_entries_whose_rows_all_fail_it` and `a_reader_counts_the_keys_it_kept_and_the_values_it_took`.
