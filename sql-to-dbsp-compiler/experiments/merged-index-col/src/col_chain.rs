@@ -9,12 +9,20 @@
 //! join, so a query's hook ([`ColQuery::visit`](crate::col_transaction::ColQuery::visit)) calls
 //! [`ColumnChain::steps`] and then routes the readers of its own.
 //!
-//! The chain differs between queries only in the columns it projects and in a predicate on the
-//! line items, so a query supplies one [`ChainColumns`]. Q3 is [`crate::q3::Q3Columns`]: its own
-//! columns and no predicate. A predicate σ on a line item (such as Q10's `l_returnflag = 'R'`)
-//! gates the requests that `J⁺` makes, as Q12's `requests_row` gates `O⁺`'s: a line that fails σ
-//! asks for no order, because a join below which σ drops it never probes the partner. `L⁻` keeps
-//! every line of a requested order, since the circuit applies σ to the partner line itself.
+//! The chain differs between queries only in the columns it projects, so a query supplies one
+//! [`ChainColumns`]. The views that run the chain share one instance with the union of their
+//! columns ([`crate::q3::ChainColumnsCol`]: V3 and V10, [view-sharing.md](
+//! ../../../docs/design/merged-index/view-sharing.md)).
+//!
+//! The line predicates are not the chain's but its consumers'. `J⁺` is a [`SharedReader`] with one
+//! request source for each consumer of the chain, added with
+//! [`ColumnChain::add_line_source`]: a source with a predicate σ on the line items (V10's
+//! `l_returnflag = 'R'`) asks for the order of a line that passes only, as Q12's request filter
+//! gates `O⁺`'s, and a source with none asks for every line's order. The chain's gate is the union
+//! of the built consumers' sources: no gate while a consumer without a predicate is built, σ when
+//! only V10 is. A line that fails the gate asks for no order, because a join below which the gate
+//! drops it never probes the partner. `L⁻` keeps every line of a requested order, since the
+//! circuit applies the consumers' predicates to the partner line itself.
 //!
 //! Terms over intermediate results stay hand-written in a query's hook (decision of 2026-12-07
 //! in `decisions.md`), so this module is a piece of the hook and adds no scan machinery.
@@ -23,8 +31,9 @@ use std::marker::PhantomData;
 
 use dbsp::{
     trace::merged_index::{
-        consolidate, multiply_weights, DeltaReader, DrivingDelta, OrderedKey, PartnerState,
-        Position, Reader, ReaderDefinition, SealedReader, StoredReader, Weighted,
+        consolidate, multiply_weights, DeltaReader, DrivingDelta, OrderedKey, PartnerDefinition,
+        PartnerState, Position, Reader, ReaderDefinition, RequestSource, SealedReader,
+        SealedSharedReader, SharedReader, SourceId, StoredReader, Weighted,
     },
     utils::{Tup1, Tup2},
     DBData,
@@ -57,10 +66,6 @@ pub trait ChainColumns: 'static {
     /// value of `L⁻`.
     type Joined: DBData;
 
-    /// Whether [`line_passes`](Self::line_passes) can say no. A query with no line predicate
-    /// leaves it `false`, so the capture unfolds no `ΔL` row for `J⁺`.
-    const FILTERS_LINES: bool = false;
-
     /// The customer's columns.
     fn customer(payload: &CustomerByCustkeyPayload) -> Self::Customer;
 
@@ -78,12 +83,6 @@ pub trait ChainColumns: 'static {
 
     /// The row of `J` for a customer and one of its orders.
     fn joined(customer: &Self::Customer, order: &Self::Order) -> Self::Joined;
-
-    /// The line predicate σ: whether a line of `ΔL` makes `J⁺` request its order. The default
-    /// keeps every line. Set [`FILTERS_LINES`](Self::FILTERS_LINES) when overriding.
-    fn line_passes(_line: &Self::Line) -> bool {
-        true
-    }
 }
 
 // ---- The four reader definitions of a chain ----
@@ -150,32 +149,17 @@ impl<S: ChainColumns> ReaderDefinition for OrdersBefore<S> {
 /// `J⁺`: the joined orders after the transaction, driven by `ΔL`. `J` is not stored:
 /// [`ColumnChain::steps`] builds its rows during the scan, from the customer and the order of
 /// each requested `(custkey, orderkey)` after the transaction. `STATE` below is unused, since
-/// the reader stores no partner stream. A line that fails the query's σ makes no request.
+/// the reader stores no partner stream. The reader is shared: each consumer of the chain is a
+/// request source (a line predicate), added with [`ColumnChain::add_line_source`].
 pub struct JoinedAfter<S>(PhantomData<fn() -> S>);
 
-impl<S: ChainColumns> ReaderDefinition for JoinedAfter<S> {
+impl<S: ChainColumns> PartnerDefinition for JoinedAfter<S> {
     type Index = Definition;
     type Key = Tup2<i64, i64>;
     type Val = S::Joined;
-    type DeltaKey = Tup2<i64, i64>;
-    type DeltaVal = S::Line;
     const PARTNER_STREAM: Option<u8> = None;
     const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;
-    const DRIVING_DELTA: DrivingDelta =
-        DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
-    const FILTERS_REQUESTS: bool = S::FILTERS_LINES;
-
-    fn requests_row(_node: &Self::DeltaKey, line: &Self::DeltaVal) -> bool {
-        S::line_passes(line)
-    }
-
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_line::<S>(key, payload)
-    }
 }
 
 /// `L⁻`: the line items before the transaction, driven by `ΔJ`. A range read of the Lineitem
@@ -297,7 +281,7 @@ impl<S: ChainColumns> Group<S> {
 pub struct ColumnChain<S: ChainColumns> {
     pub customers: Reader<CustomersAfter<S>>,
     pub orders: Reader<OrdersBefore<S>>,
-    pub joined: Reader<JoinedAfter<S>>,
+    pub joined: SharedReader<JoinedAfter<S>>,
     pub lines: Reader<LinesBefore<S>>,
     group: Group<S>,
 }
@@ -306,7 +290,7 @@ pub struct ColumnChain<S: ChainColumns> {
 pub struct ChainReaders<S: ChainColumns> {
     pub customers: SealedReader<CustomersAfter<S>>,
     pub orders: SealedReader<OrdersBefore<S>>,
-    pub joined: SealedReader<JoinedAfter<S>>,
+    pub joined: SealedSharedReader<JoinedAfter<S>>,
     pub lines: SealedReader<LinesBefore<S>>,
 }
 
@@ -315,16 +299,34 @@ impl<S: ChainColumns> ColumnChain<S> {
         Ok(Self {
             customers: Reader::new()?,
             orders: Reader::new()?,
-            joined: Reader::new()?,
+            joined: SharedReader::new()?,
             lines: Reader::new()?,
             group: Group::empty(),
         })
     }
 
-    /// The readers that note requests in the capture of `Dlt`. `L⁻` has none: its requests
-    /// come from [`steps`](Self::steps).
+    /// Adds a consumer of the chain, whose line predicate `L` decides which lines of `ΔL` make
+    /// `J⁺` request their order (`L` is a [`RequestSource`] driven by the Lineitem stream). A
+    /// consumer outside the build's view set is added disabled, so it asks for nothing.
+    pub fn add_line_source<L: RequestSource<Index = Definition>>(
+        &mut self,
+        enabled: bool,
+    ) -> Result<SourceId, String> {
+        self.joined.add_source::<L>(enabled)
+    }
+
+    /// The readers that note requests in the capture of `Dlt`: `C⁺`, `O⁻`, and each source of
+    /// `J⁺`. `L⁻` has none: its requests come from [`steps`](Self::steps).
     pub fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
-        vec![&mut self.customers, &mut self.orders, &mut self.joined]
+        let mut readers: Vec<&mut dyn DeltaReader<Definition>> =
+            vec![&mut self.customers, &mut self.orders];
+        readers.extend(
+            self.joined
+                .sources_mut()
+                .iter_mut()
+                .map(|source| source as &mut dyn DeltaReader<Definition>),
+        );
+        readers
     }
 
     /// The readers of stored rows, which the routing fills: `C⁺`, `O⁻`, and `L⁻`. `J⁺` has no
@@ -382,7 +384,7 @@ impl<S: ChainColumns> ColumnChain<S> {
 
         // `C⁺` requests the group exactly if `ΔO` has a row in it.
         let delta_orders_here = self.customers.requests_mut().has(&self.group.prefix);
-        let lines_here = self.joined.requests_mut().has_below(&self.group.prefix);
+        let lines_here = self.joined.has_below(&self.group.prefix);
         if !delta_orders_here && !lines_here {
             return Ok(());
         }
@@ -410,7 +412,7 @@ impl<S: ChainColumns> ColumnChain<S> {
             delta_here.push((order_columns::<S>(payload)?, *weight));
         }
         let delta_here = consolidate(delta_here)?;
-        let lines_here = self.joined.requests_mut().has(&prefix);
+        let lines_here = self.joined.has(&prefix);
         // `O⁻` requests the customer exactly if `ΔC` has a row in the group, and
         // `O⁻ ⋈ ΔC` then reaches every order of it.
         let customer_delta_here = !self.group.delta_customers.is_empty();
@@ -436,11 +438,12 @@ impl<S: ChainColumns> ColumnChain<S> {
             )?;
             for (customer, customer_weight) in &self.group.customer_after {
                 for (order_value, order_weight) in &order_after {
-                    self.joined.push_ordered_row(
+                    self.joined.push_row(
                         Tup2(self.group.custkey, order),
                         S::joined(customer, order_value),
                         multiply_weights(*customer_weight, *order_weight)?,
                     )?;
+                    self.joined.end_entry()?;
                 }
             }
         }

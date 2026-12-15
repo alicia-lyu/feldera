@@ -27,6 +27,13 @@ use dbsp::{
     typed_batch::{BatchReader, TypedBatch},
     DynZWeight, Runtime,
 };
+use dbsp::{
+    trace::merged_index::SealedReader,
+    typed_batch::SpineSnapshot,
+    utils::{Tup1, Tup2, Tup3, Tup4},
+    DBData, OrdIndexedZSet,
+};
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 use feldera_types::config::{StorageConfig, StorageOptions};
 use proptest::{prelude::*, test_runner::TestCaseError};
 
@@ -291,10 +298,10 @@ fn snap<K: DBData, V: DBData>(batch: OrdIndexedZSet<K, V>) -> SpineSnapshot<OrdI
 }
 
 /// The readers of a published and collected `state`.
-fn with_readers<T>(state: &ColViews, f: impl FnOnce(&Q3Readers) -> T) -> T {
+fn with_readers<T>(state: &ColViews, f: impl FnOnce(&ChainReaders) -> T) -> T {
     let views = state.views().unwrap();
     let readers = views.collected().unwrap();
-    f(&readers.q3)
+    f(&readers.chain)
 }
 
 fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
@@ -605,7 +612,12 @@ fn publication_collection_and_release_follow_one_order() {
         .err()
         .unwrap()
         .contains("already collected"));
-    assert!(tuples(&state.lineitems_before(&delta(Vec::new())).unwrap()).is_empty());
+    assert!(tuples(
+        &state
+            .lineitems_before(&delta::<Tup2<i64, i64>, Tup1<SqlString>>(Vec::new()))
+            .unwrap()
+    )
+    .is_empty());
     state.finish().unwrap();
     assert!(state.finish().is_err());
 }
@@ -837,7 +849,7 @@ fn check_readers(
             requests_of(&readers.orders),
             groups(&customers_of_delta_customers)
         );
-        prop_assert_eq!(requests_of(&readers.joined), nodes(&nodes_of_delta_lines));
+        prop_assert_eq!(readers.joined_requests(), nodes(&nodes_of_delta_lines));
         prop_assert_eq!(requests_of(&readers.lines), nodes(&nodes_of_delta_joined));
 
         // `C⁺`: the customers after, at the customers of `ΔO`.
@@ -852,7 +864,7 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.customers.partner()), wanted(customers));
+        prop_assert_eq!(tuples(&q3_customers_partner(readers)), wanted(customers));
 
         // `O⁻`: the orders before, at the customers of `ΔC`.
         let orders: Vec<_> = before
@@ -886,7 +898,7 @@ fn check_readers(
                 )
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.joined.partner()), wanted(joined));
+        prop_assert_eq!(tuples(&q3_joined_partner(readers)), wanted(joined));
 
         // `L⁻`: the line items before, at the nodes where `ΔJ` has a row.
         let lines: Vec<_> = before
@@ -903,7 +915,7 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.lines.partner()), wanted(lines));
+        prop_assert_eq!(tuples(&q3_lines_partner(readers)), wanted(lines));
         Ok(())
     })?;
     // Whatever the delta, the collecting thread reads under no owner but the index's and the
@@ -1094,7 +1106,7 @@ fn delta_joined_requests_follow_customer_changes_and_moved_orders() {
             ]
         );
         assert!(requests_of(&readers.customers).is_empty());
-        assert!(requests_of(&readers.joined).is_empty());
+        assert!(readers.joined_requests().is_empty());
     });
 }
 
@@ -1135,7 +1147,7 @@ fn a_node_where_the_delta_terms_cancel_is_not_requested() {
     );
     with_readers(&state, |readers| {
         assert!(requests_of(&readers.lines).is_empty());
-        assert!(tuples(&readers.lines.partner()).is_empty());
+        assert!(tuples(&q3_lines_partner(readers)).is_empty());
     });
 }
 
@@ -1167,7 +1179,7 @@ fn an_inserted_order_is_stepped_between_the_orders_of_old() {
             ]
         );
         assert_eq!(
-            tuples(&readers.joined.partner())
+            tuples(&q3_joined_partner(readers))
                 .into_iter()
                 .map(|(Tup2(_, order), _, weight)| (order, weight))
                 .collect::<Vec<_>>(),

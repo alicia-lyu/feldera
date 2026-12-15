@@ -5,7 +5,7 @@ use super::*;
 use crate::narrow::*;
 use crate::{
     build_batch, col_transaction::ColTransaction, col_views::ColViews, prefix_custkey_orderkey,
-    q3::Q3Query, CustomerByCustkeyKey, CustomerByCustkeyPayload,
+    q3::ChainQuery, CustomerByCustkeyKey, CustomerByCustkeyPayload,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
 };
@@ -690,7 +690,10 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
             .views()
             .publish(source(vec![old.clone()]), run(dlt.clone()))
             .unwrap();
-        let mut q3 = Q3Query::new().unwrap();
+        let mut q3 = ChainQuery::new(
+            crate::col_views::ViewSet::NONE.with(crate::col_views::ColView::V3, true),
+        )
+        .unwrap();
         let q3_outcome = apart_q3.scan(pass, &mut [&mut q3], &mut []).unwrap();
 
         let apart_q12 = ColTransaction::<()>::new("Q12 alone");
@@ -722,19 +725,25 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
         );
         let q3_readers = q3.into_collected().unwrap();
         assert_eq!(
-            reader_state(&shared_readers.q3.customers),
+            reader_state(&shared_readers.chain.customers),
             reader_state(&q3_readers.customers)
         );
         assert_eq!(
-            reader_state(&shared_readers.q3.orders),
+            reader_state(&shared_readers.chain.orders),
             reader_state(&q3_readers.orders)
         );
         assert_eq!(
-            reader_state(&shared_readers.q3.joined),
-            reader_state(&q3_readers.joined)
+            (
+                shared_readers.chain.joined_requests(),
+                tuples(&shared_readers.chain.joined.partner())
+            ),
+            (
+                q3_readers.joined_requests(),
+                tuples(&q3_readers.joined.partner())
+            )
         );
         assert_eq!(
-            reader_state(&shared_readers.q3.lines),
+            reader_state(&shared_readers.chain.lines),
             reader_state(&q3_readers.lines)
         );
         drop(views);

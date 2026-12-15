@@ -9,19 +9,42 @@
 
 use dbsp::{
     dynamic::DowncastTrait,
-    trace::{BatchReader as DynamicBatchReader, Cursor},
-    typed_batch::BatchReader,
-    utils::{Tup1, Tup2, Tup3, Tup4, Tup5, Tup6},
+    trace::{BatchReader as DynamicBatchReader, Cursor, WithSnapshot},
+    typed_batch::SpineSnapshot,
+    typed_batch::{BatchReader, TypedBatch},
+    utils::{Tup1, Tup2, Tup3, Tup4, Tup5, Tup6, Tup7},
     DBData, DynZWeight, OrdIndexedZSet,
 };
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use crate::{
-    col_views::Collection,
-    q10::{self, Q10Customer, Q10Line},
+    col_views::{ColViews, Collection},
     q12::{OrderPriorityByNodeVector, Q12LineValue, Q12LineitemVector},
-    q3,
+    q3::ChainReaders,
     q4::{OrdersVector, Q4LineValue, Q4LineitemVector},
 };
+
+/// V3's own columns: the customer's `c_mktsegment`.
+pub type CustomerByCustkeyVector = OrdIndexedZSet<Tup1<i64>, Tup1<SqlString>>;
+/// The orders as V3 reads them: `(orderkey, o_orderdate, o_shippriority)`.
+pub type OrdersByCustkeyVector = OrdIndexedZSet<Tup1<i64>, Tup3<i64, Date, i32>>;
+/// `J` as V3 reads it: `(c_mktsegment, o_orderdate, o_shippriority)`.
+pub type JoinedByCustkeyOrderkeyVector = OrdIndexedZSet<Tup2<i64, i64>, Tup3<SqlString, Date, i32>>;
+/// The lines as V3 reads them: `(l_linenumber, l_extendedprice, l_discount, l_shipdate)`.
+pub type LineitemByCustkeyOrderkeyVector =
+    OrdIndexedZSet<Tup2<i64, i64>, Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date>>;
+
+/// A customer's columns of Q10:
+/// `(c_name, c_address, c_nationkey, c_phone, c_acctbal, c_comment)`.
+pub type Q10Customer = Tup6<SqlString, SqlString, i64, SqlString, SqlDecimal<15, 2>, SqlString>;
+/// A line's columns of Q10: `(l_linenumber, l_extendedprice, l_discount, l_returnflag)`.
+pub type Q10Line = Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, SqlString>;
+/// A row of `J = O ⋈ C` as Q10 reads it: the customer's columns, then `o_orderdate`.
+pub type Q10Joined = Tup7<SqlString, SqlString, i64, SqlString, SqlDecimal<15, 2>, SqlString, Date>;
+pub type Q10CustomerVector = OrdIndexedZSet<Tup1<i64>, Q10Customer>;
+pub type Q10OrdersVector = OrdIndexedZSet<Tup1<i64>, Tup2<i64, Date>>;
+pub type Q10JoinedVector = OrdIndexedZSet<Tup2<i64, i64>, Q10Joined>;
+pub type Q10LineVector = OrdIndexedZSet<Tup2<i64, i64>, Q10Line>;
 
 /// The rows of `batch` with nonzero weights.
 pub fn rows<K: DBData, V: DBData>(
@@ -65,16 +88,16 @@ fn project<K: DBData, V: DBData, K2: DBData, V2: DBData>(
 /// Q3's driving deltas: the customer's `c_mktsegment`, the order's `(orderkey, o_orderdate,
 /// o_shippriority)`, and the line's `(l_linenumber, l_extendedprice, l_discount, l_shipdate)`.
 pub struct DrivingDeltas {
-    pub customers: q3::CustomerByCustkeyVector,
-    pub orders: q3::OrdersByCustkeyVector,
-    pub lines: q3::LineitemByCustkeyOrderkeyVector,
+    pub customers: CustomerByCustkeyVector,
+    pub orders: OrdersByCustkeyVector,
+    pub lines: LineitemByCustkeyOrderkeyVector,
 }
 
 /// Q10's driving deltas.
 pub struct Q10DrivingDeltas {
-    pub customers: q10::CustomerByCustkeyVector,
-    pub orders: q10::OrdersByCustkeyVector,
-    pub lines: q10::LineitemByCustkeyOrderkeyVector,
+    pub customers: Q10CustomerVector,
+    pub orders: Q10OrdersVector,
+    pub lines: Q10LineVector,
 }
 
 /// Q12's driving deltas: the order's `o_orderpriority` and the line's `Q12LineValue`.
@@ -171,4 +194,209 @@ impl NarrowDeltas for Collection {
             }),
         }
     }
+}
+
+/// A partner snapshot with each row taken to a view's own columns.
+pub fn narrow_snapshot<K: DBData, V: DBData, K2: DBData, V2: DBData>(
+    snapshot: &SpineSnapshot<OrdIndexedZSet<K, V>>,
+    row: impl Fn(&K, &V) -> (K2, V2),
+) -> SpineSnapshot<OrdIndexedZSet<K2, V2>> {
+    let batch = project(snapshot, row);
+    TypedBatch::new(batch.into_inner().into_ro_snapshot())
+}
+
+pub fn q3_customer(customer: &crate::col_deltas::CustomerColumns) -> Tup1<SqlString> {
+    Tup1(customer.0.clone())
+}
+
+pub fn q3_joined(joined: &crate::q3::ChainJoined) -> Tup3<SqlString, Date, i32> {
+    Tup3(joined.0 .0.clone(), joined.1 .0, joined.1 .1)
+}
+
+pub fn q3_line(
+    line: &crate::col_deltas::LineRow,
+) -> Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date> {
+    Tup4(line.0, line.1, line.2, line.3)
+}
+
+pub fn q10_customer(customer: &crate::col_deltas::CustomerColumns) -> Q10Customer {
+    Tup6(
+        customer.1.clone(),
+        customer.2.clone(),
+        customer.3,
+        customer.4.clone(),
+        customer.5,
+        customer.6.clone(),
+    )
+}
+
+pub fn q10_joined(joined: &crate::q3::ChainJoined) -> Q10Joined {
+    let customer = q10_customer(&joined.0);
+    Tup7(
+        customer.0,
+        customer.1,
+        customer.2,
+        customer.3,
+        customer.4,
+        customer.5,
+        joined.1 .0,
+    )
+}
+
+pub fn q10_line(line: &crate::col_deltas::LineRow) -> Q10Line {
+    Tup4(line.0, line.1, line.2, line.7.clone())
+}
+
+/// The chain's partner reads as V3 reads them, with V3's own columns.
+pub trait NarrowQ3 {
+    fn customers_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<CustomerByCustkeyVector>, String>;
+    fn orders_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<OrdersByCustkeyVector>, String>;
+    fn joined_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<JoinedByCustkeyOrderkeyVector>, String>;
+    fn lineitems_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<LineitemByCustkeyOrderkeyVector>, String>;
+}
+
+impl NarrowQ3 for ColViews {
+    fn customers_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<CustomerByCustkeyVector>, String> {
+        let after = self.chain_customers_after(delta)?;
+        Ok(narrow_snapshot(&after, |key, value| {
+            (*key, q3_customer(value))
+        }))
+    }
+
+    fn orders_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<OrdersByCustkeyVector>, String> {
+        self.chain_orders_before(delta)
+    }
+
+    fn joined_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<JoinedByCustkeyOrderkeyVector>, String> {
+        let joined = self.chain_joined_orders_after(delta)?;
+        Ok(narrow_snapshot(&joined, |key, value| {
+            (*key, q3_joined(value))
+        }))
+    }
+
+    fn lineitems_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<LineitemByCustkeyOrderkeyVector>, String> {
+        let lines = self.chain_lineitems_before(delta)?;
+        Ok(narrow_snapshot(&lines, |key, value| (*key, q3_line(value))))
+    }
+}
+
+/// The chain's partner reads as V10 reads them, with V10's own columns.
+pub trait NarrowQ10 {
+    fn q10_customers_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10CustomerVector>, String>;
+    fn q10_orders_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10OrdersVector>, String>;
+    fn q10_joined_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10JoinedVector>, String>;
+    fn q10_lineitems_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10LineVector>, String>;
+}
+
+impl NarrowQ10 for ColViews {
+    fn q10_customers_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10CustomerVector>, String> {
+        let after = self.chain_customers_after(delta)?;
+        Ok(narrow_snapshot(&after, |key, value| {
+            (*key, q10_customer(value))
+        }))
+    }
+
+    fn q10_orders_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10OrdersVector>, String> {
+        let orders = self.chain_orders_before(delta)?;
+        Ok(narrow_snapshot(&orders, |key, value| {
+            (*key, Tup2(value.0, value.1))
+        }))
+    }
+
+    fn q10_joined_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10JoinedVector>, String> {
+        let joined = self.chain_joined_orders_after(delta)?;
+        Ok(narrow_snapshot(&joined, |key, value| {
+            (*key, q10_joined(value))
+        }))
+    }
+
+    fn q10_lineitems_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q10LineVector>, String> {
+        let lines = self.chain_lineitems_before(delta)?;
+        Ok(narrow_snapshot(&lines, |key, value| {
+            (*key, q10_line(value))
+        }))
+    }
+}
+
+/// Q10's predicate σ on a line as Q10 reads it (`l_returnflag = 'R'`).
+pub fn q10_passes(line: &Q10Line) -> bool {
+    line.3.str() == crate::q10::RETURNED
+}
+
+/// The chain's collected partner batches, with V3's own columns.
+pub fn q3_customers_partner(readers: &ChainReaders) -> SpineSnapshot<CustomerByCustkeyVector> {
+    narrow_snapshot(&readers.customers.partner(), |key, value| {
+        (*key, q3_customer(value))
+    })
+}
+
+pub fn q3_joined_partner(readers: &ChainReaders) -> SpineSnapshot<JoinedByCustkeyOrderkeyVector> {
+    narrow_snapshot(&readers.joined.partner(), |key, value| {
+        (*key, q3_joined(value))
+    })
+}
+
+pub fn q3_lines_partner(readers: &ChainReaders) -> SpineSnapshot<LineitemByCustkeyOrderkeyVector> {
+    narrow_snapshot(&readers.lines.partner(), |key, value| {
+        (*key, q3_line(value))
+    })
+}
+
+/// A line of the chain's union columns with only its return flag set, for testing a gate.
+pub fn q10_line_to_row(returnflag: &str) -> crate::col_deltas::LineRow {
+    crate::col_deltas::line_row(
+        1,
+        &crate::col_deltas::line_columns(&crate::LineitemByCustkeyOrderkeyLinenumberPayload {
+            l_returnflag: returnflag.into(),
+            ..crate::placeholder::lineitem()
+        }),
+    )
 }

@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::*;
+use crate::col_views::{ColView, ViewSet};
 use crate::narrow::*;
 use crate::{
-    build_batch, col_views::ColViews, prefix_custkey_orderkey, CustomerByCustkeyKey, Key,
-    LineitemByCustkeyOrderkeyLinenumberKey, OrdersByCustkeyOrderkeyKey, Payload, StoredPayload,
+    build_batch, col_views::ColViews, prefix_custkey_orderkey, CustomerByCustkeyKey,
+    CustomerByCustkeyPayload, Key, LineitemByCustkeyOrderkeyLinenumberKey,
+    LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
+    OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
 };
 use dbsp::{
     dynamic::{DowncastTrait, DynData},
@@ -17,6 +19,13 @@ use dbsp::{
     typed_batch::{BatchReader, TypedBatch},
     DynZWeight,
 };
+use dbsp::{
+    trace::merged_index::SealedReader,
+    typed_batch::SpineSnapshot,
+    utils::{Tup1, Tup2, Tup4, Tup6, Tup7},
+    DBData, OrdIndexedZSet,
+};
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 type SourceRow = (Key, Payload, i64);
 
@@ -90,7 +99,11 @@ fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
 }
 
 fn checked_state() -> ColViews {
-    let state = ColViews::default();
+    checked_state_of(ViewSet::ALL)
+}
+
+fn checked_state_of(views: ViewSet) -> ColViews {
+    let state = ColViews::new(views);
     state.enable_contract_check();
     state
 }
@@ -177,7 +190,15 @@ fn delta_w(state: &ColViews, driving: Q10DrivingDeltas) -> Result<BTreeMap<WRow,
             if partner_key == custkey {
                 let row = (
                     Tup2(custkey.0, order.0),
-                    Q10Columns::joined(&customer, &Tup1(order.1)),
+                    Tup7(
+                        customer.0.clone(),
+                        customer.1.clone(),
+                        customer.2,
+                        customer.3.clone(),
+                        customer.4,
+                        customer.5.clone(),
+                        order.1,
+                    ),
                 );
                 *delta_joined.entry(row).or_default() += order_weight * customer_weight;
             }
@@ -188,7 +209,15 @@ fn delta_w(state: &ColViews, driving: Q10DrivingDeltas) -> Result<BTreeMap<WRow,
             if partner_key == custkey {
                 let row = (
                     Tup2(custkey.0, order.0),
-                    Q10Columns::joined(&customer, &Tup1(order.1)),
+                    Tup7(
+                        customer.0.clone(),
+                        customer.1.clone(),
+                        customer.2,
+                        customer.3.clone(),
+                        customer.4,
+                        customer.5.clone(),
+                        order.1,
+                    ),
                 );
                 *delta_joined.entry(row).or_default() += order_weight * customer_weight;
             }
@@ -199,7 +228,7 @@ fn delta_w(state: &ColViews, driving: Q10DrivingDeltas) -> Result<BTreeMap<WRow,
     // The circuit filters `ΔL` before its join, so `J⁺` is read for the returned lines only.
     let returned_lines: Vec<_> = tuples(&driving.lines)
         .into_iter()
-        .filter(|(_, line, _)| passes_view_predicate(line))
+        .filter(|(_, line, _)| q10_passes(line))
         .collect();
     let returned = OrdIndexedZSet::from_tuples(
         (),
@@ -231,7 +260,7 @@ fn delta_w(state: &ColViews, driving: Q10DrivingDeltas) -> Result<BTreeMap<WRow,
     // σ(L⁻) ⋈ ΔJ
     for ((node, joined), joined_weight) in &delta_joined {
         for (line_node, line, line_weight) in tuples(&lines_before) {
-            if &line_node == node && passes_view_predicate(&line) {
+            if &line_node == node && q10_passes(&line) {
                 *result.entry((*node, line, joined.clone())).or_default() +=
                     line_weight * joined_weight;
             }
@@ -272,17 +301,18 @@ fn worked_old_and_dlt() -> (Vec<SourceRow>, Vec<SourceRow>) {
 #[test]
 fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delta_j() {
     let (old, dlt) = worked_old_and_dlt();
-    let state = checked_state();
+    // V10 alone, so that the gate on `J⁺` is σ.
+    let state = checked_state_of(ViewSet::NONE.with(ColView::V10, true));
     state.publish(source(vec![old]), run(dlt)).unwrap();
     let collection = state.collect(Pass::Seek).unwrap();
 
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().q10;
+        let readers = &views.collected().unwrap().chain;
         // `J⁺` requests the nodes of the returned lines of `ΔL`: line 3 of (1, 10), and line 1 of
         // (2, 20), whose old row was returned. The entries that are not returned (line 4 of
         // (1, 10) and line 2 of (2, 20)) make no request, and are counted as filtered.
-        assert_eq!(requests_of(&readers.joined), nodes(&[(1, 10), (2, 20)]));
+        assert_eq!(readers.joined_requests(), nodes(&[(1, 10), (2, 20)]));
         let counts = readers.joined.counts();
         assert_eq!(counts.requests, 2);
         assert_eq!(counts.entries_filtered, 2);
@@ -292,18 +322,27 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
         assert_eq!(requests_of(&readers.orders), vec![crate::prefix_custkey(2)]);
         assert_eq!(requests_of(&readers.lines), nodes(&[(2, 20)]));
         assert_eq!(
-            tuples(&readers.orders.partner()),
+            tuples(&narrow_snapshot(&readers.orders.partner(), |key, value| (
+                *key,
+                Tup2(value.0, value.1)
+            ))),
             vec![(Tup1(2), Tup2(20, Date::from_days(200)), 1)]
         );
         // `L⁻` keeps every line of the requested order before the transaction, σ unapplied.
         assert_eq!(
-            tuples(&readers.lines.partner()),
+            tuples(&narrow_snapshot(&readers.lines.partner(), |key, value| (
+                *key,
+                q10_line(value)
+            ))),
             vec![(Tup2(2, 20), line_value(1, "R", 3000), 1)]
         );
         // `J⁺`: the joined order after the transaction, built during the scan: customer 1's
         // unchanged row, and customer 2 renamed.
         assert_eq!(
-            tuples(&readers.joined.partner()),
+            tuples(&narrow_snapshot(&readers.joined.partner(), |key, value| (
+                *key,
+                q10_joined(value)
+            ))),
             vec![
                 (Tup2(1, 10), joined_value(1, ("ann", 5), 100), 1),
                 (Tup2(2, 20), joined_value(2, ("rob", 6), 200), 1),
@@ -352,8 +391,54 @@ fn a_node_that_nothing_requested_is_a_broken_contract() {
     let error = state
         .q10_joined_orders_after(&snap(unrequested))
         .unwrap_err();
-    assert!(error.contains("Q10 J⁺"), "{error}");
+    assert!(error.contains("J⁺"), "{error}");
     state.finish().unwrap();
+}
+
+/// The gate on `J⁺` is the OR of the built consumers' predicates, under every subset of the chain's
+/// two consumers: V3 asks for every line's order, V10 only for the returned lines'.
+#[test]
+fn the_gate_on_j_plus_is_the_or_of_the_built_consumers_under_each_view_set() {
+    // Old: orders (1, 10) and (2, 20). Dlt: a returned line at the first and a line that is not
+    // returned at the second.
+    let old = vec![
+        customer(1, ("ann", 5), 1),
+        order(1, 10, 100, 1),
+        customer(2, ("bob", 6), 1),
+        order(2, 20, 200, 1),
+    ];
+    let dlt = vec![line(1, 10, 1, "R", 1000, 1), line(2, 20, 1, "N", 1000, 1)];
+    for (v3, v10) in [(false, false), (true, false), (false, true), (true, true)] {
+        // V12 is always built, since a transaction maintains at least one view.
+        let views = ViewSet::NONE
+            .with(ColView::V12, true)
+            .with(ColView::V3, v3)
+            .with(ColView::V10, v10);
+        let state = checked_state_of(views);
+        state
+            .publish(source(vec![old.clone()]), run(dlt.clone()))
+            .unwrap();
+        state.collect(Pass::Seek).unwrap();
+        let requested = {
+            let collected = state.views().unwrap();
+            // A view set with neither view does not scan the chain: its readers are empty.
+            collected.collected().unwrap().chain.joined_requests()
+        };
+        let expected = match (v3, v10) {
+            (false, false) => nodes(&[]),
+            (false, true) => nodes(&[(1, 10)]),
+            (true, _) => nodes(&[(1, 10), (2, 20)]),
+        };
+        assert_eq!(requested, expected, "V3: {v3}, V10: {v10}");
+        // The circuit's gate on the lines is the same OR: none while V3 is built.
+        let gate = crate::q3::line_gate(views);
+        assert_eq!(gate.is_some(), v10 && !v3, "V3: {v3}, V10: {v10}");
+        if let Some(gate) = gate {
+            assert!(gate(&crate::narrow::q10_line_to_row("R")));
+            assert!(!gate(&crate::narrow::q10_line_to_row("N")));
+        }
+        state.finish().unwrap();
+    }
 }
 
 #[test]
@@ -498,7 +583,7 @@ impl IndexState {
                 continue;
             };
             let value = line_value(*linenumber, flag, *price);
-            if passes_view_predicate(&value) {
+            if q10_passes(&value) {
                 *result
                     .entry((
                         Tup2(*custkey, *orderkey),

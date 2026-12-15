@@ -39,9 +39,8 @@ use crate::{
     col_deltas::{ColDeltas, DrivingDeltas},
     col_transaction::{ColQuery, ColTransaction},
     prefix_custkey_orderkey,
-    q10::{Q10Query, Q10Readers},
     q12::{Q12Query, Q12Readers},
-    q3::{Q3Query, Q3Readers},
+    q3::{ChainQuery, ChainReaders},
     q4::{Q4Query, Q4Readers},
 };
 
@@ -152,11 +151,11 @@ const fn same_name(left: &str, right: &str) -> bool {
 
 /// The readers of one transaction, one part per query, sealed by [`ColViews::collect`]. Nothing in
 /// it changes after `collect`, so it is `Sync` and the joins' callbacks share it without a lock.
+/// The chain's part serves V3 and V10 together.
 pub(crate) struct CollectedReaders {
-    pub(crate) q3: Q3Readers,
+    pub(crate) chain: ChainReaders,
     pub(crate) q12: Q12Readers,
     pub(crate) q4: Q4Readers,
-    pub(crate) q10: Q10Readers,
 }
 
 /// What [`ColViews::collect`] hands the driver: the transaction's driving deltas, which leave
@@ -176,7 +175,8 @@ pub struct Collection {
 /// What one reader did in the last collection, with the view it serves and its name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NamedReaderCounts {
-    /// The view the reader serves: `"V3"`, `"V12"`, and so on.
+    /// The views the reader serves: `"V12"`, or `"V3+V10"` for the chain that V3 and V10 share.
+    /// The work of a shared reader is shared, so it is not split by view.
     pub view: &'static str,
     /// The reader's name in the delta rules, such as `"C+"` or `"L-"`.
     pub reader: &'static str,
@@ -262,14 +262,14 @@ impl ColViews {
         let views = self.views()?;
         let (collected, driver_reads, driver_expansions) = measure_collection(|| {
             let mut deltas = ColDeltas::new()?;
-            let mut q3 = Q3Query::new()?;
+            let mut chain = ChainQuery::new(self.views)?;
             let mut q12 = Q12Query::new()?;
             let mut q4 = Q4Query::new()?;
-            let mut q10 = Q10Query::new()?;
             let scanned = {
                 let mut scanned: Vec<&mut dyn ColQuery> = Vec::new();
-                if self.views.contains(ColView::V3) {
-                    scanned.push(&mut q3);
+                // V3 and V10 share one chain, scanned once if either is built.
+                if self.views.contains(ColView::V3) || self.views.contains(ColView::V10) {
+                    scanned.push(&mut chain);
                 }
                 if self.views.contains(ColView::V12) {
                     scanned.push(&mut q12);
@@ -277,18 +277,14 @@ impl ColViews {
                 if self.views.contains(ColView::V4) {
                     scanned.push(&mut q4);
                 }
-                if self.views.contains(ColView::V10) {
-                    scanned.push(&mut q10);
-                }
                 self.transaction
                     .scan(pass, &mut scanned, &mut deltas.sinks())?
             };
             Ok::<_, String>((
                 CollectedReaders {
-                    q3: q3.into_collected()?,
+                    chain: chain.into_collected()?,
                     q12: q12.into_collected()?,
                     q4: q4.into_collected()?,
-                    q10: q10.into_collected()?,
                 },
                 deltas.into_driving()?,
                 scanned,
@@ -313,17 +309,23 @@ impl ColViews {
         let views = self.views()?;
         let readers = views.collected()?;
         let mut counts = Vec::new();
-        if self.views.contains(ColView::V3) {
-            counts.extend(readers.q3.counts());
+        let chain_views = (
+            self.views.contains(ColView::V3),
+            self.views.contains(ColView::V10),
+        );
+        // The chain's readers are shared by V3 and V10: one row for each reader, under the views
+        // that are built.
+        match chain_views {
+            (true, true) => counts.extend(readers.chain.counts("V3+V10")),
+            (true, false) => counts.extend(readers.chain.counts("V3")),
+            (false, true) => counts.extend(readers.chain.counts("V10")),
+            (false, false) => {}
         }
         if self.views.contains(ColView::V12) {
             counts.extend(readers.q12.counts());
         }
         if self.views.contains(ColView::V4) {
             counts.extend(readers.q4.counts());
-        }
-        if self.views.contains(ColView::V10) {
-            counts.extend(readers.q10.counts());
         }
         Ok(counts)
     }

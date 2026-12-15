@@ -1,14 +1,17 @@
-//! The chain's line predicate, on a second instance of [`ChainColumns`]. Q3's own tests
-//! (`crate::q3::tests`) cover the chain with no predicate.
+//! The chain's line gate: `J⁺`'s request sources, one for each consumer of the chain, with a
+//! test-defined predicate. Q3's own tests (`crate::q3::tests`) cover the chain with V3.
 
 use std::sync::Arc;
 
 use dbsp::{
     dynamic::DynData,
     trace::{
-        merged_index::{DeltaReader, MergedIndexBatch, Pass, Position},
+        merged_index::{
+            DeltaReader, DrivingDelta, MergedIndexBatch, Pass, Position, RequestSource,
+        },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
+    utils::Tup2,
     DynZWeight,
 };
 use feldera_sqllib::SqlDecimal;
@@ -16,60 +19,47 @@ use feldera_sqllib::SqlDecimal;
 use super::*;
 use crate::{
     build_batch,
+    col_deltas::{unfold_line_row, LineRow, LinesDriving},
     col_transaction::{ColQuery, ColTransaction},
     col_views::SourceSnapshot,
-    q3::Q3Columns,
+    q3::ChainColumnsCol,
     CustomerByCustkeyKey, LineitemByCustkeyOrderkeyLinenumberKey as LineKey,
     LineitemByCustkeyOrderkeyLinenumberPayload as LinePayload, OrdersByCustkeyOrderkeyKey,
-    StoredPayload,
+    StoredPayload, INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER,
 };
 
 type SourceRow = (Key, Payload, i64);
 
-/// Q3's columns, with a line predicate: only lines priced 10.00 or more make `J⁺` request their
-/// order.
+/// A consumer of the chain with its own line predicate: only lines priced 10.00 or more make
+/// `J⁺` request their order.
 struct ExpensiveLines;
 
-impl ChainColumns for ExpensiveLines {
-    type Customer = <Q3Columns as ChainColumns>::Customer;
-    type Order = <Q3Columns as ChainColumns>::Order;
-    type OrderRow = <Q3Columns as ChainColumns>::OrderRow;
-    type Line = <Q3Columns as ChainColumns>::Line;
-    type Joined = <Q3Columns as ChainColumns>::Joined;
+impl RequestSource for ExpensiveLines {
+    type Index = Definition;
+    type DeltaKey = Tup2<i64, i64>;
+    type DeltaVal = LineRow;
+    const DRIVING_DELTA: DrivingDelta =
+        DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
+    const FILTERS_REQUESTS: bool = true;
 
-    const FILTERS_LINES: bool = true;
-
-    fn customer(payload: &CustomerByCustkeyPayload) -> Self::Customer {
-        Q3Columns::customer(payload)
-    }
-
-    fn order(payload: &OrdersByCustkeyOrderkeyPayload) -> Self::Order {
-        Q3Columns::order(payload)
-    }
-
-    fn order_row(orderkey: i64, order: &Self::Order) -> Self::OrderRow {
-        Q3Columns::order_row(orderkey, order)
-    }
-
-    fn line(key: &LineKey, payload: &LinePayload) -> Self::Line {
-        Q3Columns::line(key, payload)
-    }
-
-    fn joined(customer: &Self::Customer, order: &Self::Order) -> Self::Joined {
-        Q3Columns::joined(customer, order)
-    }
-
-    fn line_passes(line: &Self::Line) -> bool {
+    fn requests_row(_node: &Self::DeltaKey, line: &Self::DeltaVal) -> bool {
         line.1 >= SqlDecimal::<15, 2>::new(1000, 2).unwrap()
     }
+
+    fn unfold_delta(
+        key: &Key,
+        payload: &Payload,
+    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
+        unfold_line_row(key, payload)
+    }
 }
 
-/// A COL query that is only the chain, as `Q3Query` is.
-struct ChainQuery<S: ChainColumns> {
-    chain: ColumnChain<S>,
+/// A COL query that is only the chain, as `ChainQuery` of `q3` is.
+struct ChainOnly {
+    chain: ColumnChain<ChainColumnsCol>,
 }
 
-impl<S: ChainColumns> ColQuery for ChainQuery<S> {
+impl ColQuery for ChainOnly {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         self.chain.capture_readers()
     }
@@ -133,10 +123,18 @@ fn source(rows: Vec<SourceRow>) -> SourceSnapshot {
     SourceSnapshot::with_batches(&factories, vec![run(rows)])
 }
 
+/// Which consumers of the chain are built: the one with no predicate (V3's), and the one with a
+/// predicate (`ExpensiveLines`, standing for V10's).
+#[derive(Clone, Copy)]
+struct Consumers {
+    unfiltered: bool,
+    expensive: bool,
+}
+
 /// Scans a transaction whose `Old` holds customer 1 with orders 10 and 20, and whose `Dlt` adds
 /// a line of price `cheap` to order 10 and a line of price `dear` to order 20. Returns the
 /// custkeys and orderkeys that `J⁺` requested, in order.
-fn requested_orders<S: ChainColumns>(cheap: i128, dear: i128) -> Vec<Vec<u8>> {
+fn requested_orders(cheap: i128, dear: i128, consumers: Consumers) -> Vec<Vec<u8>> {
     let transaction = ColTransaction::<()>::new("chain test");
     transaction
         .views()
@@ -145,24 +143,56 @@ fn requested_orders<S: ChainColumns>(cheap: i128, dear: i128) -> Vec<Vec<u8>> {
             run(vec![line(1, 10, 1, cheap), line(1, 20, 1, dear)]),
         )
         .unwrap();
-    let mut query = ChainQuery::<S> {
+    let mut query = ChainOnly {
         chain: ColumnChain::new().unwrap(),
     };
+    let unfiltered = query
+        .chain
+        .add_line_source::<LinesDriving>(consumers.unfiltered)
+        .unwrap();
+    let expensive = query
+        .chain
+        .add_line_source::<ExpensiveLines>(consumers.expensive)
+        .unwrap();
     transaction
         .scan(Pass::Seek, &mut [&mut query], &mut [])
         .unwrap();
     let readers = query.chain.into_collected().unwrap();
-    readers
-        .joined
-        .requests()
-        .iter()
-        .map(<[u8]>::to_vec)
-        .collect()
+    // Each source's requests are a subset of the reader's: the union is what the scan keeps.
+    let of = |id| -> Vec<Vec<u8>> {
+        readers
+            .joined
+            .requests_of(id)
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let (by_unfiltered, by_expensive) = (of(unfiltered), of(expensive));
+    let mut union: Vec<Vec<u8>> = by_unfiltered.into_iter().chain(by_expensive).collect();
+    union.sort();
+    union.dedup();
+    union
 }
 
+const BOTH: Consumers = Consumers {
+    unfiltered: true,
+    expensive: true,
+};
+const ONLY_EXPENSIVE: Consumers = Consumers {
+    unfiltered: false,
+    expensive: true,
+};
+
 #[test]
-fn with_no_predicate_every_line_makes_its_order_requested() {
-    let requested = requested_orders::<Q3Columns>(500, 5000);
+fn a_consumer_with_no_predicate_makes_every_line_request_its_order() {
+    let requested = requested_orders(
+        500,
+        5000,
+        Consumers {
+            unfiltered: true,
+            expensive: false,
+        },
+    );
     assert_eq!(
         requested,
         [
@@ -173,19 +203,42 @@ fn with_no_predicate_every_line_makes_its_order_requested() {
 }
 
 #[test]
-fn a_line_that_fails_the_predicate_requests_no_order() {
-    let requested = requested_orders::<ExpensiveLines>(500, 5000);
+fn a_line_that_fails_the_only_built_predicate_requests_no_order() {
+    let requested = requested_orders(500, 5000, ONLY_EXPENSIVE);
     assert_eq!(requested, [prefix_custkey_orderkey(1, 20)]);
 }
 
 #[test]
 fn an_order_requests_once_if_any_line_passes_and_never_if_none_does() {
-    assert!(requested_orders::<ExpensiveLines>(500, 900).is_empty());
+    assert!(requested_orders(500, 900, ONLY_EXPENSIVE).is_empty());
     assert_eq!(
-        requested_orders::<ExpensiveLines>(1000, 1000),
+        requested_orders(1000, 1000, ONLY_EXPENSIVE),
         [
             prefix_custkey_orderkey(1, 10),
             prefix_custkey_orderkey(1, 20)
         ]
     );
+}
+
+/// The gate is the OR of the built consumers: with the consumer that has no predicate built,
+/// the predicate adds nothing, and a built-but-disabled source asks for nothing.
+#[test]
+fn the_gate_is_the_or_of_the_built_consumers() {
+    let both = requested_orders(500, 5000, BOTH);
+    assert_eq!(
+        both,
+        [
+            prefix_custkey_orderkey(1, 10),
+            prefix_custkey_orderkey(1, 20)
+        ]
+    );
+    let neither = requested_orders(
+        500,
+        5000,
+        Consumers {
+            unfiltered: false,
+            expensive: false,
+        },
+    );
+    assert!(neither.is_empty());
 }

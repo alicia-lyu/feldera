@@ -8,7 +8,7 @@ use crate::{
     col_views::{ColView, Collection, NamedReaderCounts, ViewSet},
     prefix_custkey_orderkey,
     q12::Q12Query,
-    q3::Q3Query,
+    q3::ChainQuery,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
 };
@@ -746,7 +746,10 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
             .views()
             .publish(source(vec![old.clone()]), run(dlt.clone()))
             .unwrap();
-        let mut q3 = Q3Query::new().unwrap();
+        let mut q3 = ChainQuery::new(
+            crate::col_views::ViewSet::NONE.with(crate::col_views::ColView::V3, true),
+        )
+        .unwrap();
         let mut q12 = Q12Query::new().unwrap();
         let others_outcome = apart_others
             .scan(pass, &mut [&mut q3, &mut q12], &mut [])
@@ -881,12 +884,26 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
                 assert_eq!(rows, "[]", "{views:?}: no view reads Δ{relation}");
             }
         }
+        // V12's and V4's readers are their own, so their counts are the whole's.
+        let own = |named: &&NamedReaderCounts| ["V12", "V4"].contains(&named.view);
         let expected: Vec<_> = whole_counts
             .iter()
+            .filter(own)
             .filter(|named| views.iter().any(|view| view.name() == named.view))
             .copied()
             .collect();
-        assert_eq!(counts, expected, "{views:?}: reader counts");
+        let actual: Vec<_> = counts.iter().filter(own).copied().collect();
+        assert_eq!(actual, expected, "{views:?}: reader counts");
+        // The chain's four readers are reported once, under the views that share them.
+        let chain_label = match (views.contains(ColView::V3), views.contains(ColView::V10)) {
+            (true, true) => Some("V3+V10"),
+            (true, false) => Some("V3"),
+            (false, true) => Some("V10"),
+            (false, false) => None,
+        };
+        let chain: Vec<_> = counts.iter().filter(|named| !own(named)).collect();
+        assert_eq!(chain.len(), 4 * usize::from(chain_label.is_some()));
+        assert!(chain.iter().all(|named| Some(named.view) == chain_label));
     }
 }
 

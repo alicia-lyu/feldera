@@ -29,7 +29,8 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use crate::{
-    CustomerOrdersLineitemDefinition as Definition, Key, Payload, INDEX_ID_CUSTOMER_BY_CUSTKEY,
+    CustomerByCustkeyPayload, CustomerOrdersLineitemDefinition as Definition, Key,
+    LineitemByCustkeyOrderkeyLinenumberPayload, Payload, INDEX_ID_CUSTOMER_BY_CUSTKEY,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
@@ -73,6 +74,32 @@ pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
     )
 }
 
+/// The [`CustomerColumns`] of a customer's payload.
+pub fn customer_columns(payload: &CustomerByCustkeyPayload) -> CustomerColumns {
+    Tup7(
+        payload.c_mktsegment.clone(),
+        payload.c_name.clone(),
+        payload.c_address.clone(),
+        payload.c_nationkey,
+        payload.c_phone.clone(),
+        payload.c_acctbal,
+        payload.c_comment.clone(),
+    )
+}
+
+/// The [`LineColumns`] of a line item's payload.
+pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> LineColumns {
+    Tup7(
+        payload.l_extendedprice,
+        payload.l_discount,
+        payload.l_shipdate,
+        payload.l_commitdate,
+        payload.l_receiptdate,
+        payload.l_shipmode.clone(),
+        payload.l_returnflag.clone(),
+    )
+}
+
 /// The source of `ΔC`: the Customer stream.
 pub struct CustomersDriving;
 
@@ -87,18 +114,9 @@ impl RequestSource for CustomersDriving {
         payload: &Payload,
     ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
         match (key, payload) {
-            (Key::CustomerByCustkey(key), Payload::CustomerByCustkey(payload)) => Ok((
-                Tup1(key.custkey),
-                Tup7(
-                    payload.c_mktsegment.clone(),
-                    payload.c_name.clone(),
-                    payload.c_address.clone(),
-                    payload.c_nationkey,
-                    payload.c_phone.clone(),
-                    payload.c_acctbal,
-                    payload.c_comment.clone(),
-                ),
-            )),
+            (Key::CustomerByCustkey(key), Payload::CustomerByCustkey(payload)) => {
+                Ok((Tup1(key.custkey), customer_columns(payload)))
+            }
             other => Err(format!("expected a Customer entry, found {other:?}")),
         }
     }
@@ -151,15 +169,7 @@ impl RequestSource for LinesDriving {
                 Payload::LineitemByCustkeyOrderkeyLinenumber(payload),
             ) => Ok((
                 Tup3(key.custkey, key.orderkey, key.linenumber),
-                Tup7(
-                    payload.l_extendedprice,
-                    payload.l_discount,
-                    payload.l_shipdate,
-                    payload.l_commitdate,
-                    payload.l_receiptdate,
-                    payload.l_shipmode.clone(),
-                    payload.l_returnflag.clone(),
-                ),
+                line_columns(payload),
             )),
             other => Err(format!("expected a Lineitem entry, found {other:?}")),
         }
