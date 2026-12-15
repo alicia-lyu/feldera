@@ -30,8 +30,8 @@
 use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
-        route, Delta, DeltaReader, DeltaSink, DrivingDelta, PartnerState, Position, Reader,
-        ReaderDefinition, SealedReader, StoredReader,
+        route, DeltaReader, DrivingDelta, PartnerState, Position, Reader, ReaderDefinition,
+        SealedReader, StoredReader,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup5},
@@ -62,14 +62,6 @@ pub type Q12LineitemVector = OrdIndexedZSet<Tup2<i64, i64>, Q12LineValue>;
 pub fn passes_view_predicate(line: &Q12LineValue) -> bool {
     let (shipdate, commitdate, receiptdate) = (line.1, line.2, line.3);
     commitdate < receiptdate && shipdate < commitdate
-}
-
-/// The driving deltas of Q12, `ΔO` and `ΔL`, which the build after the scan makes from `Dlt`'s
-/// decoded entries. Every row carries its trie keys. `ΔL` holds every line, passing σ or not: the
-/// circuit applies σ.
-pub struct Q12DrivingDeltas {
-    pub orders: OrderPriorityByNodeVector,
-    pub lines: Q12LineitemVector,
 }
 
 // ---- The two reader definitions ----
@@ -166,15 +158,11 @@ fn unfold_line(key: &Key, payload: &Payload) -> Result<(Tup2<i64, i64>, Q12LineV
 
 // ---- Q12 as one query of COL's scan ----
 
-/// Q12 as one query of COL's scan: its two readers and its two driving deltas. It takes no
-/// steps of its own: every position is routed to the readers.
+/// Q12 as one query of COL's scan: its two readers. It takes no steps of its own: every
+/// position is routed to the readers.
 pub(crate) struct Q12Query {
     orders: Reader<OrdersAfter>,
     lines: Reader<LineitemsBefore>,
-    /// `ΔL`, the driving delta of `O⁺`, and `ΔO`, that of `L⁻`. The readers keep the requests,
-    /// not the deltas.
-    delta_lines: Delta<OrdersAfter>,
-    delta_orders: Delta<LineitemsBefore>,
 }
 
 impl Q12Query {
@@ -182,32 +170,21 @@ impl Q12Query {
         Ok(Self {
             orders: Reader::new()?,
             lines: Reader::new()?,
-            delta_lines: Delta::new()?,
-            delta_orders: Delta::new()?,
         })
     }
 
-    /// Seals the readers and moves the driving deltas out, not cloned.
-    pub(crate) fn into_collected(self) -> Result<(Q12Readers, Q12DrivingDeltas), String> {
-        let readers = Q12Readers {
+    /// Seals the readers.
+    pub(crate) fn into_collected(self) -> Result<Q12Readers, String> {
+        Ok(Q12Readers {
             orders: self.orders.into_sealed()?,
             lines: self.lines.into_sealed()?,
-        };
-        let driving = Q12DrivingDeltas {
-            orders: self.delta_orders.into_batch()?,
-            lines: self.delta_lines.into_batch()?,
-        };
-        Ok((readers, driving))
+        })
     }
 }
 
 impl ColQuery for Q12Query {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<CustomerOrdersLineitemDefinition>> {
         vec![&mut self.orders, &mut self.lines]
-    }
-
-    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<CustomerOrdersLineitemDefinition>> {
-        vec![&mut self.delta_lines, &mut self.delta_orders]
     }
 
     fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {

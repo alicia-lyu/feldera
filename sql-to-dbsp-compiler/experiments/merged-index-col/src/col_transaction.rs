@@ -5,9 +5,10 @@
 //! [`TransactionViews`]) and runs the scan ([`ColTransaction::scan`]): one
 //! capture of `Dlt`, one [`ScanSession`] over `Old` and the decoded entries of
 //! `Dlt`, and one build of the driving deltas. What differs per query goes in a
-//! [`ColQuery`]: its readers, its driving deltas, and its steps at a position
+//! [`ColQuery`]: its readers and its steps at a position
 //! (the hook of the generic routing, for the joins that `route` has no notion
-//! of). A query's steps run before its readers route the position, and every
+//! of). A query owns no driving delta: the transaction has one of each relation, built once
+//! ([`crate::col_deltas`]). A query's steps run before its readers route the position, and every
 //! query sees every position in key order; a position's payloads of `Old` are
 //! read and decoded once for all of them (`Position::decoded`).
 //!
@@ -18,8 +19,7 @@
 //!    reader drives or reads in the after state.
 //! 2. For each touched group, in key order, every key of `Old` or `Dlt`:
 //!    [`ColQuery::visit`] of each query, then [`ColQuery::finish`] after the last group.
-//! 3. [`build_deltas`] consumes the decoded entries into the queries' driving
-//!    deltas.
+//! 3. [`build_deltas`] consumes the decoded entries into the transaction's driving deltas.
 //!
 //! Q3, Q12, and Q4 are the queries so far ([`crate::q3`], [`crate::q12`], [`crate::q4`]).
 
@@ -37,9 +37,6 @@ pub trait ColQuery {
     /// The query's readers, for the capture of `Dlt`: they note their requests,
     /// and tell which streams of `Dlt` to decode.
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>>;
-
-    /// The query's driving deltas, which the build after the scan fills.
-    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<Definition>>;
 
     /// A touched group begins; `prefix` is its group prefix.
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String>;
@@ -94,13 +91,15 @@ impl<C> ColTransaction<C> {
     }
 
     /// Scans the published transaction once for every query in `queries`, on
-    /// this thread. The caller reads the queries' readers and deltas out
-    /// afterwards, and measures the read owners around the call
+    /// this thread, and builds the driving deltas `deltas` from `Dlt`'s decoded entries (the
+    /// transaction's one `ΔC`, `ΔO`, and `ΔL`, [`crate::col_deltas`]). The caller reads the
+    /// queries' readers out afterwards, and measures the read owners around the call
     /// ([`dbsp::trace::merged_index::measure_collection`]).
     pub fn scan(
         &self,
         pass: Pass,
         queries: &mut [&mut dyn ColQuery],
+        deltas: &mut [&mut dyn DeltaSink<Definition>],
     ) -> Result<ScanOutcome, String> {
         let published = self.views.published()?;
 
@@ -145,13 +144,7 @@ impl<C> ColTransaction<C> {
 
         // The scan is done with the decoded entries: the deltas consume them.
         let build_started = Instant::now();
-        {
-            let mut deltas: Vec<&mut dyn DeltaSink<Definition>> = Vec::new();
-            for query in queries.iter_mut() {
-                deltas.extend(query.deltas());
-            }
-            build_deltas::<Definition>(captured.decoded, &mut deltas)?;
-        }
+        build_deltas::<Definition>(captured.decoded, deltas)?;
         delta_preparation += build_started.elapsed();
 
         Ok(ScanOutcome {

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
+use crate::narrow::*;
 use crate::{
     build_batch, col_transaction::ColTransaction, col_views::ColViews, prefix_custkey_orderkey,
     q3::Q3Query, CustomerByCustkeyKey, CustomerByCustkeyPayload,
@@ -250,14 +251,14 @@ fn a_worked_transaction_reads_the_after_orders_and_the_before_lines() {
 
     // ΔO is the reprioritization; ΔL holds all three new lines of Dlt, σ unapplied.
     assert_eq!(
-        tuples(&collection.q12.orders),
+        tuples(&collection.q12().orders),
         vec![
             (Tup2(2, 20), priority("1-URGENT"), -1),
             (Tup2(2, 20), priority("2-HIGH"), 1),
         ]
     );
     assert_eq!(
-        tuples(&collection.q12.lines),
+        tuples(&collection.q12().lines),
         vec![
             (Tup2(2, 20), line_value(3, PASSES), 1),
             (Tup2(3, 30), line_value(2, FAILS), 1),
@@ -266,7 +267,7 @@ fn a_worked_transaction_reads_the_after_orders_and_the_before_lines() {
 
     // ΔV12: line 1 changes priority (-URGENT, +HIGH), and the new line 3 joins HIGH. The failing
     // lines add nothing.
-    let delta = delta_v12(&state, collection.q12).unwrap();
+    let delta = delta_v12(&state, collection.q12()).unwrap();
     assert_eq!(
         delta.into_iter().collect::<Vec<_>>(),
         vec![
@@ -332,7 +333,7 @@ fn a_node_that_nothing_requested_is_a_broken_contract() {
     // The failing line of (3, 30) is in `ΔL`, but `O⁺` never requested its node: a join that
     // forgot to apply σ to `ΔL` is refused by the check.
     let error = state
-        .q12_orders_after(&snap(collection.q12.lines))
+        .q12_orders_after(&snap(collection.q12().lines))
         .unwrap_err();
     assert!(error.contains("outside the requests of Q12 O⁺"), "{error}");
     state.finish().unwrap();
@@ -361,8 +362,11 @@ fn a_moved_order_has_an_empty_delta_when_only_its_customer_changes() {
     let collection = state.collect(Pass::Seek).unwrap();
     // The reconstructed `ΔL` carries the relocated lines, which native's does not; the join
     // cancels them because `V12` has no customer column.
-    assert_eq!(tuples(&collection.q12.lines).len(), 4);
-    assert_eq!(delta_v12(&state, collection.q12).unwrap(), BTreeMap::new());
+    assert_eq!(tuples(&collection.q12().lines).len(), 4);
+    assert_eq!(
+        delta_v12(&state, collection.q12()).unwrap(),
+        BTreeMap::new()
+    );
     state.finish().unwrap();
 }
 
@@ -378,7 +382,7 @@ fn a_deleted_order_takes_its_view_rows_and_an_arriving_order_restores_them() {
         .unwrap();
     let collection = state.collect(Pass::Seek).unwrap();
     assert_eq!(
-        delta_v12(&state, collection.q12)
+        delta_v12(&state, collection.q12())
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>(),
@@ -392,7 +396,7 @@ fn a_deleted_order_takes_its_view_rows_and_an_arriving_order_restores_them() {
     state.publish(source(vec![]), run(arriving)).unwrap();
     let collection = state.collect(Pass::Seek).unwrap();
     assert_eq!(
-        delta_v12(&state, collection.q12)
+        delta_v12(&state, collection.q12())
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>(),
@@ -557,7 +561,7 @@ fn check_q12(
         *expected.entry(row).or_default() -= weight;
     }
     expected.retain(|_, weight| *weight != 0);
-    prop_assert_eq!(delta_v12(&state, collection.q12).unwrap(), expected);
+    prop_assert_eq!(delta_v12(&state, collection.q12()).unwrap(), expected);
 
     state.finish().unwrap();
     Ok(())
@@ -687,7 +691,7 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
             .publish(source(vec![old.clone()]), run(dlt.clone()))
             .unwrap();
         let mut q3 = Q3Query::new().unwrap();
-        let q3_outcome = apart_q3.scan(pass, &mut [&mut q3]).unwrap();
+        let q3_outcome = apart_q3.scan(pass, &mut [&mut q3], &mut []).unwrap();
 
         let apart_q12 = ColTransaction::<()>::new("Q12 alone");
         apart_q12
@@ -695,8 +699,8 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
             .publish(source(vec![old.clone()]), run(dlt.clone()))
             .unwrap();
         let mut q12 = Q12Query::new().unwrap();
-        let q12_outcome = apart_q12.scan(pass, &mut [&mut q12]).unwrap();
-        let (q12_readers, _) = q12.into_collected().unwrap();
+        let q12_outcome = apart_q12.scan(pass, &mut [&mut q12], &mut []).unwrap();
+        let q12_readers = q12.into_collected().unwrap();
 
         // The shared scan's readers: re-run it to compare.
         let shared = checked_state();
@@ -716,7 +720,7 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
             reader_state(&q12_readers.lines),
             "{pass:?}: Q12 L-"
         );
-        let (q3_readers, _) = q3.into_collected().unwrap();
+        let q3_readers = q3.into_collected().unwrap();
         assert_eq!(
             reader_state(&shared_readers.q3.customers),
             reader_state(&q3_readers.customers)

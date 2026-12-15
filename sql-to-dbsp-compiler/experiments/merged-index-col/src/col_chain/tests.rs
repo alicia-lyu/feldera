@@ -6,10 +6,9 @@ use std::sync::Arc;
 use dbsp::{
     dynamic::DynData,
     trace::{
-        merged_index::{DeltaReader, DeltaSink, MergedIndexBatch, Pass, Position},
-        BatchReader as DynamicBatchReader, BatchReaderFactories, OrdIndexedWSetFactories,
+        merged_index::{DeltaReader, MergedIndexBatch, Pass, Position},
+        BatchReaderFactories, OrdIndexedWSetFactories,
     },
-    typed_batch::BatchReader,
     DynZWeight,
 };
 use feldera_sqllib::SqlDecimal;
@@ -73,10 +72,6 @@ struct ChainQuery<S: ChainColumns> {
 impl<S: ChainColumns> ColQuery for ChainQuery<S> {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         self.chain.capture_readers()
-    }
-
-    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<Definition>> {
-        self.chain.delta_sinks()
     }
 
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
@@ -153,13 +148,10 @@ fn requested_orders<S: ChainColumns>(cheap: i128, dear: i128) -> Vec<Vec<u8>> {
     let mut query = ChainQuery::<S> {
         chain: ColumnChain::new().unwrap(),
     };
-    transaction.scan(Pass::Seek, &mut [&mut query]).unwrap();
-    let (readers, deltas) = query.chain.into_collected().unwrap();
-    assert_eq!(
-        deltas.lines.inner().key_count(),
-        2,
-        "the predicate never filters `ΔL` itself"
-    );
+    transaction
+        .scan(Pass::Seek, &mut [&mut query], &mut [])
+        .unwrap();
+    let readers = query.chain.into_collected().unwrap();
     readers
         .joined
         .requests()

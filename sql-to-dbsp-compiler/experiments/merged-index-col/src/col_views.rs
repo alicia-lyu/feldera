@@ -31,20 +31,18 @@
 use std::{sync::Arc, time::Duration};
 
 use dbsp::{
-    trace::merged_index::{
-        build_deltas, measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts,
-    },
+    trace::merged_index::{measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts},
     utils::Tup2,
 };
 
 use crate::{
+    col_deltas::{ColDeltas, DrivingDeltas},
     col_transaction::{ColQuery, ColTransaction},
     prefix_custkey_orderkey,
-    q10::{Q10DrivingDeltas, Q10Query, Q10Readers},
-    q12::{Q12DrivingDeltas, Q12Query, Q12Readers},
-    q3::{DrivingDeltas, Q3Query, Q3Readers},
-    q4::{Q4DrivingDeltas, Q4Query, Q4Readers},
-    CustomerOrdersLineitemDefinition as Definition,
+    q10::{Q10Query, Q10Readers},
+    q12::{Q12Query, Q12Readers},
+    q3::{Q3Query, Q3Readers},
+    q4::{Q4Query, Q4Readers},
 };
 
 pub use dbsp::trace::merged_index::{OwnerExpansions, OwnerReads, SessionReads, SourceSnapshot};
@@ -161,18 +159,14 @@ pub(crate) struct CollectedReaders {
     pub(crate) q10: Q10Readers,
 }
 
-/// What [`ColViews::collect`] hands the driver: each query's driving deltas, which leave
-/// `ColViews` here, once per transaction (collecting again errors). The part of a view outside
-/// the state's [`ViewSet`] is empty.
+/// What [`ColViews::collect`] hands the driver: the transaction's driving deltas, which leave
+/// `ColViews` here, once per transaction (collecting again errors). There is one delta of each
+/// relation, shared by every view, so a relation that no view of the state's [`ViewSet`] reads
+/// (`ΔC` without `V3` and `V10`) is empty.
 pub struct Collection {
-    /// Q3's driving deltas, `ΔC`, `ΔO`, and `ΔL`, for the view circuit's input handles.
-    pub q3: DrivingDeltas,
-    /// Q12's driving deltas, `ΔO` and `ΔL`.
-    pub q12: Q12DrivingDeltas,
-    /// Q4's driving deltas, `ΔO` and `ΔL`.
-    pub q4: Q4DrivingDeltas,
-    /// Q10's driving deltas, `ΔC`, `ΔO`, and `ΔL`.
-    pub q10: Q10DrivingDeltas,
+    /// `ΔC`, `ΔO`, and `ΔL` keyed by full trie path, with the union of the views' columns
+    /// ([`crate::col_deltas`]), for the view circuit's input handles.
+    pub driving: DrivingDeltas,
     /// The time spent preparing the driving deltas (the capture of `Dlt`, and the build of the
     /// deltas from its decoded entries after the scan), which the driver books as the
     /// preparation of the view's transaction delta, apart from the scan.
@@ -267,6 +261,7 @@ impl ColViews {
     pub fn collect(&self, pass: Pass) -> Result<Collection, String> {
         let views = self.views()?;
         let (collected, driver_reads, driver_expansions) = measure_collection(|| {
+            let mut deltas = ColDeltas::new()?;
             let mut q3 = Q3Query::new()?;
             let mut q12 = Q12Query::new()?;
             let mut q4 = Q4Query::new()?;
@@ -285,49 +280,28 @@ impl ColViews {
                 if self.views.contains(ColView::V10) {
                     scanned.push(&mut q10);
                 }
-                self.transaction.scan(pass, &mut scanned)?
+                self.transaction
+                    .scan(pass, &mut scanned, &mut deltas.sinks())?
             };
-            // A query the scan did not visit has no entries to build its deltas from; sealing
-            // them empty lets it hand over the same parts as the others.
-            for (view, query) in [
-                (ColView::V3, &mut q3 as &mut dyn ColQuery),
-                (ColView::V12, &mut q12),
-                (ColView::V4, &mut q4),
-                (ColView::V10, &mut q10),
-            ] {
-                if !self.views.contains(view) {
-                    build_deltas::<Definition>(Vec::new(), &mut query.deltas())?;
-                }
-            }
-            let (q3_readers, q3_driving) = q3.into_collected()?;
-            let (q12_readers, q12_driving) = q12.into_collected()?;
-            let (q4_readers, q4_driving) = q4.into_collected()?;
-            let (q10_readers, q10_driving) = q10.into_collected()?;
             Ok::<_, String>((
                 CollectedReaders {
-                    q3: q3_readers,
-                    q12: q12_readers,
-                    q4: q4_readers,
-                    q10: q10_readers,
+                    q3: q3.into_collected()?,
+                    q12: q12.into_collected()?,
+                    q4: q4.into_collected()?,
+                    q10: q10.into_collected()?,
                 },
-                q3_driving,
-                q12_driving,
-                q4_driving,
-                q10_driving,
+                deltas.into_driving()?,
                 scanned,
             ))
         });
-        let (readers, q3_driving, q12_driving, q4_driving, q10_driving, scanned) = collected?;
+        let (readers, driving, scanned) = collected?;
 
         views.set_collected(
             readers,
             SessionReads::new(scanned.counts, driver_reads, driver_expansions),
         )?;
         Ok(Collection {
-            q3: q3_driving,
-            q12: q12_driving,
-            q4: q4_driving,
-            q10: q10_driving,
+            driving,
             delta_preparation: scanned.delta_preparation,
         })
     }

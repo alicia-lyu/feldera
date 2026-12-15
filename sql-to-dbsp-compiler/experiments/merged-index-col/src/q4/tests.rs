@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::*;
+use crate::narrow::*;
 use crate::{
     build_batch,
     col_transaction::ColTransaction,
@@ -251,9 +252,9 @@ fn a_worked_transaction_counts_each_requested_orders_late_lines() {
     }
 
     // `ΔO` is empty, and `ΔL` holds the three changed lines, late or not.
-    assert!(tuples(&collection.q4.orders).is_empty());
+    assert!(tuples(&collection.q4().orders).is_empty());
     assert_eq!(
-        tuples(&collection.q4.lines),
+        tuples(&collection.q4().lines),
         vec![
             (Tup2(2, 20), line_value(3, LATE), 1),
             (Tup2(3, 30), line_value(2, LATE), 1),
@@ -263,7 +264,7 @@ fn a_worked_transaction_counts_each_requested_orders_late_lines() {
 
     // Only (3, 30) gains its first late line. (2, 20) and (4, 40) keep theirs.
     assert_eq!(
-        circuit_delta(&state, collection.q4),
+        circuit_delta(&state, collection.q4()),
         BTreeMap::from([(view_row(30, 101, "2-HIGH"), 1)])
     );
     state.finish().unwrap();
@@ -281,7 +282,7 @@ fn delta_of(old: Vec<SourceRow>, dlt: Vec<SourceRow>) -> Vec<(V4Row, i64)> {
             .unwrap();
         let collection = state.collect(pass).unwrap();
         results.push(
-            circuit_delta(&state, collection.q4)
+            circuit_delta(&state, collection.q4())
                 .into_iter()
                 .collect::<Vec<_>>(),
         );
@@ -344,7 +345,7 @@ fn a_change_to_a_line_that_is_not_late_changes_nothing() {
         assert!(readers.late_orders.requests().is_empty());
         assert!(tuples(&readers.orders.partner()).is_empty());
     }
-    assert!(circuit_delta(&state, collection.q4).is_empty());
+    assert!(circuit_delta(&state, collection.q4()).is_empty());
     state.finish().unwrap();
 }
 
@@ -591,7 +592,7 @@ fn check_q4(
         *expected.entry(row).or_default() -= weight;
     }
     expected.retain(|_, weight| *weight != 0);
-    prop_assert_eq!(circuit_delta(&state, collection.q4), expected);
+    prop_assert_eq!(circuit_delta(&state, collection.q4()), expected);
 
     state.finish().unwrap();
     Ok(())
@@ -736,8 +737,8 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
             .publish(source(vec![old.clone()]), run(dlt.clone()))
             .unwrap();
         let mut q4 = Q4Query::new().unwrap();
-        let q4_outcome = apart.scan(pass, &mut [&mut q4]).unwrap();
-        let (alone, _) = q4.into_collected().unwrap();
+        let q4_outcome = apart.scan(pass, &mut [&mut q4], &mut []).unwrap();
+        let alone = q4.into_collected().unwrap();
 
         // The other queries alone, to count their decodes.
         let apart_others = ColTransaction::<()>::new("Q3 and Q12 alone");
@@ -747,7 +748,9 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
             .unwrap();
         let mut q3 = Q3Query::new().unwrap();
         let mut q12 = Q12Query::new().unwrap();
-        let others_outcome = apart_others.scan(pass, &mut [&mut q3, &mut q12]).unwrap();
+        let others_outcome = apart_others
+            .scan(pass, &mut [&mut q3, &mut q12], &mut [])
+            .unwrap();
 
         let shared = checked_state();
         shared
@@ -798,53 +801,43 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
     }
 }
 
-/// `Collection` carries one part per query, and Q4's moves out with the others.
+/// `Collection` carries one delta per relation, whatever the views.
 #[test]
-fn the_collection_has_one_part_per_query() {
+fn the_collection_has_one_delta_per_relation() {
     let (old, dlt) = worked_old_and_dlt();
     let state = checked_state();
     state.publish(source(vec![old]), run(dlt)).unwrap();
-    let Collection {
-        q3, q12, q4, q10, ..
-    } = state.collect(Pass::Seek).unwrap();
-    assert_eq!(tuples(&q3.lines).len(), 3);
-    assert_eq!(tuples(&q12.lines).len(), 3);
-    assert_eq!(tuples(&q4.lines).len(), 3);
-    assert_eq!(tuples(&q10.lines).len(), 3);
+    let Collection { driving, .. } = state.collect(Pass::Seek).unwrap();
+    assert_eq!(tuples(&driving.lines).len(), 3);
+    // Each view's own columns are a projection of the one delta.
+    let collection = Collection {
+        driving,
+        delta_preparation: Default::default(),
+    };
+    for lines in [
+        tuples(&collection.q3().lines).len(),
+        tuples(&collection.q12().lines).len(),
+        tuples(&collection.q4().lines).len(),
+        tuples(&collection.q10().lines).len(),
+    ] {
+        assert_eq!(lines, 3);
+    }
     state.finish().unwrap();
 }
 
-/// The ten driving deltas of a collection, by view, as printed rows.
-fn driving_rows(collection: &Collection) -> Vec<(ColView, String)> {
+/// The three driving deltas of a collection as printed rows, with the relation's name.
+fn driving_rows(collection: &Collection) -> Vec<(&'static str, String)> {
+    let driving = &collection.driving;
     vec![
-        (
-            ColView::V3,
-            format!("{:?}", tuples(&collection.q3.customers)),
-        ),
-        (ColView::V3, format!("{:?}", tuples(&collection.q3.orders))),
-        (ColView::V3, format!("{:?}", tuples(&collection.q3.lines))),
-        (
-            ColView::V12,
-            format!("{:?}", tuples(&collection.q12.orders)),
-        ),
-        (ColView::V12, format!("{:?}", tuples(&collection.q12.lines))),
-        (ColView::V4, format!("{:?}", tuples(&collection.q4.orders))),
-        (ColView::V4, format!("{:?}", tuples(&collection.q4.lines))),
-        (
-            ColView::V10,
-            format!("{:?}", tuples(&collection.q10.customers)),
-        ),
-        (
-            ColView::V10,
-            format!("{:?}", tuples(&collection.q10.orders)),
-        ),
-        (ColView::V10, format!("{:?}", tuples(&collection.q10.lines))),
+        ("C", format!("{:?}", tuples(&driving.customers))),
+        ("O", format!("{:?}", tuples(&driving.orders))),
+        ("L", format!("{:?}", tuples(&driving.lines))),
     ]
 }
 
 /// Collects the worked transaction in a state of `views`. Returns the driving deltas and the
 /// reader counts of that state.
-fn collect_worked(views: ViewSet) -> (Vec<(ColView, String)>, Vec<NamedReaderCounts>) {
+fn collect_worked(views: ViewSet) -> (Vec<(&'static str, String)>, Vec<NamedReaderCounts>) {
     let (old, dlt) = worked_old_and_dlt();
     let state = ColViews::new(views);
     assert_eq!(state.view_set(), views);
@@ -856,18 +849,18 @@ fn collect_worked(views: ViewSet) -> (Vec<(ColView, String)>, Vec<NamedReaderCou
     (driving_rows(&collection), counts)
 }
 
-/// A state of some of the views scans only their queries (user decision of 2026-12-14): the
-/// other queries' parts of the collection are empty, the views' own parts and reader counts are
-/// those of a state of every view, and the reader counts name only the views of the set.
+/// A state of some of the views scans only their queries (user decision of 2026-12-14): a
+/// relation that no view of the set reads has an empty delta (`ΔC` without `V3` and `V10`), the
+/// other deltas and the reader counts are those of a state of every view, and the reader counts
+/// name only the views of the set.
 #[test]
 fn a_subset_of_the_views_collects_only_its_own_parts() {
     let (whole, whole_counts) = collect_worked(ViewSet::ALL);
-    for view in ColView::ALL {
-        assert!(
-            whole
-                .iter()
-                .any(|(owner, rows)| *owner == view && rows != "[]"),
-            "{view:?} has no driving rows in the worked transaction"
+    // The worked transaction changes lines only, so `ΔL` is the one delta with rows.
+    for (relation, rows) in whole.iter().filter(|(relation, _)| *relation == "L") {
+        assert_ne!(
+            rows, "[]",
+            "Δ{relation} has no rows in the worked transaction"
         );
     }
     for mask in 1u8..16 {
@@ -878,11 +871,14 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
                 set.with(*view, mask >> position & 1 == 1)
             });
         let (rows, counts) = collect_worked(views);
-        for ((view, rows), (_, whole_rows)) in rows.iter().zip(&whole) {
-            if views.contains(*view) {
-                assert_eq!(rows, whole_rows, "{views:?}: the part of {view:?}");
+        for ((relation, rows), (_, whole_rows)) in rows.iter().zip(&whole) {
+            // Only the chain's views, `V3` and `V10`, read customers.
+            let read =
+                *relation != "C" || views.contains(ColView::V3) || views.contains(ColView::V10);
+            if read {
+                assert_eq!(rows, whole_rows, "{views:?}: Δ{relation}");
             } else {
-                assert_eq!(rows, "[]", "{views:?}: {view:?} is not in the set");
+                assert_eq!(rows, "[]", "{views:?}: no view reads Δ{relation}");
             }
         }
         let expected: Vec<_> = whole_counts

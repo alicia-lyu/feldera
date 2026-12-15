@@ -64,8 +64,8 @@
 use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
-        route, Delta, DeltaReader, DeltaSink, DrivingDelta, MergedIndexDefinition, PartnerState,
-        Position, Reader, ReaderDefinition, SealedReader, StoredReader,
+        route, DeltaReader, DrivingDelta, MergedIndexDefinition, PartnerState, Position, Reader,
+        ReaderDefinition, SealedReader, StoredReader,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup2, Tup3},
@@ -101,14 +101,6 @@ pub type NodeVector = OrdIndexedZSet<OrderNode, ()>;
 /// parameter; the same test the SQL compiler places below the aggregate of `V4` (`q3.sql`).
 pub fn is_late(line: &Q4LineValue) -> bool {
     line.1 < line.2
-}
-
-/// The driving deltas of Q4, `ΔO` and `ΔL`, which the build after the scan makes from `Dlt`'s
-/// decoded entries. Every row carries its trie keys. `ΔL` holds every line, late or not: the
-/// circuit applies the late test.
-pub struct Q4DrivingDeltas {
-    pub orders: OrdersVector,
-    pub lines: Q4LineitemVector,
 }
 
 // ---- The reader definitions ----
@@ -194,30 +186,6 @@ impl ReaderDefinition for OrdersAfter {
     }
 }
 
-/// The driving delta `ΔO` and nothing else: no reader of Q4 is driven by `Orders`, since `D⁻`'s
-/// requests come from the hook, so this definition only gives the build the delta's row types.
-/// It is never made into a [`Reader`].
-pub struct OrdersDelta;
-
-impl ReaderDefinition for OrdersDelta {
-    type Index = Definition;
-    type Key = OrderNode;
-    type Val = ();
-    type DeltaKey = OrderNode;
-    type DeltaVal = Tup2<Date, SqlString>;
-    const PARTNER_STREAM: Option<u8> = None;
-    const STATE: PartnerState = PartnerState::Before;
-    const REQUEST_DEPTH: usize = 2;
-    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
-
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_order(key, payload)
-    }
-}
-
 fn unfold_order(
     key: &Key,
     payload: &Payload,
@@ -270,16 +238,12 @@ struct OpenOrder {
     late_after: i64,
 }
 
-/// Q4 as one query of COL's scan: its three readers, its two driving deltas, and the hook that
-/// counts each order's late lines.
+/// Q4 as one query of COL's scan: its three readers and the hook that counts each order's late
+/// lines.
 pub(crate) struct Q4Query {
     counts: Reader<LateLineCountsAfter>,
     late_orders: Reader<LateOrdersBefore>,
     orders: Reader<OrdersAfter>,
-    /// `ΔL`, driven through `N⁺`'s definition, and `ΔO`. The readers keep the requests, not the
-    /// deltas.
-    delta_lines: Delta<LateLineCountsAfter>,
-    delta_orders: Delta<OrdersDelta>,
     open: Option<OpenOrder>,
 }
 
@@ -289,27 +253,20 @@ impl Q4Query {
             counts: Reader::new()?,
             late_orders: Reader::new()?,
             orders: Reader::new()?,
-            delta_lines: Delta::new()?,
-            delta_orders: Delta::new()?,
             open: None,
         })
     }
 
-    /// Seals the readers and moves the driving deltas out, not cloned.
-    pub(crate) fn into_collected(self) -> Result<(Q4Readers, Q4DrivingDeltas), String> {
+    /// Seals the readers.
+    pub(crate) fn into_collected(self) -> Result<Q4Readers, String> {
         if self.open.is_some() {
             return Err("an order is still open: the scan did not finish the query".into());
         }
-        let readers = Q4Readers {
+        Ok(Q4Readers {
             counts: self.counts.into_sealed()?,
             late_orders: self.late_orders.into_sealed()?,
             orders: self.orders.into_sealed()?,
-        };
-        let driving = Q4DrivingDeltas {
-            orders: self.delta_orders.into_batch()?,
-            lines: self.delta_lines.into_batch()?,
-        };
-        Ok((readers, driving))
+        })
     }
 
     /// Closes the open order, if any: pushes `N⁺`'s row with the after count and `D⁻`'s row if
@@ -391,10 +348,6 @@ impl Q4Query {
 impl ColQuery for Q4Query {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         vec![&mut self.counts, &mut self.orders]
-    }
-
-    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<Definition>> {
-        vec![&mut self.delta_lines, &mut self.delta_orders]
     }
 
     /// A new group ends the last order of the previous one.

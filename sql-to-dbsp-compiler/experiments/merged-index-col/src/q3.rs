@@ -60,7 +60,7 @@
 
 use dbsp::{
     circuit::RootCircuit,
-    trace::merged_index::{route, DeltaReader, DeltaSink, Position, SealedReader},
+    trace::merged_index::{route, DeltaReader, Position, SealedReader},
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3, Tup4},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
@@ -92,15 +92,6 @@ pub type LineitemByCustkeyOrderkeyVector =
     OrdIndexedZSet<Tup2<i64, i64>, Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date>>;
 
 type LineValue = Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date>;
-
-/// The driving deltas of one transaction, `ΔC`, `ΔO`, and `ΔL`: the batches
-/// that `build_deltas` made from `Dlt`'s decoded entries, indexed by the joins'
-/// keys. Every row carries its trie keys.
-pub struct DrivingDeltas {
-    pub customers: CustomerByCustkeyVector,
-    pub orders: OrdersByCustkeyVector,
-    pub lines: LineitemByCustkeyOrderkeyVector,
-}
 
 // ---- Q3's columns of the chain, and its four reader definitions ----
 
@@ -178,32 +169,21 @@ impl Q3Query {
         })
     }
 
-    /// Seals the readers, so that the worker thread can share them, and moves the
-    /// driving deltas out, not cloned: no after read shares them.
-    pub(crate) fn into_collected(self) -> Result<(Q3Readers, DrivingDeltas), String> {
-        let (readers, deltas) = self.chain.into_collected()?;
-        let readers = Q3Readers {
+    /// Seals the readers, so that the worker thread can share them.
+    pub(crate) fn into_collected(self) -> Result<Q3Readers, String> {
+        let readers = self.chain.into_collected()?;
+        Ok(Q3Readers {
             customers: readers.customers,
             orders: readers.orders,
             joined: readers.joined,
             lines: readers.lines,
-        };
-        let driving = DrivingDeltas {
-            customers: deltas.customers,
-            orders: deltas.orders,
-            lines: deltas.lines,
-        };
-        Ok((readers, driving))
+        })
     }
 }
 
 impl ColQuery for Q3Query {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<CustomerOrdersLineitemDefinition>> {
         self.chain.capture_readers()
-    }
-
-    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<CustomerOrdersLineitemDefinition>> {
-        self.chain.delta_sinks()
     }
 
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {

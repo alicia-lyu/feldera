@@ -23,11 +23,11 @@ use std::marker::PhantomData;
 
 use dbsp::{
     trace::merged_index::{
-        consolidate, multiply_weights, DeltaReader, DeltaSink, DrivingDelta, OrderedKey,
-        PartnerState, Position, Reader, ReaderDefinition, SealedReader, StoredReader, Weighted,
+        consolidate, multiply_weights, DeltaReader, DrivingDelta, OrderedKey, PartnerState,
+        Position, Reader, ReaderDefinition, SealedReader, StoredReader, Weighted,
     },
     utils::{Tup1, Tup2},
-    DBData, OrdIndexedZSet,
+    DBData,
 };
 
 use crate::{
@@ -291,20 +291,14 @@ impl<S: ChainColumns> Group<S> {
     }
 }
 
-type Delta<R> = dbsp::trace::merged_index::Delta<R>;
-
-/// The chain's four readers and three driving deltas, and the steps that fill `J⁺` and the
-/// requests of `L⁻`. The readers are public so that a query can route them with its own.
+/// The chain's four readers, and the steps that fill `J⁺` and the requests of `L⁻`. The readers
+/// are public so that a query can route them with its own. The driving deltas `ΔC`, `ΔO`, and
+/// `ΔL` are the transaction's ([`crate::col_deltas`]), not the chain's.
 pub struct ColumnChain<S: ChainColumns> {
     pub customers: Reader<CustomersAfter<S>>,
     pub orders: Reader<OrdersBefore<S>>,
     pub joined: Reader<JoinedAfter<S>>,
     pub lines: Reader<LinesBefore<S>>,
-    /// `ΔO` of `C⁺`, `ΔC` of `O⁻`, and `ΔL` of `J⁺`. `L⁻`'s is a join, so it has requests only.
-    /// The readers keep the requests, not the deltas.
-    pub delta_orders: Delta<CustomersAfter<S>>,
-    pub delta_customers: Delta<OrdersBefore<S>>,
-    pub delta_lines: Delta<JoinedAfter<S>>,
     group: Group<S>,
 }
 
@@ -316,13 +310,6 @@ pub struct ChainReaders<S: ChainColumns> {
     pub lines: SealedReader<LinesBefore<S>>,
 }
 
-/// The chain's driving deltas `ΔC`, `ΔO`, and `ΔL`, which the build made from `Dlt`.
-pub struct ChainDeltas<S: ChainColumns> {
-    pub customers: OrdIndexedZSet<Tup1<i64>, S::Customer>,
-    pub orders: OrdIndexedZSet<Tup1<i64>, S::OrderRow>,
-    pub lines: OrdIndexedZSet<Tup2<i64, i64>, S::Line>,
-}
-
 impl<S: ChainColumns> ColumnChain<S> {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
@@ -330,9 +317,6 @@ impl<S: ChainColumns> ColumnChain<S> {
             orders: Reader::new()?,
             joined: Reader::new()?,
             lines: Reader::new()?,
-            delta_orders: Delta::new()?,
-            delta_customers: Delta::new()?,
-            delta_lines: Delta::new()?,
             group: Group::empty(),
         })
     }
@@ -341,15 +325,6 @@ impl<S: ChainColumns> ColumnChain<S> {
     /// come from [`steps`](Self::steps).
     pub fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         vec![&mut self.customers, &mut self.orders, &mut self.joined]
-    }
-
-    /// The driving deltas that the build after the scan fills.
-    pub fn delta_sinks(&mut self) -> Vec<&mut dyn DeltaSink<Definition>> {
-        vec![
-            &mut self.delta_orders,
-            &mut self.delta_customers,
-            &mut self.delta_lines,
-        ]
     }
 
     /// The readers of stored rows, which the routing fills: `C⁺`, `O⁻`, and `L⁻`. `J⁺` has no
@@ -384,21 +359,14 @@ impl<S: ChainColumns> ColumnChain<S> {
         }
     }
 
-    /// Seals the readers, so that the worker thread can share them, and moves the driving
-    /// deltas out, not cloned: no after read shares them.
-    pub fn into_collected(self) -> Result<(ChainReaders<S>, ChainDeltas<S>), String> {
-        let readers = ChainReaders {
+    /// Seals the readers, so that the worker thread can share them.
+    pub fn into_collected(self) -> Result<ChainReaders<S>, String> {
+        Ok(ChainReaders {
             customers: self.customers.into_sealed()?,
             orders: self.orders.into_sealed()?,
             joined: self.joined.into_sealed()?,
             lines: self.lines.into_sealed()?,
-        };
-        let deltas = ChainDeltas {
-            customers: self.delta_customers.into_batch()?,
-            orders: self.delta_orders.into_batch()?,
-            lines: self.delta_lines.into_batch()?,
-        };
-        Ok((readers, deltas))
+        })
     }
 
     /// The customer's step, at its entry (of `Old`, of `Dlt`, or both): takes `ΔC`'s rows from

@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::*;
+use crate::narrow::*;
 use crate::{
     build_batch,
     col_views::{CollectedReaders, SessionReads, SourceSnapshot},
@@ -153,7 +154,7 @@ fn checked_state() -> ColViews {
 fn published(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> (ColViews, DrivingDeltas) {
     let state = checked_state();
     state.publish(source(old), run(dlt)).unwrap();
-    let driving = state.collect(Pass::Seek).unwrap().q3;
+    let driving = state.collect(Pass::Seek).unwrap().q3();
     (state, driving)
 }
 
@@ -545,7 +546,7 @@ fn the_after_read_is_the_requested_slice_of_old_and_dlt() {
         &state.old().unwrap().batches()[0],
         &old.batches()[0]
     ));
-    let driving = state.collect(Pass::Seek).unwrap().q3;
+    let driving = state.collect(Pass::Seek).unwrap().q3();
     // `ΔC` holds all three customers' changes, and goes whole to the circuit.
     assert_eq!(tuples(&driving.customers).len(), 5);
     // `C⁺` holds the customers that `ΔO` requests (2 and 4), not customer 3
@@ -1181,7 +1182,7 @@ fn an_inserted_order_is_stepped_between_the_orders_of_old() {
 /// for every other owner together.
 fn collect_reads_of(state: &ColViews, pass: Pass) -> (DrivingDeltas, RunReads, RunReads) {
     let (collection, index, other) = run_reads_of(|| state.collect(pass).unwrap());
-    (collection.q3, index, other)
+    (collection.q3(), index, other)
 }
 
 /// `collect` is one pass over `Dlt` and one scan session over the worked

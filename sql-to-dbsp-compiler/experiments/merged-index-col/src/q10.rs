@@ -32,7 +32,7 @@
 
 use dbsp::{
     circuit::RootCircuit,
-    trace::merged_index::{route, DeltaReader, DeltaSink, Position, SealedReader},
+    trace::merged_index::{route, DeltaReader, Position, SealedReader},
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup4, Tup6, Tup7},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
@@ -75,15 +75,6 @@ pub type LineitemByCustkeyOrderkeyVector = OrdIndexedZSet<Tup2<i64, i64>, Q10Lin
 /// SQL compiler places below the join of `V10` (`q3.sql`).
 pub fn passes_view_predicate(line: &Q10Line) -> bool {
     line.3.str() == RETURNED
-}
-
-/// The driving deltas of Q10, `ΔC`, `ΔO`, and `ΔL`, which the build after the scan makes from
-/// `Dlt`'s decoded entries. Every row carries its trie keys. `ΔL` holds every line, returned or
-/// not: the circuit applies σ.
-pub struct Q10DrivingDeltas {
-    pub customers: CustomerByCustkeyVector,
-    pub orders: OrdersByCustkeyVector,
-    pub lines: LineitemByCustkeyOrderkeyVector,
 }
 
 // ---- Q10's columns of the chain, and its four reader definitions ----
@@ -175,32 +166,21 @@ impl Q10Query {
         })
     }
 
-    /// Seals the readers, so that the worker thread can share them, and moves the driving
-    /// deltas out, not cloned.
-    pub(crate) fn into_collected(self) -> Result<(Q10Readers, Q10DrivingDeltas), String> {
-        let (readers, deltas) = self.chain.into_collected()?;
-        let readers = Q10Readers {
+    /// Seals the readers, so that the worker thread can share them.
+    pub(crate) fn into_collected(self) -> Result<Q10Readers, String> {
+        let readers = self.chain.into_collected()?;
+        Ok(Q10Readers {
             customers: readers.customers,
             orders: readers.orders,
             joined: readers.joined,
             lines: readers.lines,
-        };
-        let driving = Q10DrivingDeltas {
-            customers: deltas.customers,
-            orders: deltas.orders,
-            lines: deltas.lines,
-        };
-        Ok((readers, driving))
+        })
     }
 }
 
 impl ColQuery for Q10Query {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<CustomerOrdersLineitemDefinition>> {
         self.chain.capture_readers()
-    }
-
-    fn deltas(&mut self) -> Vec<&mut dyn DeltaSink<CustomerOrdersLineitemDefinition>> {
-        self.chain.delta_sinks()
     }
 
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {

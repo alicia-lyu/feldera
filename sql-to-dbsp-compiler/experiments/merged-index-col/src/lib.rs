@@ -4,6 +4,7 @@
 //! re-exported here; this file adds only `build_batch`.
 
 pub mod col_chain;
+pub mod col_deltas;
 pub mod col_transaction;
 pub mod col_views;
 /// The definition, generated from `col.mi` by `generate.sh`. Do not edit it.
@@ -63,6 +64,9 @@ fn fold_rows(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod narrow;
 
 #[cfg(test)]
 mod tests;

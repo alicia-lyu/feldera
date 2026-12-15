@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::*;
+use crate::narrow::*;
 use crate::{
     build_batch, col_views::ColViews, prefix_custkey_orderkey, CustomerByCustkeyKey, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, OrdersByCustkeyOrderkeyKey, Payload, StoredPayload,
@@ -312,7 +313,7 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
 
     // ΔW: line 3 joins ann's order; line 1 of order 20 is replaced by its renamed version
     // `(rob)`, and, no longer returned, drops out; the lines that are not returned add nothing.
-    let delta = delta_w(&state, collection.q10).unwrap();
+    let delta = delta_w(&state, collection.q10()).unwrap();
     assert_eq!(
         delta.into_iter().collect::<Vec<_>>(),
         vec![
@@ -356,14 +357,14 @@ fn a_node_that_nothing_requested_is_a_broken_contract() {
 }
 
 #[test]
-fn a_view_set_without_v10_collects_nothing_for_it() {
+fn a_view_set_without_v10_reads_nothing_for_it() {
     use crate::col_views::{ColView, ViewSet};
     let (old, dlt) = worked_old_and_dlt();
     let state = ColViews::new(ViewSet::NONE.with(ColView::V3, true));
     state.publish(source(vec![old]), run(dlt)).unwrap();
     let collection = state.collect(Pass::Seek).unwrap();
-    assert_eq!(collection.q10.lines.inner().key_count(), 0);
-    assert_eq!(collection.q10.customers.inner().key_count(), 0);
+    // The deltas are shared: `V3` reads customers and lines too, so they are not empty.
+    assert_eq!(collection.driving.customers.inner().key_count(), 1);
     assert!(state
         .reader_counts()
         .unwrap()
@@ -544,7 +545,7 @@ fn the_pipeline_delta_matches_a_brute_force_over_random_states() {
                 .publish(source(vec![old.rows(1)]), run(old.delta_to(&new)))
                 .unwrap();
             let collection = state.collect(pass).unwrap();
-            let actual = delta_w(&state, collection.q10)
+            let actual = delta_w(&state, collection.q10())
                 .unwrap_or_else(|error| panic!("seed {seed}, {pass:?}: {error}"));
             assert_eq!(actual, expected, "seed {seed}, {pass:?}");
             state.finish().unwrap();
