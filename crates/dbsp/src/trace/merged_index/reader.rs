@@ -54,6 +54,11 @@
 //!
 //! Whether a read is a path or a range read follows from the reader's request
 //! node: the join seeks its driving delta's keys in the partner batch.
+//!
+//! # Sharing
+//!
+//! A [`ReaderDefinition`] is a partner side plus one request source. Views whose reads agree on
+//! the partner side can share one reader that holds several sources; see [`shared`].
 
 use std::sync::Arc;
 
@@ -68,7 +73,7 @@ use crate::{
 };
 
 use super::{
-    MergedIndexBatch, MergedIndexDefinition, ScanSession,
+    KeyTrie, MergedIndexBatch, MergedIndexDefinition, ScanSession,
     run_merge::DecodedEntry,
     session::{Decoded, split_key},
 };
@@ -485,23 +490,8 @@ impl<R: ReaderDefinition> Reader<R> {
         let partner_width = R::PARTNER_STREAM
             .map(|stream| trie.prefix_width(stream, R::REQUEST_DEPTH))
             .transpose()?;
-        let delta_width = match R::DRIVING_DELTA {
-            DrivingDelta::Stream(stream) => Some(trie.prefix_width(stream, R::REQUEST_DEPTH)?),
-            DrivingDelta::Join => None,
-        };
-        if let (Some(partner_stream), DrivingDelta::Stream(driving_stream)) =
-            (R::PARTNER_STREAM, R::DRIVING_DELTA)
-        {
-            let fields = |stream| {
-                trie.stream_path(stream)
-                    .map(|path| path[..R::REQUEST_DEPTH].to_vec())
-            };
-            if fields(partner_stream) != fields(driving_stream) {
-                return Err(format!(
-                    "streams {partner_stream} and {driving_stream} differ above the request node"
-                ));
-            }
-        }
+        let delta_width =
+            driving_request_width(trie, R::REQUEST_DEPTH, R::PARTNER_STREAM, R::DRIVING_DELTA)?;
         let path_width = R::REQUEST_PATH_STREAM
             .map(|stream| trie.prefix_width(stream, R::REQUEST_DEPTH))
             .transpose()?;
@@ -617,6 +607,31 @@ impl<R: ReaderDefinition> Reader<R> {
     }
 }
 
+/// The byte length of a request prefix on the keys of a driving delta that is a stream, or `None`
+/// for a [`DrivingDelta::Join`], whose width the partner side gives. Errors if the stream's path
+/// above the request node (`depth` fields) differs from the partner stream's: a request is a prefix
+/// of a folded key, so it names the same node in both only if the fields above it agree.
+fn driving_request_width(
+    trie: &KeyTrie,
+    depth: usize,
+    partner_stream: Option<u8>,
+    driving: DrivingDelta,
+) -> Result<Option<usize>, String> {
+    let DrivingDelta::Stream(driving_stream) = driving else {
+        return Ok(None);
+    };
+    let width = trie.prefix_width(driving_stream, depth)?;
+    if let Some(partner_stream) = partner_stream {
+        let fields = |stream| trie.stream_path(stream).map(|path| path[..depth].to_vec());
+        if fields(partner_stream) != fields(driving_stream) {
+            return Err(format!(
+                "streams {partner_stream} and {driving_stream} differ above the request node"
+            ));
+        }
+    }
+    Ok(Some(width))
+}
+
 /// The one-batch snapshot of a sealed partner batch.
 fn snapshot_of<K: DBData, V: DBData>(
     batch: &Arc<Inner<K, V>>,
@@ -658,15 +673,18 @@ impl<R: ReaderDefinition> SealedReader<R> {
 /// The driving delta of reader `R`, built by [`build_deltas`] from `Dlt`'s entries of its
 /// driving stream. The reader does not own it: whoever calls `build_deltas` owns it, and
 /// moves it to the circuit's input handle ([`Delta::into_batch`]).
-pub struct Delta<R: ReaderDefinition> {
-    rows: DeltaRows<R::DeltaKey, R::DeltaVal>,
+///
+/// `S` is the reader's [`ReaderDefinition`], or, for a source of a [`shared::SharedReader`], its
+/// [`shared::RequestSource`].
+pub struct Delta<S: shared::RequestSource> {
+    rows: DeltaRows<S::DeltaKey, S::DeltaVal>,
 }
 
-impl<R: ReaderDefinition> Delta<R> {
-    /// An empty delta to build. `R` must be driven by a stream of the index; a
+impl<S: shared::RequestSource> Delta<S> {
+    /// An empty delta to build. `S` must be driven by a stream of the index; a
     /// [`DrivingDelta::Join`] has no batch.
     pub fn new() -> Result<Self, String> {
-        match R::DRIVING_DELTA {
+        match S::DRIVING_DELTA {
             DrivingDelta::Stream(_) => Ok(Self {
                 rows: DeltaRows::Building(Box::default()),
             }),
@@ -677,7 +695,7 @@ impl<R: ReaderDefinition> Delta<R> {
     }
 
     /// Moves the batch out for the circuit's input handle. Nothing is cloned.
-    pub fn into_batch(self) -> Result<OrdIndexedZSet<R::DeltaKey, R::DeltaVal>, String> {
+    pub fn into_batch(self) -> Result<OrdIndexedZSet<S::DeltaKey, S::DeltaVal>, String> {
         match self.rows {
             DeltaRows::Sealed(batch) => Ok(*batch),
             DeltaRows::Building(_) => Err("the driving delta is not sealed yet".into()),
@@ -732,9 +750,9 @@ impl<R: ReaderDefinition> DeltaReader<R::Index> for Reader<R> {
     }
 }
 
-impl<R: ReaderDefinition> DeltaSink<R::Index> for Delta<R> {
+impl<S: shared::RequestSource> DeltaSink<S::Index> for Delta<S> {
     fn driving_stream(&self) -> Option<u8> {
-        match R::DRIVING_DELTA {
+        match S::DRIVING_DELTA {
             DrivingDelta::Stream(stream) => Some(stream),
             DrivingDelta::Join => None,
         }
@@ -742,11 +760,11 @@ impl<R: ReaderDefinition> DeltaSink<R::Index> for Delta<R> {
 
     fn push(
         &mut self,
-        key: &IndexKey<R>,
-        payload: &IndexPayload<R>,
+        key: &<S::Index as MergedIndexDefinition>::Key,
+        payload: &<S::Index as MergedIndexDefinition>::Payload,
         weight: ZWeight,
     ) -> Result<(), String> {
-        let (delta_key, delta_value) = R::unfold_delta(key, payload)?;
+        let (delta_key, delta_value) = S::unfold_delta(key, payload)?;
         match &mut self.rows {
             DeltaRows::Building(builder) => builder.push(delta_key, delta_value, weight),
             DeltaRows::Sealed(_) => Err("the driving delta is already sealed".into()),
@@ -1000,6 +1018,8 @@ pub fn route<D: MergedIndexDefinition>(
     }
     Ok(())
 }
+
+pub mod shared;
 
 #[cfg(test)]
 mod tests;

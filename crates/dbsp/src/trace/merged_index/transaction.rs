@@ -37,7 +37,7 @@ use crate::{
     typed_batch::{BatchReader, OrdIndexedZSet, SpineSnapshot},
 };
 
-use super::{MergedIndexBatch, ReaderDefinition, SealedReader, SessionCounts};
+use super::{MergedIndexBatch, SealedPartner, SessionCounts};
 
 /// A snapshot of the index: `Old`, the index before the transaction.
 pub type SourceSnapshot = DynamicSnapshot<MergedIndexBatch>;
@@ -291,17 +291,18 @@ impl<C> TransactionViews<C> {
     /// The partner batch of the reader that `reader` selects from the
     /// collected readers, for a join whose delta is `delta`. With the
     /// contract check on, each key of `delta` must be a request of the
-    /// reader: `prefix` gives the key's request prefix and a description for
-    /// the error, and `reader_name` names the reader.
-    pub fn partner<R, K, V>(
+    /// reader, of any of its sources if it is shared: `prefix` gives the key's
+    /// request prefix and a description for the error, and `reader_name` names
+    /// the reader.
+    pub fn partner<S, K, V>(
         &self,
-        reader: impl Fn(&C) -> &SealedReader<R>,
+        reader: impl Fn(&C) -> &S,
         delta: &SpineSnapshot<OrdIndexedZSet<K, V>>,
         prefix: impl Fn(&K) -> (Vec<u8>, String),
         reader_name: &str,
-    ) -> Result<SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>>, String>
+    ) -> Result<SpineSnapshot<OrdIndexedZSet<S::Key, S::Val>>, String>
     where
-        R: ReaderDefinition,
+        S: SealedPartner,
         K: DBData,
         V: DBData,
     {
@@ -310,15 +311,15 @@ impl<C> TransactionViews<C> {
 
     /// Like [`partner`](Self::partner), for an operator whose keys are not a delta snapshot, such
     /// as the upserts of an aggregate. `keys` is called only with the contract check on.
-    pub fn partner_for_keys<R, K>(
+    pub fn partner_for_keys<S, K>(
         &self,
-        reader: impl Fn(&C) -> &SealedReader<R>,
+        reader: impl Fn(&C) -> &S,
         keys: impl FnOnce() -> Vec<K>,
         prefix: impl Fn(&K) -> (Vec<u8>, String),
         reader_name: &str,
-    ) -> Result<SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>>, String>
+    ) -> Result<SpineSnapshot<OrdIndexedZSet<S::Key, S::Val>>, String>
     where
-        R: ReaderDefinition,
+        S: SealedPartner,
         K: DBData,
     {
         let published = self.published()?;
@@ -329,23 +330,24 @@ impl<C> TransactionViews<C> {
                 require_requested(reader, &prefix, &what, reader_name)?;
             }
         }
-        Ok(reader.partner())
+        Ok(reader.partner_snapshot())
     }
 }
 
-/// Checks that a delta key's request prefix is one of `reader`'s requests.
-pub fn require_requested<R: ReaderDefinition>(
-    reader: &SealedReader<R>,
+/// Checks that a delta key's request prefix is one of `reader`'s requests, or of one of its
+/// sources' if it is shared.
+pub fn require_requested<S: SealedPartner>(
+    reader: &S,
     prefix: &[u8],
     what: &str,
     reader_name: &str,
 ) -> Result<(), String> {
-    if reader.requests().contains(prefix) {
+    if reader.is_requested(prefix) {
         Ok(())
     } else {
         Err(format!(
             "{what} is outside the requests of {reader_name} ({} requests): its driving delta has no row for it",
-            reader.requests().len()
+            reader.request_count()
         ))
     }
 }

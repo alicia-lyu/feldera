@@ -21,6 +21,10 @@ pub mod trie;
 pub use batch::MergedIndexBatch;
 pub use ordered::OrderedKey;
 pub use packed::{PackedField, PayloadDecoder, PayloadEncoder};
+pub use reader::shared::{
+    PartnerDefinition, RequestSource, SealedPartner, SealedSharedReader, SharedReader,
+    SourceCounts, SourceId, SourceRequests,
+};
 pub use reader::{
     Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, PartnerState, Position, Reader,
     ReaderCounts, ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas,

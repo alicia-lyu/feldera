@@ -20,6 +20,7 @@ Rules for any index and experiment: the root `CLAUDE.md` and `sql-to-dbsp-compil
 | Merging cursor | `run_merge.rs`: `RunMerge` |
 | Scan session | `session.rs` (tests in `session/`): `ScanSession`, `Pass`, `SessionCounts` |
 | Generic readers | `reader.rs` (tests in `reader/`) |
+| Shared readers (several views, one reader) | `reader/shared.rs`: `PartnerDefinition`, `RequestSource`, `SharedReader`, `SourceRequests`, `SealedSharedReader`, `SealedPartner` |
 | A query's transaction state | `transaction.rs`: `TransactionViews` (`partner` and, for keys that are not a delta snapshot, `partner_for_keys`), `Published`, `SessionReads`, `measure_collection`, `consolidate`, `multiply_weights` |
 | Test helpers | `testing.rs` (`check_against_trie` ties the generated fold constants to the trie) |
 
@@ -137,6 +138,43 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 | `ReaderCounts` | Per reader and transaction: requests, driving entries the request filter dropped, entries kept, values taken (a decode shared by several readers counts for each that took it). `Reader::counts`, `SealedReader::counts` |
 
 A partner read errors on a delta key outside its reader's requests.
+
+### Shared readers (`reader/shared.rs`)
+
+A `ReaderDefinition` has two sides, and views that agree on the partner side can share one reader
+([view-sharing.md](../../../../../docs/design/merged-index/view-sharing.md#which-reads-share-a-reader)).
+`PartnerDefinition` holds the partner side (`Index`, `Key`, `Val`, `PARTNER_STREAM`, `STATE`,
+`REQUEST_DEPTH`, `REQUEST_PATH_STREAM`, and `unfold_partner`). `RequestSource` holds the request side
+(`DeltaKey`, `DeltaVal`, `DRIVING_DELTA`, `FILTERS_REQUESTS`, `requests_row`, `unfold_delta`). Both
+have a blanket impl for every `ReaderDefinition`, so `Reader`, `SealedReader`, and every existing
+definition are unchanged. A new definition implements only the side it describes. The partner side's
+`unfold` is named `unfold_partner` so that a concrete call `Type::unfold(..)` on a `ReaderDefinition`
+stays unambiguous when `PartnerDefinition` is in scope; `Type::unfold_delta` and the constants are
+not renamed, so qualify them (`<Type as ReaderDefinition>::unfold_delta`) when both traits are in
+scope.
+
+- `SharedReader<P: PartnerDefinition>` keeps one partner batch and a list of sources. `add_source::<S>(enabled)`
+  checks the source as `Reader::new` checks a definition (a stream source's path equals the partner's
+  down to the request node) and returns a `SourceId`. A disabled source, for a view outside the
+  build's view set, asks for nothing and drives no capture, and the generic layer never sees the view
+  set. The caller passes `sources_mut()` to `capture` (each `SourceRequests` is a `DeltaReader`) and
+  the reader itself to `route` (it is a `StoredReader`).
+- Each source keeps its own `Requests` list, since `Requests::push` needs ascending order and a stream
+  source fills at capture while a join source (`SourceRequests::request`, which checks the prefix has
+  the node's width) fills during the scan. `has`, `has_below`, and `contains` answer with the union.
+- The row types of a source are erased where the generic layer meets them: only its request filter is
+  needed, and it is a function pointer built at `add_source`. The typed driving delta stays a `Delta<S>`
+  that the caller owns, one for each stream source (`Delta` accepts any `RequestSource`).
+- Counters: `SharedReader::counts` is a `ReaderCounts` for the shared work (`keys_kept`,
+  `values_taken`, the distinct requests of the union, `entries_filtered` summed), and `source_counts`
+  is a `SourceCounts` for one source's own requests.
+- `SealedSharedReader` is the sealed form. `SealedPartner` (implemented for `SealedReader` and
+  `SealedSharedReader`) is what `TransactionViews::partner` and `require_requested` take, so the contract
+  check accepts a key requested by any source and rejects the rest.
+
+Tests: `reader::tests::shared_readers` (union equals two separate readers, also as a proptest; a
+stream and a join source; a disabled source; the checks at `add_source` and `request`; the contract
+check).
 
 The request filter (`requests_row`) runs in `capture`, which unfolds the entry's key and calls `unfold_delta` on each decoded value only for a reader that sets `FILTERS_REQUESTS`; an entry makes a request if any value passes. It drops requests, not driving-delta rows ([shared-traversal.md](../../../../../docs/design/merged-index/shared-traversal.md#the-request-filter)). A position's payloads are decoded once whole, whatever the number of keepers, not as the union of their requested columns ([decoding once](../../../../../docs/design/merged-index/shared-traversal.md#decoding-once-for-several-readers)). Tests: `reader::tests::a_request_filter_drops_the_entries_whose_rows_all_fail_it` and `a_reader_counts_the_keys_it_kept_and_the_values_it_took`.
 

@@ -34,6 +34,8 @@ The two reads may differ in everything else:
 - **The request side becomes a list of sources**, one for each consumer. A request is a byte prefix of a folded key, cut at the request node, and it does not record which source made it. So any source whose requests are prefixes at the same node can feed the reader. A stream source's path must match the partner's down to the node, which is the check `Reader::new` already makes; it may continue deeper, and its rows are then cut at the node. A hook source (`DrivingDelta::Join`) must push prefixes of the node's width.
 - **Each source keeps its own `Requests` list.** `Requests::push` needs ascending order, but a stream source fills its list at capture and a hook source fills during the scan. The routing asks each list and takes the union.
 
+Code: `PartnerDefinition`, `RequestSource`, and `SharedReader` in `crates/dbsp/src/trace/merged_index/reader/shared.rs` ([its CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md#shared-readers-readershared-rs)). Every `ReaderDefinition` is both a partner side and one source by a blanket impl.
+
 Readers that the hook builds (`PARTNER_STREAM = None`) are never shared, because their rows form a relation that only their hook defines.
 
 ### Example: Lineitem before the transaction

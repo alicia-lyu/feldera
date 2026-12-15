@@ -1044,3 +1044,638 @@ proptest! {
         );
     }
 }
+
+// ---- Shared readers: one partner side, several request sources ----
+
+mod shared_readers {
+    use super::*;
+    use crate::trace::merged_index::{
+        PartnerDefinition, RequestSource, SealedSharedReader, SharedReader, SourceCounts,
+        require_requested,
+    };
+
+    /// The partner side of every reader here is `BByA`'s: the `B` rows of the groups requested,
+    /// before the transaction, at the group node. The readers below differ in the request side.
+    ///
+    /// A reader driven by the `A` entries whose payload is even. Its driving rows are `(a, p)`.
+    struct EvenBByA;
+
+    impl ReaderDefinition for EvenBByA {
+        type Index = Pairs;
+        type Key = u8;
+        type Val = Tup2<u8, u8>;
+        type DeltaKey = u8;
+        type DeltaVal = u8;
+        const PARTNER_STREAM: Option<u8> = Some(B);
+        const STATE: PartnerState = PartnerState::Before;
+        const REQUEST_DEPTH: usize = 1;
+        const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(A);
+        const FILTERS_REQUESTS: bool = true;
+
+        fn requests_row(_key: &u8, payload: &u8) -> bool {
+            payload.is_multiple_of(2)
+        }
+
+        fn unfold(key: &Key, payload: &u8) -> Result<(u8, Tup2<u8, u8>), String> {
+            BByA::unfold(key, payload)
+        }
+
+        fn unfold_delta(key: &Key, payload: &u8) -> Result<(u8, u8), String> {
+            <BByA as ReaderDefinition>::unfold_delta(key, payload)
+        }
+    }
+
+    /// The same, for odd payloads, and with different driving rows, `(a, (p, p))`.
+    struct OddBByA;
+
+    impl ReaderDefinition for OddBByA {
+        type Index = Pairs;
+        type Key = u8;
+        type Val = Tup2<u8, u8>;
+        type DeltaKey = u8;
+        type DeltaVal = Tup2<u8, u8>;
+        const PARTNER_STREAM: Option<u8> = Some(B);
+        const STATE: PartnerState = PartnerState::Before;
+        const REQUEST_DEPTH: usize = 1;
+        const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(A);
+        const FILTERS_REQUESTS: bool = true;
+
+        fn requests_row(_key: &u8, value: &Tup2<u8, u8>) -> bool {
+            value.0 % 2 == 1
+        }
+
+        fn unfold(key: &Key, payload: &u8) -> Result<(u8, Tup2<u8, u8>), String> {
+            BByA::unfold(key, payload)
+        }
+
+        fn unfold_delta(key: &Key, payload: &u8) -> Result<(u8, Tup2<u8, u8>), String> {
+            <BByA as ReaderDefinition>::unfold_delta(key, payload).map(|(a, p)| (a, Tup2(p, p)))
+        }
+    }
+
+    /// `OddBByA`'s request side alone, implemented directly: no partner side, so it is no
+    /// `ReaderDefinition`.
+    struct OddA;
+
+    impl RequestSource for OddA {
+        type Index = Pairs;
+        type DeltaKey = u8;
+        type DeltaVal = Tup2<u8, u8>;
+        const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(A);
+        const FILTERS_REQUESTS: bool = true;
+
+        fn requests_row(_key: &u8, value: &Tup2<u8, u8>) -> bool {
+            value.0 % 2 == 1
+        }
+
+        fn unfold_delta(key: &Key, payload: &u8) -> Result<(u8, Tup2<u8, u8>), String> {
+            <OddBByA as ReaderDefinition>::unfold_delta(key, payload)
+        }
+    }
+
+    /// A source whose requests the hook computes during the scan.
+    struct HookRequests;
+
+    impl RequestSource for HookRequests {
+        type Index = Pairs;
+        type DeltaKey = u8;
+        type DeltaVal = u8;
+        const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
+    }
+
+    /// `old`'s rows in groups 1 to 5: `A(a)` holds `10 + a`, and `B(a, 1)` and `B(a, 2)` hold
+    /// `20 + a` and `30 + a`.
+    fn five_groups() -> Vec<Vec<Row>> {
+        let mut rows = Vec::new();
+        for a in 1..=5 {
+            rows.push(row(Key::A(a), 10 + a, 1));
+            rows.push(row(Key::B(a, 1), 20 + a, 1));
+            rows.push(row(Key::B(a, 2), 30 + a, 1));
+        }
+        vec![rows]
+    }
+
+    /// `Dlt`'s `A` entries: group 1 gets an even payload, group 2 an odd one, group 3 replaces
+    /// the odd payload 13 by the even 4 (an entry that both filters pass), and group 4 gets an
+    /// odd payload. Group 5 is untouched.
+    fn mixed_parity_dlt() -> Vec<Row> {
+        vec![
+            row(Key::A(1), 2, 1),
+            row(Key::A(2), 3, 1),
+            row(Key::A(3), 13, -1),
+            row(Key::A(3), 4, 1),
+            row(Key::A(4), 7, 1),
+        ]
+    }
+
+    /// Scans the touched groups of `old` and `dlt` once, routing each position to `readers`.
+    fn route_all(
+        old: &[Vec<Row>],
+        captured: &Captured<u8>,
+        readers: &mut [&mut dyn StoredReader<Pairs>],
+        pass: Pass,
+    ) -> Result<(), String> {
+        let old = snapshot::<Vec<u8>>(
+            &old.iter()
+                .map(|rows| (rows.clone(), false))
+                .collect::<Vec<_>>(),
+        );
+        let mut session =
+            ScanSession::<Pairs>::new(&old, &captured.decoded, &captured.touched, pass);
+        while session.next_group().is_some() {
+            while session.key().is_some() {
+                route(&mut Position::at(&mut session), readers)?;
+                session.step();
+            }
+        }
+        Ok(())
+    }
+
+    /// Captures `dlt` for the sources of `shared`, then routes the scan to it, and seals its
+    /// partner batch. The hook's requests, if any, are pushed by the caller beforehand.
+    fn scan_shared<P: PartnerDefinition<Index = Pairs>>(
+        old: &[Vec<Row>],
+        dlt: &[Row],
+        shared: &mut SharedReader<P>,
+        pass: Pass,
+    ) -> Result<Captured<u8>, String> {
+        let dlt: MergedIndexBatch = memory_run(dlt);
+        let mut sources: Vec<&mut dyn DeltaReader<Pairs>> = shared
+            .sources_mut()
+            .iter_mut()
+            .map(|source| source as &mut dyn DeltaReader<Pairs>)
+            .collect();
+        let captured = capture(&dlt, &mut sources)?;
+        route_all(old, &captured, &mut [&mut *shared], pass)?;
+        shared.seal_partner()?;
+        Ok(captured)
+    }
+
+    /// The same for one ordinary reader.
+    fn scan_reader<R: ReaderDefinition<Index = Pairs>>(
+        old: &[Vec<Row>],
+        dlt: &[Row],
+        reader: &mut Reader<R>,
+        pass: Pass,
+    ) -> Result<Captured<u8>, String> {
+        let dlt: MergedIndexBatch = memory_run(dlt);
+        let captured = capture(&dlt, &mut [&mut *reader])?;
+        route_all(old, &captured, &mut [&mut *reader], pass)?;
+        reader.seal_partner()?;
+        Ok(captured)
+    }
+
+    /// A shared reader with the even source (a blanket-implemented `ReaderDefinition`) and the odd
+    /// source (implemented directly), and the two readers that it replaces. Checks that it keeps
+    /// the union of what the two keep, and that each source asks for what its reader asks for.
+    fn assert_shared_matches_separate(old: &[Vec<Row>], dlt: &[Row], pass: Pass) {
+        let mut even = Reader::<EvenBByA>::new().unwrap();
+        let mut odd = Reader::<OddBByA>::new().unwrap();
+        scan_reader(old, dlt, &mut even, pass).unwrap();
+        scan_reader(old, dlt, &mut odd, pass).unwrap();
+
+        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
+        let even_id = shared.add_source::<EvenBByA>(true).unwrap();
+        let odd_id = shared.add_source::<OddA>(true).unwrap();
+        let captured = scan_shared(old, dlt, &mut shared, pass).unwrap();
+
+        // Each source asks for what its separate reader asks for, and counts the same.
+        assert_eq!(
+            shared.source(even_id).requests().iter().collect::<Vec<_>>(),
+            even.requests().iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            shared.source(odd_id).requests().iter().collect::<Vec<_>>(),
+            odd.requests().iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            shared.source_counts(even_id),
+            SourceCounts {
+                requests: even.counts().requests,
+                entries_filtered: even.counts().entries_filtered
+            }
+        );
+        assert_eq!(
+            shared.source_counts(odd_id),
+            SourceCounts {
+                requests: odd.counts().requests,
+                entries_filtered: odd.counts().entries_filtered
+            }
+        );
+
+        // The reader keeps the union of the rows the two keep.
+        let mut union = summed(partner_rows(&even));
+        union.extend(summed(partner_rows(&odd)));
+        let shared_rows = summed(rows::<u8, Tup2<u8, u8>>(shared.partner().unwrap().inner()));
+        assert_eq!(shared_rows, union, "{pass:?}");
+
+        // The shared counts: distinct requests of the union, the filtered entries of both.
+        let counts = shared.counts();
+        let mut requested: BTreeSet<Vec<u8>> = requests_of(&even).into_iter().collect();
+        requested.extend(requests_of(&odd));
+        assert_eq!(counts.requests, requested.len() as u64);
+        assert_eq!(
+            counts.entries_filtered,
+            even.counts().entries_filtered + odd.counts().entries_filtered
+        );
+
+        // The driving deltas keep their own row types, and the request filters drop no row.
+        let mut delta_even = Delta::<EvenBByA>::new().unwrap();
+        let mut delta_odd = Delta::<OddA>::new().unwrap();
+        build_deltas(captured.decoded, &mut [&mut delta_even, &mut delta_odd]).unwrap();
+        let even_rows = rows::<u8, u8>(delta_even.into_batch().unwrap().inner());
+        let odd_rows = rows::<u8, Tup2<u8, u8>>(delta_odd.into_batch().unwrap().inner());
+        assert_eq!(
+            even_rows,
+            odd_rows
+                .into_iter()
+                .map(|(a, Tup2(payload, _), weight)| (a, payload, weight))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_shared_reader_with_two_stream_sources_keeps_the_union_of_two_readers() {
+        let old = five_groups();
+        let dlt = mixed_parity_dlt();
+        for pass in [Pass::Seek, Pass::Step] {
+            assert_shared_matches_separate(&old, &dlt, pass);
+        }
+
+        // Spelled out: the even source asks for groups 1 and 3, the odd one for 2, 3, and 4.
+        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
+        let even = shared.add_source::<EvenBByA>(true).unwrap();
+        let odd = shared.add_source::<OddA>(true).unwrap();
+        scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
+        let requests = |id| {
+            shared
+                .source(id)
+                .requests()
+                .iter()
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(requests(even), [group_of(1), group_of(3)]);
+        assert_eq!(requests(odd), [group_of(2), group_of(3), group_of(4)]);
+        // Group 3 is asked for twice and copied once: four distinct requests, and the eight `B`
+        // rows of groups 1 to 4 (two keys each) are the reader's keys and values.
+        assert_eq!(
+            shared.counts(),
+            ReaderCounts {
+                requests: 4,
+                entries_filtered: 3,
+                keys_kept: 8,
+                values_taken: 8,
+            }
+        );
+        assert_eq!(
+            shared.source_counts(even),
+            SourceCounts {
+                requests: 2,
+                entries_filtered: 2
+            }
+        );
+        assert_eq!(
+            shared.source_counts(odd),
+            SourceCounts {
+                requests: 3,
+                entries_filtered: 1
+            }
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn a_shared_reader_matches_its_separate_readers(
+            (old, dlt) in old_runs_and_dlt(),
+            step_pass in any::<bool>(),
+        ) {
+            let pass = if step_pass { Pass::Step } else { Pass::Seek };
+            assert_shared_matches_separate(&old, &dlt, pass);
+        }
+    }
+
+    #[test]
+    fn a_stream_source_and_a_join_source_are_answered_as_a_union() {
+        let old = five_groups();
+        // Group 1: an odd entry, which the even source does not request. Group 3: an even entry.
+        // Group 5: a `B` entry that drives nothing, so the scan visits the group.
+        let dlt = vec![
+            row(Key::A(1), 3, 1),
+            row(Key::A(3), 4, 1),
+            row(Key::B(5, 3), 9, 1),
+        ];
+        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
+        let even = shared.add_source::<EvenBByA>(true).unwrap();
+        let hook = shared.add_source::<HookRequests>(true).unwrap();
+        // The hook's groups come before and after the stream source's group 3.
+        shared.source_mut(hook).request(&group_of(1)).unwrap();
+        shared.source_mut(hook).request(&group_of(5)).unwrap();
+        scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
+
+        assert_eq!(shared.source(even).requests().len(), 1);
+        assert_eq!(shared.source(hook).requests().len(), 2);
+        let both_b_rows = |a: u8| [(a, Tup2(1, 20 + a), 1), (a, Tup2(2, 30 + a), 1)];
+        assert_eq!(
+            rows::<u8, Tup2<u8, u8>>(shared.partner().unwrap().inner()),
+            [1, 3, 5]
+                .into_iter()
+                .flat_map(both_b_rows)
+                .collect::<Vec<_>>()
+        );
+
+        // One list could not hold them: it takes requests in ascending order only.
+        let mut single = Requests::default();
+        single.push(&group_of(3)).unwrap();
+        assert!(single.push(&group_of(1)).unwrap_err().contains("goes back"));
+
+        // The union answers a question by search too, and is `Sync` once sealed.
+        assert!(shared.contains(&group_of(1)) && shared.contains(&group_of(3)));
+        assert!(!shared.contains(&group_of(2)));
+        assert_sync::<SealedSharedReader<EvenBByA>>();
+    }
+
+    #[test]
+    fn a_disabled_source_asks_for_nothing_and_drives_nothing() {
+        let old = five_groups();
+        let dlt = mixed_parity_dlt();
+        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
+        let even = shared.add_source::<EvenBByA>(true).unwrap();
+        let odd = shared.add_source::<OddA>(false).unwrap();
+        let hook = shared.add_source::<HookRequests>(false).unwrap();
+        // The hook may still call: the disabled source ignores the request.
+        shared.source_mut(hook).request(&group_of(2)).unwrap();
+        assert!(!shared.source(odd).is_enabled());
+        let captured = scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
+
+        assert!(shared.source(odd).requests().is_empty());
+        assert!(shared.source(hook).requests().is_empty());
+        assert_eq!(shared.source_counts(odd), SourceCounts::default());
+        assert_eq!(shared.source_counts(hook), SourceCounts::default());
+        // The reader is what an even-only reader would be.
+        let mut alone = Reader::<EvenBByA>::new().unwrap();
+        scan_reader(&old, &dlt, &mut alone, Pass::Seek).unwrap();
+        assert_eq!(
+            requests_of(&alone),
+            shared
+                .source(even)
+                .requests()
+                .iter()
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rows::<u8, Tup2<u8, u8>>(shared.partner().unwrap().inner()),
+            partner_rows(&alone)
+        );
+        assert_eq!(shared.counts().entries_filtered, 2);
+        // The enabled source drives the capture's decodes.
+        assert_eq!(captured.payload_decodes_dlt, 5);
+
+        // With every source disabled, nothing is requested, kept, or decoded.
+        let mut idle = SharedReader::<EvenBByA>::new().unwrap();
+        idle.add_source::<EvenBByA>(false).unwrap();
+        idle.add_source::<OddA>(false).unwrap();
+        let captured = scan_shared(&old, &dlt, &mut idle, Pass::Seek).unwrap();
+        assert_eq!(captured.payload_decodes_dlt, 0);
+        assert_eq!(idle.counts(), ReaderCounts::default());
+        assert!(rows::<u8, Tup2<u8, u8>>(idle.partner().unwrap().inner()).is_empty());
+    }
+
+    #[test]
+    fn a_source_is_checked_against_the_partner_when_it_is_added() {
+        // A hook's prefix must have the request node's width (a tag and a value byte), and only a
+        // join source takes requests from the hook.
+        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
+        let even = shared.add_source::<EvenBByA>(true).unwrap();
+        let hook = shared.add_source::<HookRequests>(true).unwrap();
+        assert_eq!(shared.request_width(), Some(2));
+        assert!(
+            shared
+                .source_mut(hook)
+                .request(&path_of(1, 2))
+                .unwrap_err()
+                .contains("has 4 bytes, but the request node has 2")
+        );
+        assert!(
+            shared
+                .source_mut(hook)
+                .request(&[])
+                .unwrap_err()
+                .contains("has 0 bytes")
+        );
+        assert!(
+            shared
+                .source_mut(even)
+                .request(&group_of(1))
+                .unwrap_err()
+                .contains("only a source driven by a join")
+        );
+
+        // A reader with no partner stream takes its width from its first source.
+        struct NoPartner;
+        impl PartnerDefinition for NoPartner {
+            type Index = Pairs;
+            type Key = u8;
+            type Val = u8;
+            const PARTNER_STREAM: Option<u8> = None;
+            const STATE: PartnerState = PartnerState::Before;
+            const REQUEST_DEPTH: usize = 2;
+        }
+        // The `B` entries at the `(a, b)` node, as `DerivedAtPath` is driven.
+        struct PathsOfB;
+        impl RequestSource for PathsOfB {
+            type Index = Pairs;
+            type DeltaKey = u8;
+            type DeltaVal = u8;
+            const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(B);
+        }
+        let mut hookless = SharedReader::<NoPartner>::new().unwrap();
+        assert!(
+            hookless
+                .add_source::<HookRequests>(true)
+                .err()
+                .unwrap()
+                .contains("needs a partner stream")
+        );
+        hookless.add_source::<PathsOfB>(true).unwrap();
+        assert_eq!(hookless.request_width(), Some(4));
+    }
+
+    // A trie that branches below the root, so that two streams can differ above a request node:
+    // `A` at `a`, `B` at `a.b`, and `C` at `a.c`.
+    const BRANCHING_TRIE: KeyTrie = KeyTrie {
+        name: "Branching",
+        domains: &[
+            Domain {
+                name: "a",
+                columns: &[
+                    ColumnRef {
+                        relation: "A",
+                        column: "a",
+                    },
+                    ColumnRef {
+                        relation: "B",
+                        column: "a",
+                    },
+                    ColumnRef {
+                        relation: "C",
+                        column: "a",
+                    },
+                ],
+                width: 1,
+            },
+            Domain {
+                name: "b",
+                columns: &[ColumnRef {
+                    relation: "B",
+                    column: "b",
+                }],
+                width: 1,
+            },
+            Domain {
+                name: "c",
+                columns: &[ColumnRef {
+                    relation: "C",
+                    column: "c",
+                }],
+                width: 1,
+            },
+        ],
+        children: &[Node {
+            domain: "a",
+            placements: &[Placement {
+                relation: "A",
+                via: &[],
+                payload: Payload::All,
+            }],
+            children: &[
+                Node {
+                    domain: "b",
+                    placements: &[Placement {
+                        relation: "B",
+                        via: &[],
+                        payload: Payload::All,
+                    }],
+                    children: &[],
+                },
+                Node {
+                    domain: "c",
+                    placements: &[Placement {
+                        relation: "C",
+                        via: &[],
+                        payload: Payload::All,
+                    }],
+                    children: &[],
+                },
+            ],
+        }],
+    };
+
+    /// Only its trie matters: the readers below are built and checked, not run.
+    struct Branching;
+
+    impl MergedIndexDefinition for Branching {
+        type Key = ();
+        type Payload = u8;
+
+        const TRIE: KeyTrie = BRANCHING_TRIE;
+
+        fn fold(_key: &()) -> FoldedKey {
+            KeyEncoder::new().finish(1)
+        }
+
+        fn unfold(_bytes: &[u8]) -> Result<(), String> {
+            Err("not needed".into())
+        }
+
+        fn decode_payload(_stream_id: u8, _bytes: &[u8]) -> Result<u8, String> {
+            Err("not needed".into())
+        }
+    }
+
+    /// The `B` rows at the `(a, b)` node.
+    struct PartnerB;
+
+    impl PartnerDefinition for PartnerB {
+        type Index = Branching;
+        type Key = u8;
+        type Val = u8;
+        const PARTNER_STREAM: Option<u8> = Some(2);
+        const STATE: PartnerState = PartnerState::Before;
+        const REQUEST_DEPTH: usize = 2;
+    }
+
+    struct StreamSource<const STREAM: u8>;
+
+    impl<const STREAM: u8> RequestSource for StreamSource<STREAM> {
+        type Index = Branching;
+        type DeltaKey = u8;
+        type DeltaVal = u8;
+        const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(STREAM);
+    }
+
+    #[test]
+    fn a_stream_source_whose_path_differs_above_the_request_node_is_refused() {
+        let mut shared = SharedReader::<PartnerB>::new().unwrap();
+        // `B` itself, at the same node, is fine.
+        shared.add_source::<StreamSource<2>>(true).unwrap();
+        assert_eq!(shared.request_width(), Some(4));
+        // `C` is under the same group but at another node: the fields above the request node
+        // differ, so a prefix of its keys would name another node.
+        assert!(
+            shared
+                .add_source::<StreamSource<3>>(true)
+                .err()
+                .unwrap()
+                .contains("streams 2 and 3 differ above the request node")
+        );
+        // `A` has fewer fields than the request node's depth, and no stream 9 exists.
+        assert!(
+            shared
+                .add_source::<StreamSource<1>>(true)
+                .err()
+                .unwrap()
+                .contains("fewer than")
+        );
+        assert!(
+            shared
+                .add_source::<StreamSource<9>>(true)
+                .err()
+                .unwrap()
+                .contains("no stream 9")
+        );
+        // A refused source leaves none behind.
+        assert_eq!(shared.sources_mut().len(), 1);
+    }
+
+    #[test]
+    fn the_contract_check_accepts_the_requests_of_every_source_and_no_others() {
+        let old = five_groups();
+        let dlt = vec![row(Key::A(3), 4, 1), row(Key::B(1, 3), 9, 1)];
+        let mut shared = SharedReader::<EvenBByA>::new().unwrap();
+        shared.add_source::<EvenBByA>(true).unwrap();
+        let hook = shared.add_source::<HookRequests>(true).unwrap();
+        shared.source_mut(hook).request(&group_of(1)).unwrap();
+        scan_shared(&old, &dlt, &mut shared, Pass::Seek).unwrap();
+        let sealed = shared.into_sealed().unwrap();
+
+        // Group 3 is the stream source's, group 1 the hook's.
+        for group in [1, 3] {
+            require_requested(&sealed, &group_of(group), "group", "O⁺").unwrap();
+        }
+        let error = require_requested(&sealed, &group_of(2), "group 2", "O⁺").unwrap_err();
+        assert!(error.contains("group 2 is outside the requests of O⁺ (2 requests)"));
+        assert!(sealed.contains_request(&group_of(1)));
+        assert!(!sealed.contains_request(&group_of(5)));
+        assert_eq!(sealed.requests_of(hook).len(), 1);
+        assert_eq!(sealed.counts().requests, 2);
+
+        // An ordinary sealed reader answers the same check, from its one list.
+        let mut single = Reader::<EvenBByA>::new().unwrap();
+        scan_reader(&old, &dlt, &mut single, Pass::Seek).unwrap();
+        let single = single.into_sealed().unwrap();
+        require_requested(&single, &group_of(3), "group", "O⁺").unwrap();
+        assert!(require_requested(&single, &group_of(1), "group", "O⁺").is_err());
+    }
+}
