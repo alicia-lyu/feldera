@@ -35,9 +35,9 @@ Nothing off the trie enters the pipeline. An off-trie join is not interleaved wi
 
 `W`'s state needs no copy in trie order: the index holds it, and the scan session derives `ΔW` from the index each transaction. V3, V12, and V4 are pipelines with nothing above them; V10 has Nation's join above its boundary.
 
-### Each view runs its own pipeline
+### Views share a pipeline
 
-Each view has its own pipeline, even where one view's pipeline is a filtered projection of another's (Q10's `W` of V3's `C ⋈ O ⋈ L`). Decided 2026-12-14 ([decisions.md](decisions.md#2026-12-14-each-view-runs-its-own-pipeline-sharing-is-the-scan-sessions)): the merged index's advantage is that such sharing shows up as shared work in the one scan session, without a clever view rewrite. In the COL library, each view instantiates `ColumnChain` with its own `ChainColumns` ([merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md)).
+Views whose pipelines are the same join share one pipeline, carrying the union of their columns. Each view's predicate sits above the shared `ΔW`, and the pipeline's line gate is the OR of the built views' predicates. V3 and V10 share `C ⋈ O ⋈ L`, and V10 applies `l_returnflag = 'R'` above it. Native's V10 plan has no such join to share; sharing it in reconstructed mode is a common-subexpression rewrite, which an optimizer can reach. Decided on 2026-12-15, replacing the 2026-12-14 rule that each view runs its own pipeline. The rule for every kind of shared state is in [view-sharing.md](view-sharing.md).
 
 ## The boundary is a sort
 
