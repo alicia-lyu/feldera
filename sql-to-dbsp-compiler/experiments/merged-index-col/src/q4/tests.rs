@@ -226,12 +226,12 @@ fn a_worked_transaction_counts_each_requested_orders_late_lines() {
         let requested = nodes(&[(2, 20), (3, 30), (4, 40)]);
         // The late lines of `ΔL`, three of them in three orders (the removal of (4, 40)'s line 2
         // is a late row too), request all three orders, for each of the three readers.
-        assert_eq!(requests_of(&readers.q4.counts), requested);
-        assert_eq!(requests_of(&readers.q4.late_orders), requested);
+        assert_eq!(requests_of(&readers.q4().counts), requested);
+        assert_eq!(requests_of(&readers.q4().late_orders), requested);
         assert_eq!(q4_orders_requests(readers), requested);
         // `N⁺`: the late lines after. (2, 20): lines 1 and 3. (3, 30): line 2. (4, 40): line 1.
         assert_eq!(
-            tuples(&readers.q4.counts.partner()),
+            tuples(&readers.q4().counts.partner()),
             vec![
                 (Tup2(2, 20), (), 2),
                 (Tup2(3, 30), (), 1),
@@ -240,7 +240,7 @@ fn a_worked_transaction_counts_each_requested_orders_late_lines() {
         );
         // `D⁻`: the orders with a late line before: (2, 20) and (4, 40), not (3, 30).
         assert_eq!(
-            tuples(&readers.q4.late_orders.partner()),
+            tuples(&readers.q4().late_orders.partner()),
             vec![(Tup2(2, 20), (), 1), (Tup2(4, 40), (), 1)]
         );
         // `O⁺`: the three orders, unchanged.
@@ -344,8 +344,8 @@ fn a_change_to_a_line_that_is_not_late_changes_nothing() {
     {
         let views = state.views().unwrap();
         let readers = views.collected().unwrap();
-        assert!(readers.q4.counts.requests().is_empty());
-        assert!(readers.q4.late_orders.requests().is_empty());
+        assert!(readers.q4().counts.requests().is_empty());
+        assert!(readers.q4().late_orders.requests().is_empty());
         assert!(tuples(&readers.orders_after.partner()).is_empty());
     }
     assert!(circuit_delta(&state, collection.q4()).is_empty());
@@ -552,9 +552,9 @@ fn check_q4(
     {
         let views = state.views().unwrap();
         let readers = views.collected().unwrap();
-        prop_assert_eq!(requests_of(&readers.q4.counts), nodes(&late_nodes_sorted));
+        prop_assert_eq!(requests_of(&readers.q4().counts), nodes(&late_nodes_sorted));
         prop_assert_eq!(q4_orders_requests(readers), nodes(&late_nodes_sorted));
-        prop_assert_eq!(requests_of(&readers.q4.late_orders), nodes(&d_nodes));
+        prop_assert_eq!(requests_of(&readers.q4().late_orders), nodes(&d_nodes));
 
         let counts_after = late_counts(&after);
         let wanted_counts: Vec<_> = late_nodes_sorted
@@ -565,7 +565,7 @@ fn check_q4(
                     .map(|count| (Tup2(node.0, node.1), (), *count))
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.q4.counts.partner()), wanted_counts);
+        prop_assert_eq!(tuples(&readers.q4().counts.partner()), wanted_counts);
 
         let counts_before = late_counts(&before);
         let wanted_before: Vec<_> = d_nodes
@@ -577,7 +577,7 @@ fn check_q4(
             })
             .map(|node| (Tup2(node.0, node.1), (), 1))
             .collect();
-        prop_assert_eq!(tuples(&readers.q4.late_orders.partner()), wanted_before);
+        prop_assert_eq!(tuples(&readers.q4().late_orders.partner()), wanted_before);
 
         let wanted_orders: Vec<_> = orders_of(&after)
             .into_iter()
@@ -749,13 +749,13 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
                 alone_views.collected().unwrap(),
             );
             assert_eq!(
-                reader_state(&readers.q4.counts),
-                reader_state(&alone.q4.counts),
+                reader_state(&readers.q4().counts),
+                reader_state(&alone.q4().counts),
                 "{pass:?}: N+"
             );
             assert_eq!(
-                reader_state(&readers.q4.late_orders),
-                reader_state(&alone.q4.late_orders),
+                reader_state(&readers.q4().late_orders),
+                reader_state(&alone.q4().late_orders),
                 "{pass:?}: D-"
             );
             // `O⁺`: V4's source asks what it asks alone, and the rows of those requests are
@@ -774,9 +774,9 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
                 "{pass:?}: O+ rows"
             );
             // The order only `ΔO` mentions is in `D⁻` and not in `N⁺`.
-            assert!(requests_of(&readers.q4.late_orders).contains(&nodes(&[(5, 50)])[0]));
-            assert!(!requests_of(&readers.q4.counts).contains(&nodes(&[(5, 50)])[0]));
-            assert!(tuples(&readers.q4.late_orders.partner())
+            assert!(requests_of(&readers.q4().late_orders).contains(&nodes(&[(5, 50)])[0]));
+            assert!(!requests_of(&readers.q4().counts).contains(&nodes(&[(5, 50)])[0]));
+            assert!(tuples(&readers.q4().late_orders.partner())
                 .iter()
                 .any(|(node, ..)| *node == Tup2(5, 50)));
         }

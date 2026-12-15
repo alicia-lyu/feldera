@@ -20,7 +20,8 @@
 //!    join may flush after an earlier one has passed every group.
 //!
 //! A transaction maintains a chosen set of the views ([`ViewSet`], user decision of 2026-12-14):
-//! the scan visits only those queries, and the others' parts of the collection are empty. The
+//! [`ColViews::collect`] builds the queries of those views only, so a view outside the set is in
+//! no list and registers no source, and the others' parts of the collection do not exist. The
 //! driver builds its circuit for the same set, so no join reads a part that was not collected.
 //!
 //! The partner reads can check the contract that every key of the circuit's delta is one of their
@@ -37,9 +38,12 @@ use dbsp::{
 
 use crate::{
     col_deltas::{ColDeltas, DrivingDeltas},
-    col_scan::{ColScan, CollectedReaders},
-    col_transaction::ColTransaction,
+    col_scan::{CollectedReaders, SharedReaders},
+    col_transaction::{ColQuery, ColTransaction},
     prefix_custkey_orderkey,
+    q12::Q12Query,
+    q3::ChainQuery,
+    q4::Q4Query,
 };
 
 pub use dbsp::trace::merged_index::{OwnerExpansions, OwnerReads, SessionReads, SourceSnapshot};
@@ -264,9 +268,9 @@ impl ColViews {
 
     /// Reads `Dlt` and `Old` once each and fills the readers of every query in the state's
     /// [`ViewSet`], which are sealed and kept until [`Self::finish`]. The other queries are not
-    /// scanned: their readers and driving deltas are empty. The index is read here, on the calling thread under the merged
-    /// index's read owner, and nowhere else; the caller binds the runtime's buffer cache to this
-    /// thread.
+    /// built: they have no readers, and their driving deltas are empty. The index is read here, on
+    /// the calling thread under the merged index's read owner, and nowhere else; the caller binds
+    /// the runtime's buffer cache to this thread.
     ///
     /// Returns the driving deltas, which leave the state here, and the time spent preparing them.
     /// A second `collect` of one publication errors.
@@ -274,11 +278,32 @@ impl ColViews {
         let views = self.views()?;
         let (collected, driver_reads, driver_expansions) = measure_collection(|| {
             let mut deltas = ColDeltas::new()?;
-            let mut scan = ColScan::new(self.views)?;
-            let scanned = self
-                .transaction
-                .scan(pass, &mut [&mut scan], &mut deltas.sinks())?;
-            Ok::<_, String>((scan.into_collected()?, deltas.into_driving()?, scanned))
+            let mut shared = SharedReaders::new()?;
+            // One line for each query: a query is built, and registers its sources on the shared
+            // readers, only if one of its views is in the set. A further view adds a line.
+            let views = self.views;
+            let mut chain = ChainQuery::serves(views)
+                .then(|| ChainQuery::new(views, &mut shared))
+                .transpose()?;
+            let mut q12 = views
+                .contains(ColView::V12)
+                .then(|| Q12Query::new(&mut shared))
+                .transpose()?;
+            let mut q4 = views
+                .contains(ColView::V4)
+                .then(|| Q4Query::new(&mut shared))
+                .transpose()?;
+            let mut queries: Vec<&mut dyn ColQuery> = Vec::new();
+            queries.extend(chain.as_mut().map(|query| query as &mut dyn ColQuery));
+            queries.extend(q12.as_mut().map(|query| query as &mut dyn ColQuery));
+            queries.extend(q4.as_mut().map(|query| query as &mut dyn ColQuery));
+            let scanned =
+                self.transaction
+                    .scan(pass, &mut queries, &mut shared, &mut deltas.sinks())?;
+            drop(queries);
+            let readers =
+                CollectedReaders::seal(chain, q12.map(Q12Query::into_collected), q4, shared)?;
+            Ok::<_, String>((readers, deltas.into_driving()?, scanned))
         });
         let (readers, driving, scanned) = collected?;
 

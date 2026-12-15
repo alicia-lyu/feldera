@@ -5,45 +5,63 @@
 //! [`TransactionViews`]) and runs the scan ([`ColTransaction::scan`]): one
 //! capture of `Dlt`, one [`ScanSession`] over `Old` and the decoded entries of
 //! `Dlt`, and one build of the driving deltas. What differs per query goes in a
-//! [`ColQuery`]: its readers and its steps at a position
-//! (the hook of the generic routing, for the joins that `route` has no notion
-//! of). A query owns no driving delta: the transaction has one of each relation, built once
-//! ([`crate::col_deltas`]). A query's steps run before its readers route the position, and every
-//! query sees every position in key order; a position's payloads of `Old` are
-//! read and decoded once for all of them (`Position::decoded`).
+//! [`ColQuery`]: its own readers and its steps at a position (the hook of the generic routing,
+//! for the joins that `route` has no notion of). Reads that several queries share are not a
+//! query's: the scan's caller owns them as [`SharedReaders`], and a query registers a request
+//! source on them when it is built. A query owns no driving delta: the transaction has one of each
+//! relation, built once ([`crate::col_deltas`]). Every query sees every position in key order; a
+//! position's payloads of `Old` are read and decoded once for all of them
+//! (`Position::decoded`).
 //!
 //! The order of a scan:
 //!
 //! 1. [`capture`] reads `Dlt` once: the touched groups, each query's requests
-//!    (through its readers), and the decoded entries of the streams that some
-//!    reader drives or reads in the after state.
-//! 2. For each touched group, in key order, every key of `Old` or `Dlt`:
-//!    [`ColQuery::visit`] of each query, then [`ColQuery::finish`] after the last group.
+//!    (through its readers and the shared readers' sources), and the decoded entries of the
+//!    streams that some reader drives or reads in the after state.
+//! 2. For each touched group, in key order, every key of `Old` or `Dlt`: [`ColQuery::steps`] of
+//!    every query, then one [`route`] of the position over every query's stored readers and the
+//!    shared readers. [`ColQuery::finish`] follows the last group.
 //! 3. [`build_deltas`] consumes the decoded entries into the transaction's driving deltas.
 //!
-//! Q3, Q12, and Q4 are the queries so far ([`crate::q3`], [`crate::q12`], [`crate::q4`]).
+//! Routing follows all the steps of a position because a hook may add a request that the
+//! routing then honors. A hook requests at an entry's own position, and the entries a request
+//! asks for come later in key order: the chain's `ΔJ` is requested at an order and asks for that
+//! order's lines, which follow it. A request therefore never has to reach a reader at the
+//! position that made it, so the order among the queries' steps does not matter either.
+//!
+//! The chain (V3 and V10), Q12, and Q4 are the queries so far ([`crate::q3`], [`crate::q12`],
+//! [`crate::q4`]).
 
 use std::time::{Duration, Instant};
 
 use dbsp::trace::merged_index::{
-    build_deltas, capture, DeltaReader, DeltaSink, Pass, Position, ScanSession, SessionCounts,
-    TransactionViews,
+    build_deltas, capture, route, DeltaReader, DeltaSink, Pass, Position, ScanSession,
+    SessionCounts, StoredReader, TransactionViews,
 };
 
-use crate::CustomerOrdersLineitemDefinition as Definition;
+use crate::{col_scan::SharedReaders, CustomerOrdersLineitemDefinition as Definition};
 
 /// What one query adds to the one scan of a COL transaction.
 pub trait ColQuery {
-    /// The query's readers, for the capture of `Dlt`: they note their requests,
-    /// and tell which streams of `Dlt` to decode.
+    /// The query's own readers (not the shared ones), for the capture of `Dlt`: they note their
+    /// requests, and tell which streams of `Dlt` to decode.
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>>;
+
+    /// The query's own readers of stored rows, which the scan routes at every position. A reader
+    /// whose rows the hook builds is not listed.
+    fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>>;
 
     /// A touched group begins; `prefix` is its group prefix.
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String>;
 
-    /// A position of the group: a key of `Old`, of `Dlt`, or of both. The query
-    /// takes its own steps, then routes the position to its readers.
-    fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String>;
+    /// A position of the group: a key of `Old`, of `Dlt`, or of both. The query takes its own
+    /// steps, which may request from the shared readers (`shared`). It does not route: the scan
+    /// routes the position once, after every query's steps.
+    fn steps(
+        &mut self,
+        position: &mut Position<'_, '_, Definition>,
+        shared: &mut SharedReaders,
+    ) -> Result<(), String>;
 
     /// The scan is over: no position follows. A query that acts at the end of a group of
     /// positions (Q4's order, which ends after its last line) closes the last one here. Most
@@ -92,13 +110,15 @@ impl<C> ColTransaction<C> {
 
     /// Scans the published transaction once for every query in `queries`, on
     /// this thread, and builds the driving deltas `deltas` from `Dlt`'s decoded entries (the
-    /// transaction's one `ΔC`, `ΔO`, and `ΔL`, [`crate::col_deltas`]). The caller reads the
-    /// queries' readers out afterwards, and measures the read owners around the call
+    /// transaction's one `ΔC`, `ΔO`, and `ΔL`, [`crate::col_deltas`]). `shared` holds the readers
+    /// that the queries share, whose sources the queries registered when they were built. The
+    /// caller reads the readers out afterwards, and measures the read owners around the call
     /// ([`dbsp::trace::merged_index::measure_collection`]).
     pub fn scan(
         &self,
         pass: Pass,
         queries: &mut [&mut dyn ColQuery],
+        shared: &mut SharedReaders,
         deltas: &mut [&mut dyn DeltaSink<Definition>],
     ) -> Result<ScanOutcome, String> {
         let published = self.views.published()?;
@@ -109,6 +129,7 @@ impl<C> ColTransaction<C> {
             for query in queries.iter_mut() {
                 readers.extend(query.readers());
             }
+            readers.extend(shared.capture_readers());
             capture::<Definition>(&published.dlt, &mut readers)?
         };
         let mut delta_preparation = capture_started.elapsed();
@@ -127,8 +148,14 @@ impl<C> ColTransaction<C> {
                 {
                     let mut position = Position::at(&mut session);
                     for query in queries.iter_mut() {
-                        query.visit(&mut position)?;
+                        query.steps(&mut position, shared)?;
                     }
+                    let mut stored: Vec<&mut dyn StoredReader<Definition>> = Vec::new();
+                    for query in queries.iter_mut() {
+                        stored.extend(query.stored_readers());
+                    }
+                    stored.extend(shared.stored_readers());
+                    route(&mut position, &mut stored)?;
                 }
                 session.step();
             }

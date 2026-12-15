@@ -50,7 +50,7 @@
 //!
 //! The state of the `EXISTS` operator is the late-line counts of an order, which are known only
 //! after its last line. The chain's hook acts at a parent, before its children. Q4's acts at both
-//! ends of an order ([`Q4Hook::step`]):
+//! ends of an order ([`Q4Query::steps`]):
 //!
 //! - At an order position it closes the previous order, and opens this one if `N⁺` requests it or
 //!   `Dlt` has an order row there (`ΔO`). It requests the order for `D⁻`.
@@ -69,7 +69,7 @@ use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
         DeltaReader, DrivingDelta, MergedIndexDefinition, PartnerState, Position, Reader,
-        ReaderDefinition, RequestSource, SealedReader,
+        ReaderDefinition, RequestSource, SealedReader, SourceId, StoredReader,
     },
     typed_batch::SpineSnapshot,
     utils::Tup2,
@@ -79,7 +79,8 @@ use feldera_sqllib::{Date, SqlString};
 
 use super::{
     col_deltas::{unfold_line_row, LineRow},
-    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector},
+    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector, SharedReaders},
+    col_transaction::ColQuery,
     col_views::{order_request, ColViews, NamedReaderCounts},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
@@ -193,26 +194,25 @@ struct OpenOrder {
     late_after: i64,
 }
 
-/// Q4's part of COL's scan: its two readers and the hook that counts each order's late lines.
-/// Its third read, `O⁺`, is a shared reader that [`crate::col_scan::ColScan`] owns.
-pub(crate) struct Q4Hook {
+/// Q4 as a query of COL's scan: its two readers and the hook that counts each order's late lines.
+/// Its third read, `O⁺`, is a shared reader, on which Q4 registers [`LateLines`] when it is built.
+pub(crate) struct Q4Query {
     counts: Reader<LateLineCountsAfter>,
     late_orders: Reader<LateOrdersBefore>,
+    /// [`LateLines`] on the shared `O⁺`.
+    orders_source: SourceId,
     open: Option<OpenOrder>,
 }
 
-impl Q4Hook {
-    pub(crate) fn new() -> Result<Self, String> {
+impl Q4Query {
+    /// Registers V4's source on `shared`'s `O⁺`.
+    pub(crate) fn new(shared: &mut SharedReaders) -> Result<Self, String> {
         Ok(Self {
             counts: Reader::new()?,
             late_orders: Reader::new()?,
+            orders_source: shared.orders_after.add_source::<LateLines>()?,
             open: None,
         })
-    }
-
-    /// The reader that notes requests in the capture of `Dlt`: `N⁺`.
-    pub(crate) fn capture_reader(&mut self) -> &mut dyn DeltaReader<Definition> {
-        &mut self.counts
     }
 
     /// Seals the readers.
@@ -223,6 +223,7 @@ impl Q4Hook {
         Ok(Q4Readers {
             counts: self.counts.into_sealed()?,
             late_orders: self.late_orders.into_sealed()?,
+            orders_source: self.orders_source,
         })
     }
 
@@ -302,17 +303,29 @@ impl Q4Hook {
     }
 }
 
-impl Q4Hook {
+impl ColQuery for Q4Query {
+    /// `N⁺` notes requests in the capture of `Dlt`; `D⁻`'s requests come from the hook.
+    fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
+        vec![&mut self.counts]
+    }
+
+    /// Both readers' rows are built by the hook, so the routing has none to fill.
+    fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
+        Vec::new()
+    }
+
     /// A new group ends the last order of the previous one.
-    pub(crate) fn enter_group(&mut self) -> Result<(), String> {
+    fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {
         self.close_order()
     }
 
     /// The hook's step at a position, before the routing. An order closes the one before it and
-    /// may open; a line of an open order is counted; a customer needs no step.
-    pub(crate) fn step(
+    /// may open; a line of an open order is counted; a customer needs no step. The hook reads and
+    /// requests only its own readers, so the shared ones are untouched.
+    fn steps(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
+        _shared: &mut SharedReaders,
     ) -> Result<(), String> {
         let stream = *position
             .key()
@@ -329,7 +342,7 @@ impl Q4Hook {
     }
 
     /// The last order of the scan ends here.
-    pub(crate) fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self) -> Result<(), String> {
         self.close_order()
     }
 }
@@ -338,6 +351,8 @@ impl Q4Hook {
 pub(crate) struct Q4Readers {
     pub(crate) counts: SealedReader<LateLineCountsAfter>,
     pub(crate) late_orders: SealedReader<LateOrdersBefore>,
+    /// V4's source on the shared `O⁺`, to read its requests apart.
+    pub(crate) orders_source: SourceId,
 }
 
 impl Q4Readers {
@@ -360,7 +375,7 @@ impl ColViews {
         delta: &SpineSnapshot<NodeVector>,
     ) -> Result<SpineSnapshot<NodeVector>, String> {
         self.transaction.views().partner(
-            |readers| &readers.q4.counts,
+            |readers| &readers.q4().counts,
             delta,
             order_request,
             "Q4 N⁺",
@@ -374,7 +389,7 @@ impl ColViews {
         keys: &dbsp::mono::UpsertedKeys<'_, OrderNode>,
     ) -> Result<SpineSnapshot<NodeVector>, String> {
         self.transaction.views().partner_for_keys(
-            |readers| &readers.q4.late_orders,
+            |readers| &readers.q4().late_orders,
             || keys.iter().cloned().collect(),
             order_request,
             "Q4 D⁻ at the aggregate's groups",
@@ -387,7 +402,7 @@ impl ColViews {
         delta: &SpineSnapshot<OrdersByNodeVector>,
     ) -> Result<SpineSnapshot<NodeVector>, String> {
         self.transaction.views().partner(
-            |readers| &readers.q4.late_orders,
+            |readers| &readers.q4().late_orders,
             delta,
             order_request,
             "Q4 D⁻",

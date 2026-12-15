@@ -63,7 +63,7 @@ The chain's `C⁺` and `O⁻`, and V4's `N⁺` and `D⁻`, have no second consum
 
 ## The view set
 
-A source, a predicate, or a pipeline consumer whose view is outside the build's view set ([decisions.md](decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set)) contributes nothing. The OR of the predicates and the union of the requests cover only the built views.
+A source, a predicate, or a pipeline consumer whose view is outside the build's view set ([decisions.md](decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set)) contributes nothing. A source of a view outside the set is never registered: each view's query registers its sources when it is built, and a query of a view outside the set is not built, so a shared reader has exactly the sources of the built views (there are no disabled sources). The OR of the predicates and the union of the requests cover only the built views, and the circuit's gate and the chain's line sources come from one list of the built consumers.
 
 The union of columns is static, so it does not narrow for a subset. Native's view tables in `q3.sql` do not narrow either, so both modes carry the same caveat. When a view's marginal cost comes from the full set against the set without it, the views that remain still carry the dropped view's columns.
 

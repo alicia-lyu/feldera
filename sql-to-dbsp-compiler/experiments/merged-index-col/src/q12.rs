@@ -10,7 +10,7 @@
 //! Each term needs one partner read, but Q12 owns no reader. The two reads are shared with the
 //! other views that read the same relation in the same state ([`crate::col_scan`], the sharing
 //! rule of [view-sharing.md](../../../docs/design/merged-index/view-sharing.md)), and Q12 is a
-//! consumer of each, a request source:
+//! consumer of each, a request source that [`Q12Query`] registers when V12 is built:
 //!
 //! | Shared reader | Q12's source | Requests of | Q12 needs |
 //! | --- | --- | --- | --- |
@@ -25,11 +25,14 @@
 //! below its join ([`join_lineitems_orders`]).
 //!
 //! Q12 adds no seeks: every group it touches is a group `Dlt` touches, and its sources add
-//! requests only at positions the scan already visits.
+//! requests only at positions the scan already visits. It has no hook either, so [`Q12Query`]
+//! takes no step.
 
 use dbsp::{
     circuit::RootCircuit,
-    trace::merged_index::{DrivingDelta, RequestSource},
+    trace::merged_index::{
+        DeltaReader, DrivingDelta, Position, RequestSource, SourceId, StoredReader,
+    },
     utils::Tup2,
     DBData, OrdZSet, Stream,
 };
@@ -37,8 +40,9 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlString};
 
 use super::{
-    col_deltas::{unfold_line_row, LineRow},
-    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector},
+    col_deltas::{unfold_line_row, LineRow, OrdersDriving},
+    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector, SharedReaders},
+    col_transaction::ColQuery,
     col_views::ColViews,
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER,
@@ -72,6 +76,60 @@ impl RequestSource for PassingLines {
         payload: &Payload,
     ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
         unfold_line_row(key, payload)
+    }
+}
+
+/// Where Q12's two sources sit on the shared readers, to read its requests apart from the other
+/// consumers'.
+#[derive(Clone, Copy)]
+pub(crate) struct Q12Sources {
+    /// [`PassingLines`] on `O⁺`.
+    pub(crate) orders: SourceId,
+    /// [`OrdersDriving`] on `L⁻`.
+    pub(crate) lines: SourceId,
+}
+
+/// Q12 as a query of COL's scan: two sources on the shared readers, and no reader or hook of its
+/// own.
+pub(crate) struct Q12Query {
+    sources: Q12Sources,
+}
+
+impl Q12Query {
+    /// Registers V12's sources on `shared`.
+    pub(crate) fn new(shared: &mut SharedReaders) -> Result<Self, String> {
+        Ok(Self {
+            sources: Q12Sources {
+                orders: shared.orders_after.add_source::<PassingLines>()?,
+                lines: shared.lines_before.add_source::<OrdersDriving>()?,
+            },
+        })
+    }
+
+    pub(crate) fn into_collected(self) -> Q12Sources {
+        self.sources
+    }
+}
+
+impl ColQuery for Q12Query {
+    fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
+        Vec::new()
+    }
+
+    fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
+        Vec::new()
+    }
+
+    fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn steps(
+        &mut self,
+        _position: &mut Position<'_, '_, Definition>,
+        _shared: &mut SharedReaders,
+    ) -> Result<(), String> {
+        Ok(())
     }
 }
 

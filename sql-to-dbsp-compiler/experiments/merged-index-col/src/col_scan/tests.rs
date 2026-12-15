@@ -3,7 +3,7 @@
 //! Before view sharing, V12, V4 and the chain each had a reader of their own: V12's and V4's `O⁺`,
 //! V12's and the chain's `L⁻`. This module keeps those definitions as the oracle. Each shared
 //! reader must keep exactly the union of the rows that the separate readers kept, and each
-//! source must request what its view's reader requested. The oracle runs as a second query of a
+//! source must request what its view's reader requested. The oracle runs as the one query of a
 //! scan of its own over the same transaction, with the chain's `L⁻` fed the requests of the
 //! shared scan's chain source (the hook's `ΔJ`, which is not a stream).
 
@@ -13,8 +13,8 @@ use dbsp::{
     dynamic::DynData,
     trace::{
         merged_index::{
-            route, DeltaReader, DrivingDelta, MergedIndexBatch, PartnerState, Pass, Position,
-            Reader, ReaderDefinition, SealedReader, StoredReader,
+            DeltaReader, DrivingDelta, MergedIndexBatch, PartnerState, Pass, Position, Reader,
+            ReaderDefinition, SealedReader, StoredReader,
         },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
@@ -26,7 +26,7 @@ use feldera_sqllib::{Date, SqlDecimal, SqlString};
 use super::*;
 use crate::{
     build_batch,
-    col_transaction::ColTransaction,
+    col_transaction::{ColQuery, ColTransaction},
     col_views::SourceSnapshot,
     narrow::{
         q12_lines_requests, q12_orders_requests, q4_orders_requests, restrict_to_requests, rows,
@@ -243,11 +243,24 @@ impl ColQuery for Oracle {
         ]
     }
 
+    fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
+        vec![
+            &mut self.q12_orders,
+            &mut self.q4_orders,
+            &mut self.q12_lines,
+            &mut self.chain_lines,
+        ]
+    }
+
     fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {
         Ok(())
     }
 
-    fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
+    fn steps(
+        &mut self,
+        position: &mut Position<'_, '_, Definition>,
+        _shared: &mut SharedReaders,
+    ) -> Result<(), String> {
         let folded = position
             .key()
             .ok_or("a routed position has a key")?
@@ -260,13 +273,7 @@ impl ColQuery for Oracle {
                 }
             }
         }
-        let stored: &mut [&mut dyn StoredReader<Definition>] = &mut [
-            &mut self.q12_orders,
-            &mut self.q4_orders,
-            &mut self.q12_lines,
-            &mut self.chain_lines,
-        ];
-        route(position, stored)
+        Ok(())
     }
 }
 
@@ -412,7 +419,10 @@ fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
             .publish(source(old.clone()), run(dlt.clone()))
             .unwrap();
         let mut oracle = Oracle::new(chain_requests.iter().cloned().collect());
-        transaction.scan(pass, &mut [&mut oracle], &mut []).unwrap();
+        let mut no_shared_readers = SharedReaders::new().unwrap();
+        transaction
+            .scan(pass, &mut [&mut oracle], &mut no_shared_readers, &mut [])
+            .unwrap();
         let (q12_orders, q4_orders, q12_lines, chain_lines) = (
             oracle.q12_orders.into_sealed().unwrap(),
             oracle.q4_orders.into_sealed().unwrap(),

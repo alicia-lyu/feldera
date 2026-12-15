@@ -7,8 +7,8 @@ use dbsp::{
     dynamic::DynData,
     trace::{
         merged_index::{
-            DeltaReader, DrivingDelta, MergedIndexBatch, Pass, Position, RequestSource,
-            SharedReader, SourceId,
+            DeltaReader, DrivingDelta, MergedIndexBatch, Pass, Position, RequestSource, SourceId,
+            StoredReader,
         },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
@@ -21,7 +21,7 @@ use super::*;
 use crate::{
     build_batch,
     col_deltas::{unfold_line_row, LineRow, LinesDriving},
-    col_scan::{ChainJoin, LinesBeforePartner},
+    col_scan::{ChainJoin, SharedReaders},
     col_transaction::{ColQuery, ColTransaction},
     col_views::SourceSnapshot,
     q3::ChainColumnsCol,
@@ -56,21 +56,18 @@ impl RequestSource for ExpensiveLines {
     }
 }
 
-/// A COL query that is only the chain, with the shared `L⁻` that the chain's steps request.
+/// A COL query that is only the chain, with its source on the shared `L⁻` that the chain's steps
+/// request.
 struct ChainOnly {
     chain: ColumnChain<ChainColumnsCol>,
-    lines: SharedReader<LinesBeforePartner>,
     lines_source: SourceId,
 }
 
 impl ChainOnly {
-    fn new() -> Self {
-        let mut lines = SharedReader::new().unwrap();
-        let lines_source = lines.add_source::<ChainJoin>(true).unwrap();
+    fn new(shared: &mut SharedReaders) -> Self {
         Self {
             chain: ColumnChain::new().unwrap(),
-            lines,
-            lines_source,
+            lines_source: shared.lines_before.add_source::<ChainJoin>().unwrap(),
         }
     }
 }
@@ -80,15 +77,21 @@ impl ColQuery for ChainOnly {
         self.chain.capture_readers()
     }
 
+    fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
+        self.chain.stored_readers().into_iter().collect()
+    }
+
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
         self.chain.enter_group(prefix)
     }
 
-    fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
+    fn steps(
+        &mut self,
+        position: &mut Position<'_, '_, Definition>,
+        shared: &mut SharedReaders,
+    ) -> Result<(), String> {
         self.chain
-            .steps(position, self.lines.source_mut(self.lines_source))?;
-        let [customers, orders] = self.chain.stored_readers();
-        dbsp::trace::merged_index::route(position, &mut [customers, orders, &mut self.lines])
+            .steps(position, shared.lines_before.source_mut(self.lines_source))
     }
 }
 
@@ -161,21 +164,21 @@ fn requested_orders(cheap: i128, dear: i128, consumers: Consumers) -> Vec<Vec<u8
             run(vec![line(1, 10, 1, cheap), line(1, 20, 1, dear)]),
         )
         .unwrap();
-    let mut query = ChainOnly::new();
-    let unfiltered = query
-        .chain
-        .add_line_source::<LinesDriving>(consumers.unfiltered)
-        .unwrap();
-    let expensive = query
-        .chain
-        .add_line_source::<ExpensiveLines>(consumers.expensive)
-        .unwrap();
+    let mut shared = SharedReaders::new().unwrap();
+    let mut query = ChainOnly::new(&mut shared);
+    // A consumer outside the build adds no source.
+    let unfiltered = consumers
+        .unfiltered
+        .then(|| query.chain.add_line_source::<LinesDriving>().unwrap());
+    let expensive = consumers
+        .expensive
+        .then(|| query.chain.add_line_source::<ExpensiveLines>().unwrap());
     transaction
-        .scan(Pass::Seek, &mut [&mut query], &mut [])
+        .scan(Pass::Seek, &mut [&mut query], &mut shared, &mut [])
         .unwrap();
     let readers = query.chain.into_collected().unwrap();
     // Each source's requests are a subset of the reader's: the union is what the scan keeps.
-    let of = |id| -> Vec<Vec<u8>> {
+    let of = |id: SourceId| -> Vec<Vec<u8>> {
         readers
             .joined
             .requests_of(id)
@@ -183,8 +186,11 @@ fn requested_orders(cheap: i128, dear: i128, consumers: Consumers) -> Vec<Vec<u8
             .map(<[u8]>::to_vec)
             .collect()
     };
-    let (by_unfiltered, by_expensive) = (of(unfiltered), of(expensive));
-    let mut union: Vec<Vec<u8>> = by_unfiltered.into_iter().chain(by_expensive).collect();
+    let mut union: Vec<Vec<u8>> = [unfiltered, expensive]
+        .into_iter()
+        .flatten()
+        .flat_map(of)
+        .collect();
     union.sort();
     union.dedup();
     union
@@ -237,7 +243,7 @@ fn an_order_requests_once_if_any_line_passes_and_never_if_none_does() {
 }
 
 /// The gate is the OR of the built consumers: with the consumer that has no predicate built,
-/// the predicate adds nothing, and a built-but-disabled source asks for nothing.
+/// the predicate adds nothing, and with no consumer built nothing is requested.
 #[test]
 fn the_gate_is_the_or_of_the_built_consumers() {
     let both = requested_orders(500, 5000, BOTH);

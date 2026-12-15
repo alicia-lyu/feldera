@@ -66,18 +66,18 @@ pub(crate) fn chain_lines_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
     source_requests(
         readers
             .lines_before
-            .requests_of(readers.sources.lines_chain),
+            .requests_of(readers.chain().lines_source),
     )
 }
 
 /// The requests of V12's source on `O⁺` and on `L⁻`, and the shared partner batches as V12 reads
 /// them. In a state of V12 alone the partner batches hold only V12's rows.
 pub(crate) fn q12_orders_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(readers.orders_after.requests_of(readers.sources.orders_v12))
+    source_requests(readers.orders_after.requests_of(readers.q12().orders))
 }
 
 pub(crate) fn q12_lines_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(readers.lines_before.requests_of(readers.sources.lines_v12))
+    source_requests(readers.lines_before.requests_of(readers.q12().lines))
 }
 
 pub(crate) fn q12_orders_partner(
@@ -96,7 +96,7 @@ pub(crate) fn q12_lines_partner(readers: &CollectedReaders) -> SpineSnapshot<Q12
 
 /// The requests of V4's source on `O⁺`.
 pub(crate) fn q4_orders_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(readers.orders_after.requests_of(readers.sources.orders_v4))
+    source_requests(readers.orders_after.requests_of(readers.q4().orders_source))
 }
 
 fn source_requests(requests: &dbsp::trace::merged_index::Requests) -> Vec<Vec<u8>> {

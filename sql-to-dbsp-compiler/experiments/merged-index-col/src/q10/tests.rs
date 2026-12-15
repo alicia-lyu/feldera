@@ -312,21 +312,24 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
         // `J⁺` requests the nodes of the returned lines of `ΔL`: line 3 of (1, 10), and line 1 of
         // (2, 20), whose old row was returned. The entries that are not returned (line 4 of
         // (1, 10) and line 2 of (2, 20)) make no request, and are counted as filtered.
-        assert_eq!(readers.chain.joined_requests(), nodes(&[(1, 10), (2, 20)]));
-        let counts = readers.chain.joined.counts();
+        assert_eq!(
+            readers.chain().joined_requests(),
+            nodes(&[(1, 10), (2, 20)])
+        );
+        let counts = readers.chain().joined.counts();
         assert_eq!(counts.requests, 2);
         assert_eq!(counts.entries_filtered, 2);
         // `ΔC` is customer 2's rename, so `O⁻` reads customer 2's orders, and `ΔJ` is at (2, 20),
         // so `L⁻` reads its lines. No `ΔO` exists, so `C⁺` requests nothing.
-        assert!(requests_of(&readers.chain.customers).is_empty());
+        assert!(requests_of(&readers.chain().customers).is_empty());
         assert_eq!(
-            requests_of(&readers.chain.orders),
+            requests_of(&readers.chain().orders),
             vec![crate::prefix_custkey(2)]
         );
         assert_eq!(chain_lines_requests(readers), nodes(&[(2, 20)]));
         assert_eq!(
             tuples(&narrow_snapshot(
-                &readers.chain.orders.partner(),
+                &readers.chain().orders.partner(),
                 |key, value| (*key, Tup2(value.0, value.1))
             )),
             vec![(Tup1(2), Tup2(20, Date::from_days(200)), 1)]
@@ -343,7 +346,7 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
         // unchanged row, and customer 2 renamed.
         assert_eq!(
             tuples(&narrow_snapshot(
-                &readers.chain.joined.partner(),
+                &readers.chain().joined.partner(),
                 |key, value| (*key, q10_joined(value))
             )),
             vec![
@@ -425,7 +428,11 @@ fn the_gate_on_j_plus_is_the_or_of_the_built_consumers_under_each_view_set() {
         let requested = {
             let collected = state.views().unwrap();
             // A view set with neither view does not scan the chain: its readers are empty.
-            collected.collected().unwrap().chain.joined_requests()
+            collected
+                .collected()
+                .unwrap()
+                .chain_readers()
+                .map_or_else(Vec::new, |chain| chain.joined_requests())
         };
         let expected = match (v3, v10) {
             (false, false) => nodes(&[]),
@@ -439,6 +446,23 @@ fn the_gate_on_j_plus_is_the_or_of_the_built_consumers_under_each_view_set() {
         if let Some(gate) = gate {
             assert!(gate(&crate::narrow::q10_line_to_row("R")));
             assert!(!gate(&crate::narrow::q10_line_to_row("N")));
+        }
+        // The chain's sources and the circuit's gate come from one list of built consumers: a
+        // chain built for the set gates as the circuit does, and no chain is built without V3
+        // or V10.
+        assert_eq!(crate::q3::ChainQuery::serves(views), v3 || v10);
+        if v3 || v10 {
+            let mut shared = crate::col_scan::SharedReaders::new().unwrap();
+            let chain = crate::q3::ChainQuery::new(views, &mut shared).unwrap();
+            assert_eq!(chain.line_gate().is_some(), gate.is_some());
+            for flag in ["R", "N"] {
+                let line = crate::narrow::q10_line_to_row(flag);
+                assert_eq!(
+                    chain.line_gate().is_none_or(|chain_gate| chain_gate(&line)),
+                    gate.is_none_or(|gate| gate(&line)),
+                    "V3: {v3}, V10: {v10}, flag {flag}"
+                );
+            }
         }
         state.finish().unwrap();
     }

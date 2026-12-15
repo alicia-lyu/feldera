@@ -8,8 +8,8 @@
 //! steps that build `J⁺` and `ΔJ`. `L⁻` is not the chain's: other views read the same lines
 //! of an order, so it is a shared reader that the scan owns, and the chain's steps put `ΔJ`'s
 //! requests into one source of it ([`crate::col_scan`]). The generic routing has no notion of a
-//! join, so a query's hook ([`ColQuery::visit`](crate::col_transaction::ColQuery::visit)) calls
-//! [`ColumnChain::steps`] and then routes the readers of its own.
+//! join, so a query's hook ([`ColQuery::steps`](crate::col_transaction::ColQuery::steps)) calls
+//! [`ColumnChain::steps`], and the scan then routes the chain's stored readers with the rest.
 //!
 //! The chain differs between queries only in the columns it projects, so a query supplies one
 //! [`ChainColumns`]. The views that run the chain share one instance with the union of their
@@ -17,7 +17,7 @@
 //! ../../../docs/design/merged-index/view-sharing.md)).
 //!
 //! The line predicates are not the chain's but its consumers'. `J⁺` is a [`SharedReader`] with one
-//! request source for each consumer of the chain, added with
+//! request source for each built consumer of the chain, added with
 //! [`ColumnChain::add_line_source`]: a source with a predicate σ on the line items (V10's
 //! `l_returnflag = 'R'`) asks for the order of a line that passes only, as Q12's request filter
 //! gates `O⁺`'s, and a source with none asks for every line's order. The chain's gate is the union
@@ -261,12 +261,11 @@ impl<S: ChainColumns> ColumnChain<S> {
 
     /// Adds a consumer of the chain, whose line predicate `L` decides which lines of `ΔL` make
     /// `J⁺` request their order (`L` is a [`RequestSource`] driven by the Lineitem stream). A
-    /// consumer outside the build's view set is added disabled, so it asks for nothing.
+    /// consumer outside the build's view set adds no source.
     pub fn add_line_source<L: RequestSource<Index = Definition>>(
         &mut self,
-        enabled: bool,
     ) -> Result<SourceId, String> {
-        self.joined.add_source::<L>(enabled)
+        self.joined.add_source::<L>()
     }
 
     /// The readers that note requests in the capture of `Dlt`: `C⁺`, `O⁻`, and each source of

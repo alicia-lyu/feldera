@@ -739,27 +739,27 @@ fn the_shared_scans_readers_equal_each_views_separate_collection() {
             );
             // The chain's readers are the chain's alone, and its source of `L⁻` asks the same.
             assert_eq!(
-                reader_state(&shared.chain.customers),
-                reader_state(&chain_alone.chain.customers)
+                reader_state(&shared.chain().customers),
+                reader_state(&chain_alone.chain().customers)
             );
             assert_eq!(
-                reader_state(&shared.chain.orders),
-                reader_state(&chain_alone.chain.orders)
+                reader_state(&shared.chain().orders),
+                reader_state(&chain_alone.chain().orders)
             );
             assert_eq!(
                 (
-                    shared.chain.joined_requests(),
-                    tuples(&shared.chain.joined.partner())
+                    shared.chain().joined_requests(),
+                    tuples(&shared.chain().joined.partner())
                 ),
                 (
-                    chain_alone.chain.joined_requests(),
-                    tuples(&chain_alone.chain.joined.partner())
+                    chain_alone.chain().joined_requests(),
+                    tuples(&chain_alone.chain().joined.partner())
                 )
             );
             let chain_requests = |readers: &crate::col_scan::CollectedReaders| -> Vec<Vec<u8>> {
                 readers
                     .lines_before
-                    .requests_of(readers.sources.lines_chain)
+                    .requests_of(readers.chain().lines_source)
                     .iter()
                     .map(<[u8]>::to_vec)
                     .collect()

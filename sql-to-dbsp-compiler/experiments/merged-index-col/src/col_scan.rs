@@ -1,30 +1,33 @@
-//! The one query of COL's scan, with the partner reads that its views share.
+//! The partner reads that COL's views share, and the readers of one transaction, sealed.
 //!
 //! Views that read the same relation in the same state through the same node make one partner
 //! read, not one each ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)).
 //! The partner side of such a read, the rows it keeps, is shared; the request side is a list of
-//! sources, one for each consumer, so that a consumer outside the build's view set asks for
-//! nothing. COL has two shared reads and the chain's `J⁺`, which has only a request side to
-//! share:
+//! sources, one for each consumer that is built. COL has two shared reads and the chain's `J⁺`,
+//! which has only a request side to share:
 //!
 //! | Shared reader | Partner side | Sources (consumer: driving delta) |
 //! | --- | --- | --- |
 //! | `O⁺` ([`OrdersAfterPartner`]) | the orders after the transaction, at depth 2, `(o_orderdate, o_orderpriority)` | V12: the lines of `ΔL` that pass σ ([`PassingLines`](crate::q12::PassingLines)); V4: its late lines ([`LateLines`](crate::q4::LateLines)) |
-//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, at depth 2, every column the views read | the chain: `ΔJ`, requested by its hook ([`ChainJoin`]); V12: `ΔO` ([`OrdersDriving`]) |
+//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, at depth 2, every column the views read | the chain: `ΔJ`, requested by its hook ([`ChainJoin`]); V12: `ΔO` ([`OrdersDriving`](crate::col_deltas::OrdersDriving)) |
 //!
 //! The chain's `C⁺`, `O⁻` and `J⁺` ([`crate::col_chain`]) and Q4's `N⁺` and `D⁻` ([`crate::q4`])
-//! are hook-built or have one consumer, so they stay unshared.
+//! are hook-built or have one consumer, so they stay with their query.
 //!
-//! [`ColScan`] is the one [`ColQuery`] of a COL transaction. It owns the chain, Q4's hook, and the
-//! two shared readers, because the chain's hook puts requests into `L⁻` and the routing fills
-//! every reader at every position. The view set decides which parts run: the chain's steps and
-//! readers when V3 or V10 is built, Q4's hook when V4 is, and a shared reader's sources enabled by
-//! their consumers' views. A part that does not run asks for no request, so its readers stay empty.
+//! [`SharedReaders`] holds the two shared readers for one transaction. Each query that reads one
+//! registers its source when it is built ([`crate::q3::ChainQuery`], [`crate::q12::Q12Query`],
+//! [`crate::q4::Q4Query`]), so a reader has exactly the sources of the built views, and a view
+//! outside the set adds nothing. A further view whose read an existing shared reader serves adds
+//! its source there; a read nobody shares adds a field.
+//!
+//! [`ColViews::collect`] builds the list of queries from the view set and lets
+//! [`ColTransaction::scan`](crate::col_transaction::ColTransaction::scan) run them over the shared
+//! readers; [`CollectedReaders`] is what the scan leaves, sealed for the joins.
 
 use dbsp::{
     trace::merged_index::{
-        route, DeltaReader, DrivingDelta, PartnerDefinition, PartnerState, Position, RequestSource,
-        SealedSharedReader, SharedReader, SourceId, StoredReader,
+        DeltaReader, DrivingDelta, PartnerDefinition, PartnerState, RequestSource,
+        SealedSharedReader, SharedReader, StoredReader,
     },
     typed_batch::SpineSnapshot,
     utils::Tup2,
@@ -33,13 +36,11 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlString};
 
 use super::{
-    col_chain::ColumnChain,
-    col_deltas::{line_columns, line_row, LineRow, OrdersDriving},
-    col_transaction::ColQuery,
+    col_deltas::{line_columns, line_row, LineRow},
     col_views::{order_request, ColView, ColViews, NamedReaderCounts, ViewSet},
-    q12::PassingLines,
-    q3::{new_chain, ChainColumnsCol, ChainReaders},
-    q4::{LateLines, Q4Hook, Q4Readers},
+    q12::Q12Sources,
+    q3::{ChainQuery, ChainReaders},
+    q4::{Q4Query, Q4Readers},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
@@ -114,78 +115,30 @@ impl RequestSource for ChainJoin {
     const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
 }
 
-// ---- The scan ----
+// ---- The shared readers of one transaction ----
 
-/// The sources of the two shared readers, to read each consumer's requests apart.
-#[derive(Clone, Copy)]
-pub(crate) struct SharedSources {
-    pub(crate) orders_v12: SourceId,
-    pub(crate) orders_v4: SourceId,
-    pub(crate) lines_chain: SourceId,
-    pub(crate) lines_v12: SourceId,
+/// The two readers that more than one view shares, for one transaction. The scan's caller owns
+/// them, and each query registers its request sources when it is built, so a source exists only
+/// for a built view.
+pub struct SharedReaders {
+    /// `O⁺`: the orders after the transaction.
+    pub orders_after: SharedReader<OrdersAfterPartner>,
+    /// `L⁻`: the lines before the transaction.
+    pub lines_before: SharedReader<LinesBeforePartner>,
 }
 
-/// The one query of a COL transaction: the chain of V3 and V10, Q4's hook, and the shared readers
-/// of V12 and V4 (and the chain), run for the views of a [`ViewSet`].
-pub(crate) struct ColScan {
-    run_chain: bool,
-    run_q4: bool,
-    chain: ColumnChain<ChainColumnsCol>,
-    chain_line_sources: [SourceId; 2],
-    q4: Q4Hook,
-    orders_after: SharedReader<OrdersAfterPartner>,
-    lines_before: SharedReader<LinesBeforePartner>,
-    sources: SharedSources,
-}
-
-impl ColScan {
-    pub(crate) fn new(views: ViewSet) -> Result<Self, String> {
-        let (chain, chain_line_sources) = new_chain(views)?;
-        let run_chain = views.contains(ColView::V3) || views.contains(ColView::V10);
-        let mut orders_after = SharedReader::new()?;
-        let mut lines_before = SharedReader::new()?;
-        let sources = SharedSources {
-            orders_v12: orders_after.add_source::<PassingLines>(views.contains(ColView::V12))?,
-            orders_v4: orders_after.add_source::<LateLines>(views.contains(ColView::V4))?,
-            lines_chain: lines_before.add_source::<ChainJoin>(run_chain)?,
-            lines_v12: lines_before.add_source::<OrdersDriving>(views.contains(ColView::V12))?,
-        };
+impl SharedReaders {
+    /// Two readers with no source yet.
+    pub fn new() -> Result<Self, String> {
         Ok(Self {
-            run_chain,
-            run_q4: views.contains(ColView::V4),
-            chain,
-            chain_line_sources,
-            q4: Q4Hook::new()?,
-            orders_after,
-            lines_before,
-            sources,
+            orders_after: SharedReader::new()?,
+            lines_before: SharedReader::new()?,
         })
     }
 
-    /// Seals every reader, so that the worker thread can share them.
-    pub(crate) fn into_collected(self) -> Result<CollectedReaders, String> {
-        Ok(CollectedReaders {
-            chain: ChainReaders::seal(self.chain, self.chain_line_sources)?,
-            q4: self.q4.into_collected()?,
-            orders_after: self.orders_after.into_sealed()?,
-            lines_before: self.lines_before.into_sealed()?,
-            sources: self.sources,
-        })
-    }
-}
-
-impl ColQuery for ColScan {
-    /// The readers that note requests in the capture of `Dlt`. The chain's and Q4's are listed
-    /// only if their views are built: their readers are driven whether or not a view uses them.
-    /// The shared readers list their sources, which a disabled source leaves out.
-    fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
+    /// The sources of both readers, which note requests in the capture of `Dlt`.
+    pub fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         let mut readers: Vec<&mut dyn DeltaReader<Definition>> = Vec::new();
-        if self.run_chain {
-            readers.extend(self.chain.capture_readers());
-        }
-        if self.run_q4 {
-            readers.push(self.q4.capture_reader());
-        }
         readers.extend(
             self.orders_after
                 .sources_mut()
@@ -201,104 +154,125 @@ impl ColQuery for ColScan {
         readers
     }
 
-    fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
-        if self.run_chain {
-            self.chain.enter_group(prefix)?;
-        }
-        if self.run_q4 {
-            self.q4.enter_group()?;
-        }
-        Ok(())
-    }
-
-    /// The hooks' steps (the chain's: `J⁺` and `ΔJ`; Q4's: the counts of an order), then the
-    /// routing of every stored reader. A reader that no consumer requests keeps nothing.
-    fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
-        if self.run_chain {
-            let lines = self.lines_before.source_mut(self.sources.lines_chain);
-            self.chain.steps(position, lines)?;
-        }
-        if self.run_q4 {
-            self.q4.step(position)?;
-        }
-        let mut stored: Vec<&mut dyn StoredReader<Definition>> = Vec::new();
-        if self.run_chain {
-            stored.extend(self.chain.stored_readers());
-        }
-        stored.push(&mut self.orders_after);
-        stored.push(&mut self.lines_before);
-        route(position, &mut stored)
-    }
-
-    fn finish(&mut self) -> Result<(), String> {
-        if self.run_q4 {
-            self.q4.finish()?;
-        }
-        Ok(())
+    /// Both readers, for the routing: a reader with no source keeps nothing.
+    pub fn stored_readers(&mut self) -> [&mut dyn StoredReader<Definition>; 2] {
+        [&mut self.orders_after, &mut self.lines_before]
     }
 }
 
 // ---- The readers of one transaction, sealed ----
 
 /// The readers of one transaction, sealed by [`ColViews::collect`]. Nothing in it changes after
-/// `collect`, so it is `Sync` and the joins' callbacks share it without a lock.
+/// `collect`, so it is `Sync` and the joins' callbacks share it without a lock. A query's part
+/// exists only if its views are built.
 pub(crate) struct CollectedReaders {
-    pub(crate) chain: ChainReaders,
-    pub(crate) q4: Q4Readers,
+    chain: Option<ChainReaders>,
+    q12: Option<Q12Sources>,
+    q4: Option<Q4Readers>,
     pub(crate) orders_after: SealedSharedReader<OrdersAfterPartner>,
     pub(crate) lines_before: SealedSharedReader<LinesBeforePartner>,
-    pub(crate) sources: SharedSources,
 }
 
 impl CollectedReaders {
+    /// Seals the shared readers and each built query's readers.
+    pub(crate) fn seal(
+        chain: Option<ChainQuery>,
+        q12: Option<Q12Sources>,
+        q4: Option<Q4Query>,
+        shared: SharedReaders,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            chain: chain.map(ChainQuery::into_collected).transpose()?,
+            q12,
+            q4: q4.map(Q4Query::into_collected).transpose()?,
+            orders_after: shared.orders_after.into_sealed()?,
+            lines_before: shared.lines_before.into_sealed()?,
+        })
+    }
+
+    /// The chain's readers, if V3 or V10 is built.
+    #[cfg(test)]
+    pub(crate) fn chain_readers(&self) -> Option<&ChainReaders> {
+        self.chain.as_ref()
+    }
+
+    /// The chain's readers. The circuit is built for the same view set as the collection, so a
+    /// join reads them only if V3 or V10 is built; anything else is a bug.
+    pub(crate) fn chain(&self) -> &ChainReaders {
+        self.chain
+            .as_ref()
+            .expect("the chain's readers exist only if V3 or V10 is built")
+    }
+
+    /// Q4's readers. As [`chain`](Self::chain), they exist only if V4 is built.
+    pub(crate) fn q4(&self) -> &Q4Readers {
+        self.q4
+            .as_ref()
+            .expect("Q4's readers exist only if V4 is built")
+    }
+
+    /// Q12's sources on the shared readers. They exist only if V12 is built.
+    #[cfg(test)]
+    pub(crate) fn q12(&self) -> &Q12Sources {
+        self.q12
+            .as_ref()
+            .expect("Q12's sources exist only if V12 is built")
+    }
+
     /// What each reader did, under the views that use it: a shared reader's work is shared, so
     /// it is reported once under the names of its consumers, not split by view. Only
     /// `requests_by_view` is split: each built consumer's own requests, before the union. The
     /// chain is one consumer of `L⁻`, labeled `V3+V10`.
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
-        let chain = consumers(views, &[ColView::V3, ColView::V10]);
+        let chain_label = consumers(views, &[ColView::V3, ColView::V10]);
         let mut counts = Vec::new();
-        if !chain.is_empty() {
-            counts.extend(self.chain.counts(chain, views));
+        if let Some(chain) = &self.chain {
+            counts.extend(chain.counts(chain_label));
         }
-        if views.contains(ColView::V12) || views.contains(ColView::V4) {
-            let reader = &self.orders_after;
-            let sources = [
-                (ColView::V12, self.sources.orders_v12),
-                (ColView::V4, self.sources.orders_v4),
-            ];
+        let mut orders_by_view = Vec::new();
+        if let Some(q12) = &self.q12 {
+            orders_by_view.push((
+                ColView::V12.name(),
+                self.orders_after.source_counts(q12.orders).requests,
+            ));
+        }
+        if let Some(q4) = &self.q4 {
+            orders_by_view.push((
+                ColView::V4.name(),
+                self.orders_after.source_counts(q4.orders_source).requests,
+            ));
+        }
+        if !orders_by_view.is_empty() {
             counts.push(NamedReaderCounts::new(
                 consumers(views, &[ColView::V12, ColView::V4]),
                 "O+",
-                reader.counts(),
-                sources
-                    .into_iter()
-                    .filter(|(view, _)| views.contains(*view))
-                    .map(|(view, id)| (view.name(), reader.source_counts(id).requests))
-                    .collect(),
+                self.orders_after.counts(),
+                orders_by_view,
             ));
         }
-        if !chain.is_empty() || views.contains(ColView::V12) {
-            let reader = &self.lines_before;
-            let mut by_view = Vec::new();
-            if !chain.is_empty() {
-                by_view.push((
-                    chain,
-                    reader.source_counts(self.sources.lines_chain).requests,
-                ));
-            }
-            if views.contains(ColView::V12) {
-                by_view.push(("V12", reader.source_counts(self.sources.lines_v12).requests));
-            }
+        let mut lines_by_view = Vec::new();
+        if let Some(chain) = &self.chain {
+            lines_by_view.push((
+                chain_label,
+                self.lines_before.source_counts(chain.lines_source).requests,
+            ));
+        }
+        if let Some(q12) = &self.q12 {
+            lines_by_view.push((
+                ColView::V12.name(),
+                self.lines_before.source_counts(q12.lines).requests,
+            ));
+        }
+        if !lines_by_view.is_empty() {
             counts.push(NamedReaderCounts::new(
                 consumers(views, &[ColView::V3, ColView::V10, ColView::V12]),
                 "L-",
-                reader.counts(),
-                by_view,
+                self.lines_before.counts(),
+                lines_by_view,
             ));
         }
-        if views.contains(ColView::V4) {
-            counts.extend(self.q4.counts());
+        if let Some(q4) = &self.q4 {
+            counts.extend(q4.counts());
         }
         counts
     }
