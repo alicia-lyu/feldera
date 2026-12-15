@@ -30,7 +30,7 @@
 //! | `C⁺` ([`CustomersAfter`], after) | `ΔO` | the customers of `ΔO`, after: `Old`'s row and `ΔC`'s rows |
 //! | `O⁻` ([`OrdersBefore`], before) | `ΔC` | the orders of each customer in `ΔC`, before |
 //! | `J⁺` ([`JoinedAfter`], shared) | `ΔL`, through one source for each consumer | `J`'s rows at the `(custkey, orderkey)` of those lines, after |
-//! | `L⁻` ([`LineitemsBefore`], before) | `ΔJ`, as requests only | the line items of each order in `ΔJ`, before |
+//! | `L⁻` ([`LinesBeforePartner`](crate::col_scan::LinesBeforePartner), shared with V12, before) | `ΔJ`, as requests only | the line items of each order in `ΔJ`, before |
 //!
 //! `J⁺`'s sources are the chain's consumers: V3's asks for the order of every line, V10's only for
 //! the lines that pass σ, so the gate on `J⁺`'s requests is the OR of the built consumers'
@@ -41,7 +41,7 @@
 //! rows before an order's line items arrive. `J⁺` and `ΔJ` are therefore computed during the scan:
 //! `J⁺`'s rows are pushed into its batch, and `ΔJ`'s keys are `L⁻`'s requests. `ΔJ` is not handed
 //! to the circuit, which computes its own through its join. The routing of the three stored
-//! readers is [`route`]; `ChainQuery::visit` adds only what `J` needs, the steps of the reusable
+//! readers is [`route`]; `ColScan::visit` adds only what `J` needs, the steps of the reusable
 //! chain (a hook of the generic reader machinery, which has no notion of a join).
 //!
 //! When `collect` ends, each reader is sealed: its requests and its finished partner batch are
@@ -51,9 +51,7 @@
 
 use dbsp::{
     circuit::RootCircuit,
-    trace::merged_index::{
-        route, DeltaReader, Position, SealedReader, SealedSharedReader, SourceId,
-    },
+    trace::merged_index::{SealedReader, SealedSharedReader, SourceId},
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
@@ -62,12 +60,10 @@ use feldera_sqllib::Date;
 
 use super::{
     col_chain::{self, ChainColumns, ColumnChain},
-    col_deltas::{customer_columns, line_row, CustomerColumns, LineRow, LinesDriving},
-    col_transaction::ColQuery,
+    col_deltas::{customer_columns, CustomerColumns, LineRow, LinesDriving},
+    col_scan::LinesByNodeVector,
     col_views::{order_request, ColView, ColViews, NamedReaderCounts, ViewSet},
-    prefix_custkey, q10, CustomerByCustkeyPayload, CustomerOrdersLineitemDefinition,
-    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyPayload,
+    prefix_custkey, q10, CustomerByCustkeyPayload, OrdersByCustkeyOrderkeyPayload,
 };
 
 // A *vector* is DBSP's unit of pipelining: a weighted, key-sorted set of rows
@@ -90,7 +86,7 @@ pub type OrdersByCustkeyVector = OrdIndexedZSet<Tup1<i64>, ChainOrderRow>;
 /// The joined orders `J`, indexed by `(custkey, orderkey)`, the node at which `W` reads them.
 pub type JoinedByCustkeyOrderkeyVector = OrdIndexedZSet<Tup2<i64, i64>, ChainJoined>;
 /// The line items, indexed by `(custkey, orderkey)`.
-pub type LineitemByCustkeyOrderkeyVector = OrdIndexedZSet<Tup2<i64, i64>, LineRow>;
+pub type LineitemByCustkeyOrderkeyVector = LinesByNodeVector;
 
 // ---- The chain's columns, and its four reader definitions ----
 
@@ -105,7 +101,6 @@ impl ChainColumns for ChainColumnsCol {
     type Customer = CustomerColumns;
     type Order = ChainOrder;
     type OrderRow = ChainOrderRow;
-    type Line = LineRow;
     type Joined = ChainJoined;
 
     fn customer(payload: &CustomerByCustkeyPayload) -> Self::Customer {
@@ -118,13 +113,6 @@ impl ChainColumns for ChainColumnsCol {
 
     fn order_row(orderkey: i64, order: &Self::Order) -> Self::OrderRow {
         Tup3(orderkey, order.0, order.1)
-    }
-
-    fn line(
-        key: &LineitemByCustkeyOrderkeyLinenumberKey,
-        payload: &LineitemByCustkeyOrderkeyLinenumberPayload,
-    ) -> Self::Line {
-        line_row(key.linenumber, &super::col_deltas::line_columns(payload))
     }
 
     fn joined(customer: &Self::Customer, order: &Self::Order) -> Self::Joined {
@@ -145,11 +133,6 @@ pub type OrdersBefore = col_chain::OrdersBefore<ChainColumnsCol>;
 /// requested `(custkey, orderkey)` after the transaction.
 pub type JoinedAfter = col_chain::JoinedAfter<ChainColumnsCol>;
 
-/// `L⁻`: the line items before the transaction, driven by `ΔJ`. A range read of the Lineitem
-/// stream below the order. Its driving delta is a join: only the requests exist, and
-/// `ColumnChain::steps` computes them.
-pub type LineitemsBefore = col_chain::LinesBefore<ChainColumnsCol>;
-
 /// The gate on the chain's line items: the OR of the built consumers' predicates, which is also
 /// the union of the requests of `J⁺`'s sources. `None` means no gate: V3 is built, and it asks for
 /// every line's order. With V10 alone the gate is V10's σ. The circuit applies it to `ΔL` below
@@ -164,60 +147,20 @@ pub fn line_gate(views: ViewSet) -> Option<fn(&LineRow) -> bool> {
     }
 }
 
-// ---- The query: the chain, as one query of COL's scan ----
+// ---- The chain in COL's scan ----
 
-/// The chain as one query of COL's scan, run when V3 or V10 is in the view set. Its consumers are
-/// the sources of `J⁺`: V3's (every line) and V10's (the returned lines), each enabled by its view.
-pub(crate) struct ChainQuery {
-    chain: ColumnChain<ChainColumnsCol>,
-    /// `J⁺`'s sources: V3's and V10's.
-    line_sources: [SourceId; 2],
-}
-
-impl ChainQuery {
-    pub(crate) fn new(views: ViewSet) -> Result<Self, String> {
-        let mut chain = ColumnChain::new()?;
-        let line_sources = [
-            chain.add_line_source::<LinesDriving>(views.contains(ColView::V3))?,
-            chain.add_line_source::<q10::ReturnedLines>(views.contains(ColView::V10))?,
-        ];
-        Ok(Self {
-            chain,
-            line_sources,
-        })
-    }
-
-    /// Seals the readers, so that the worker thread can share them.
-    pub(crate) fn into_collected(self) -> Result<ChainReaders, String> {
-        let readers = self.chain.into_collected()?;
-        Ok(ChainReaders {
-            customers: readers.customers,
-            orders: readers.orders,
-            joined: readers.joined,
-            lines: readers.lines,
-            line_sources: self.line_sources,
-        })
-    }
-}
-
-impl ColQuery for ChainQuery {
-    fn readers(&mut self) -> Vec<&mut dyn DeltaReader<CustomerOrdersLineitemDefinition>> {
-        self.chain.capture_readers()
-    }
-
-    fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
-        self.chain.enter_group(prefix)
-    }
-
-    /// The chain's steps (the hook: `J⁺` and `ΔJ`), then the routing of the three stored
-    /// readers.
-    fn visit(
-        &mut self,
-        position: &mut Position<'_, '_, CustomerOrdersLineitemDefinition>,
-    ) -> Result<(), String> {
-        self.chain.steps(position)?;
-        route(position, &mut self.chain.stored_readers())
-    }
+/// A chain with its two consumers added: V3's source on `J⁺` (every line) and V10's (the
+/// returned lines), each enabled by its view, and the ids of both. [`crate::col_scan::ColScan`]
+/// owns it and runs its steps when V3 or V10 is built.
+pub(crate) fn new_chain(
+    views: ViewSet,
+) -> Result<(ColumnChain<ChainColumnsCol>, [SourceId; 2]), String> {
+    let mut chain = ColumnChain::new()?;
+    let line_sources = [
+        chain.add_line_source::<LinesDriving>(views.contains(ColView::V3))?,
+        chain.add_line_source::<q10::ReturnedLines>(views.contains(ColView::V10))?,
+    ];
+    Ok((chain, line_sources))
 }
 
 // ---- The chain's readers of one transaction, and its partner reads ----
@@ -227,13 +170,27 @@ pub(crate) struct ChainReaders {
     pub(crate) customers: SealedReader<CustomersAfter>,
     pub(crate) orders: SealedReader<OrdersBefore>,
     pub(crate) joined: SealedSharedReader<JoinedAfter>,
-    pub(crate) lines: SealedReader<LineitemsBefore>,
     /// `J⁺`'s sources, to read each consumer's requests apart (the tests do).
     #[cfg_attr(not(test), allow(dead_code))]
     line_sources: [SourceId; 2],
 }
 
 impl ChainReaders {
+    /// Seals the chain's readers, so that the worker thread can share them. `line_sources` are
+    /// the ids [`new_chain`] returned.
+    pub(crate) fn seal(
+        chain: ColumnChain<ChainColumnsCol>,
+        line_sources: [SourceId; 2],
+    ) -> Result<Self, String> {
+        let readers = chain.into_collected()?;
+        Ok(Self {
+            customers: readers.customers,
+            orders: readers.orders,
+            joined: readers.joined,
+            line_sources,
+        })
+    }
+
     /// The orders that `J⁺` requested, over its sources (the union, sorted).
     #[cfg(test)]
     pub(crate) fn joined_requests(&self) -> Vec<Vec<u8>> {
@@ -254,7 +211,6 @@ impl ChainReaders {
             NamedReaderCounts::new(label, "C+", self.customers.counts()),
             NamedReaderCounts::new(label, "O-", self.orders.counts()),
             NamedReaderCounts::new(label, "J+", self.joined.counts()),
-            NamedReaderCounts::new(label, "L-", self.lines.counts()),
         ]
     }
 }
@@ -302,17 +258,6 @@ impl ColViews {
             order_request,
             "J⁺",
         )
-    }
-
-    /// `L⁻`: the line items before the transaction, driven by `ΔJ`: every line item of each
-    /// order that `ΔJ` has a row at.
-    pub fn chain_lineitems_before<V: DBData>(
-        &self,
-        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
-    ) -> Result<SpineSnapshot<LineitemByCustkeyOrderkeyVector>, String> {
-        self.transaction
-            .views()
-            .partner(|readers| &readers.chain.lines, delta, order_request, "L⁻")
     }
 }
 
@@ -371,7 +316,7 @@ pub fn join_lineitems_orders(
             },
             move |delta| {
                 before
-                    .chain_lineitems_before(delta)
+                    .lines_before(delta)
                     .expect("chain L- reconstruction failed")
             },
             move |node, line, joined| {

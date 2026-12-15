@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::*;
 use crate::narrow::*;
 use crate::{
-    build_batch, col_transaction::ColTransaction, col_views::ColViews, prefix_custkey_orderkey,
-    q3::ChainQuery, CustomerByCustkeyKey, CustomerByCustkeyPayload,
+    build_batch,
+    col_views::{ColView, ColViews, ViewSet},
+    prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
 };
+use dbsp::trace::merged_index::{ReaderDefinition, SealedReader};
+use dbsp::typed_batch::SpineSnapshot;
+use dbsp::utils::{Tup1, Tup2, Tup5};
 use dbsp::{
     dynamic::{DowncastTrait, DynData},
     trace::{
@@ -19,6 +22,8 @@ use dbsp::{
     typed_batch::{BatchReader, TypedBatch},
     DynZWeight,
 };
+use dbsp::{DBData, OrdIndexedZSet};
+use feldera_sqllib::{Date, SqlString};
 use proptest::{prelude::*, test_runner::TestCaseError};
 
 type SourceRow = (Key, Payload, i64);
@@ -93,8 +98,13 @@ fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
     Arc::new(build_batch(rows).unwrap())
 }
 
+/// A state of V12 alone, so that the shared readers hold V12's rows only.
 fn checked_state() -> ColViews {
-    let state = ColViews::default();
+    checked_state_of(ViewSet::NONE.with(ColView::V12, true))
+}
+
+fn checked_state_of(views: ViewSet) -> ColViews {
+    let state = ColViews::new(views);
     state.enable_contract_check();
     state
 }
@@ -162,7 +172,7 @@ fn delta_v12(state: &ColViews, driving: Q12DrivingDeltas) -> Result<BTreeMap<V12
     // The circuit filters `ΔL` before its join, so `O⁺` is read for the passing lines only.
     let lines_delta: Vec<_> = tuples(&driving.lines)
         .into_iter()
-        .filter(|(_, line, _)| passes_view_predicate(line))
+        .filter(|(_, line, _)| q12_passes(line))
         .collect();
     let passing_lines = OrdIndexedZSet::from_tuples(
         (),
@@ -178,7 +188,7 @@ fn delta_v12(state: &ColViews, driving: Q12DrivingDeltas) -> Result<BTreeMap<V12
     // ΔO ⋈ σ(L⁻)
     for (node, order, order_weight) in &orders_delta {
         for (line_node, line, line_weight) in tuples(&lines_before) {
-            if &line_node == node && passes_view_predicate(&line) {
+            if &line_node == node && q12_passes(&line) {
                 *result.entry((node.1, line, order.clone())).or_default() +=
                     order_weight * line_weight;
             }
@@ -228,20 +238,20 @@ fn a_worked_transaction_reads_the_after_orders_and_the_before_lines() {
 
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().q12;
+        let readers = views.collected().unwrap();
         // `O⁺` requests the node of the passing line 3 of (2, 20), and not the failing line 2
         // of (3, 30). `L⁻` requests the node of `ΔO`.
-        assert_eq!(requests_of(&readers.orders), nodes(&[(2, 20)]));
-        assert_eq!(requests_of(&readers.lines), nodes(&[(2, 20)]));
+        assert_eq!(q12_orders_requests(readers), nodes(&[(2, 20)]));
+        assert_eq!(q12_lines_requests(readers), nodes(&[(2, 20)]));
         // `O⁺`: `Old`'s URGENT and `Dlt`'s pair, consolidated to HIGH.
         assert_eq!(
-            tuples(&readers.orders.partner()),
+            tuples(&q12_orders_partner(readers)),
             vec![(Tup2(2, 20), priority("2-HIGH"), 1)]
         );
         // `L⁻`: both lines of (2, 20) before, the failing one included: the index cannot gate
         // them.
         assert_eq!(
-            tuples(&readers.lines.partner()),
+            tuples(&q12_lines_partner(readers)),
             vec![
                 (Tup2(2, 20), line_value(1, PASSES), 1),
                 (Tup2(2, 20), line_value(2, FAILS), 1),
@@ -305,16 +315,16 @@ fn a_line_that_fails_the_predicate_makes_no_request_and_a_mixed_order_requests_o
     state.collect(Pass::Seek).unwrap();
 
     let views = state.views().unwrap();
-    let readers = &views.collected().unwrap().q12;
-    assert_eq!(requests_of(&readers.orders), nodes(&[(2, 20), (4, 40)]));
-    let counts = readers.orders.counts();
+    let readers = views.collected().unwrap();
+    assert_eq!(q12_orders_requests(readers), nodes(&[(2, 20), (4, 40)]));
+    let counts = readers.orders_after.counts();
     assert_eq!(counts.requests, 2);
     // The entries whose rows all fail: the two lines of (3, 30) and line 1 of (2, 20).
     assert_eq!(counts.entries_filtered, 3);
     // The orders of the two requested nodes, one value each.
     assert_eq!((counts.keys_kept, counts.values_taken), (2, 2));
     assert_eq!(
-        tuples(&readers.orders.partner()),
+        tuples(&q12_orders_partner(readers)),
         vec![
             (Tup2(2, 20), priority("A"), 1),
             (Tup2(4, 40), priority("C"), 1),
@@ -335,7 +345,7 @@ fn a_node_that_nothing_requested_is_a_broken_contract() {
     let error = state
         .q12_orders_after(&snap(collection.q12().lines))
         .unwrap_err();
-    assert!(error.contains("outside the requests of Q12 O⁺"), "{error}");
+    assert!(error.contains("outside the requests of O⁺"), "{error}");
     state.finish().unwrap();
 }
 
@@ -475,7 +485,7 @@ fn v12(state: &State) -> BTreeMap<V12Row, i64> {
     let mut view: BTreeMap<V12Row, i64> = BTreeMap::new();
     for (order_node, order, order_weight) in orders_of(state) {
         for (line_node, line, line_weight) in lines_of(state) {
-            if order_node == line_node && passes_view_predicate(&line) {
+            if order_node == line_node && q12_passes(&line) {
                 *view.entry((order_node.1, line, order.clone())).or_default() +=
                     order_weight * line_weight;
             }
@@ -521,7 +531,7 @@ fn check_q12(
                     p.l_receiptdate,
                     p.l_shipmode.clone(),
                 );
-                if passes_view_predicate(&value) {
+                if q12_passes(&value) {
                     passing_line_nodes.insert((k.custkey, k.orderkey));
                 }
             }
@@ -536,20 +546,23 @@ fn check_q12(
 
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().q12;
-        prop_assert_eq!(requests_of(&readers.orders), nodes(&passing_line_nodes));
-        prop_assert_eq!(requests_of(&readers.lines), nodes(&order_nodes));
+        let readers = views.collected().unwrap();
+        prop_assert_eq!(q12_orders_requests(readers), nodes(&passing_line_nodes));
+        prop_assert_eq!(q12_lines_requests(readers), nodes(&order_nodes));
 
         let requested_orders: Vec<_> = orders_of(&after)
             .into_iter()
             .filter(|(node, ..)| passing_line_nodes.contains(&(node.0, node.1)))
             .collect();
-        prop_assert_eq!(tuples(&readers.orders.partner()), wanted(requested_orders));
+        prop_assert_eq!(
+            tuples(&q12_orders_partner(readers)),
+            wanted(requested_orders)
+        );
         let requested_lines: Vec<_> = lines_of(&before)
             .into_iter()
             .filter(|(node, ..)| order_nodes.contains(&(node.0, node.1)))
             .collect();
-        prop_assert_eq!(tuples(&readers.lines.partner()), wanted(requested_lines));
+        prop_assert_eq!(tuples(&q12_lines_partner(readers)), wanted(requested_lines));
     }
 
     // The delta rule: ΔV12 = V12(after) - V12(before).
@@ -638,7 +651,7 @@ proptest! {
     }
 }
 
-// ---- One scan for both queries ----
+// ---- One scan for several views ----
 
 /// The nodes and values a reader ended with: its requests and its partner rows.
 type ReaderState<R> = (
@@ -654,12 +667,12 @@ fn reader_state<R: ReaderDefinition>(reader: &SealedReader<R>) -> ReaderState<R>
     (requests_of(reader), tuples(&reader.partner()))
 }
 
-/// The shared scan's readers equal each query's separate collection, and the shared scan decodes
-/// each payload of `Old` once for both queries.
+/// The shared scan's readers equal each view's separate collection, and the shared scan decodes
+/// each payload of `Old` once for both views.
 #[test]
-fn the_shared_scans_readers_equal_each_querys_separate_collection() {
-    // Customer 5's order 5 has lines that both queries keep: Q3's `L⁻` (through a `ΔJ` row, the
-    // new customer segment) and Q12's `L⁻` (through `ΔO`).
+fn the_shared_scans_readers_equal_each_views_separate_collection() {
+    // Customer 5's order 5 has lines that both views keep: the chain's `L⁻` (through a `ΔJ` row,
+    // the new customer segment) and V12's `L⁻` (through `ΔO`).
     let old = vec![
         customer(5, "BUILDING", 1),
         order(5, 5, "1-URGENT", 1),
@@ -674,97 +687,112 @@ fn the_shared_scans_readers_equal_each_querys_separate_collection() {
         order(5, 5, "3-MEDIUM", 1),
         line(5, 6, 1, PASSES, 1),
     ];
+    let collect = |views: ViewSet, pass: Pass| {
+        let state = checked_state_of(views);
+        state
+            .publish(source(vec![old.clone()]), run(dlt.clone()))
+            .unwrap();
+        state.collect(pass).unwrap();
+        state
+    };
+    let v3 = ViewSet::NONE.with(ColView::V3, true);
+    let v12 = ViewSet::NONE.with(ColView::V12, true);
 
     for pass in [Pass::Seek, Pass::Step] {
-        // Together.
-        let together = checked_state();
-        together
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        together.collect(pass).unwrap();
-        let together_reads = together.finish().unwrap();
+        let together = collect(v3.with(ColView::V12, true), pass);
+        let apart_v3 = collect(v3, pass);
+        let apart_v12 = collect(v12, pass);
+        {
+            let views = (
+                together.views().unwrap(),
+                apart_v3.views().unwrap(),
+                apart_v12.views().unwrap(),
+            );
+            let (shared, chain_alone, v12_alone) = (
+                views.0.collected().unwrap(),
+                views.1.collected().unwrap(),
+                views.2.collected().unwrap(),
+            );
+            // V12's source asks for what it asks alone, and the reader keeps its rows.
+            assert_eq!(
+                q12_orders_requests(shared),
+                q12_orders_requests(v12_alone),
+                "{pass:?}: O+ requests"
+            );
+            assert_eq!(
+                tuples(&q12_orders_partner(shared)),
+                tuples(&q12_orders_partner(v12_alone)),
+                "{pass:?}: O+ rows"
+            );
+            assert_eq!(
+                q12_lines_requests(shared),
+                q12_lines_requests(v12_alone),
+                "{pass:?}: L- requests of V12"
+            );
+            assert_eq!(
+                restrict_to_requests(
+                    tuples(&q12_lines_partner(shared)),
+                    &q12_lines_requests(shared)
+                ),
+                tuples(&q12_lines_partner(v12_alone)),
+                "{pass:?}: L- rows of V12"
+            );
+            // The chain's readers are the chain's alone, and its source of `L⁻` asks the same.
+            assert_eq!(
+                reader_state(&shared.chain.customers),
+                reader_state(&chain_alone.chain.customers)
+            );
+            assert_eq!(
+                reader_state(&shared.chain.orders),
+                reader_state(&chain_alone.chain.orders)
+            );
+            assert_eq!(
+                (
+                    shared.chain.joined_requests(),
+                    tuples(&shared.chain.joined.partner())
+                ),
+                (
+                    chain_alone.chain.joined_requests(),
+                    tuples(&chain_alone.chain.joined.partner())
+                )
+            );
+            let chain_requests = |readers: &crate::col_scan::CollectedReaders| -> Vec<Vec<u8>> {
+                readers
+                    .lines_before
+                    .requests_of(readers.sources.lines_chain)
+                    .iter()
+                    .map(<[u8]>::to_vec)
+                    .collect()
+            };
+            assert_eq!(chain_requests(shared), chain_requests(chain_alone));
+            assert_eq!(
+                restrict_to_requests(
+                    tuples(&shared.lines_before.partner()),
+                    &chain_requests(shared)
+                ),
+                tuples(&chain_alone.lines_before.partner())
+            );
+        }
+        let (together_reads, v3_reads, v12_reads) = (
+            together.finish().unwrap(),
+            apart_v3.finish().unwrap(),
+            apart_v12.finish().unwrap(),
+        );
 
-        // Apart: each query in a scan of its own.
-        let apart_q3 = ColTransaction::<()>::new("Q3 alone");
-        apart_q3
-            .views()
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        let mut q3 = ChainQuery::new(
-            crate::col_views::ViewSet::NONE.with(crate::col_views::ColView::V3, true),
-        )
-        .unwrap();
-        let q3_outcome = apart_q3.scan(pass, &mut [&mut q3], &mut []).unwrap();
-
-        let apart_q12 = ColTransaction::<()>::new("Q12 alone");
-        apart_q12
-            .views()
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        let mut q12 = Q12Query::new().unwrap();
-        let q12_outcome = apart_q12.scan(pass, &mut [&mut q12], &mut []).unwrap();
-        let q12_readers = q12.into_collected().unwrap();
-
-        // The shared scan's readers: re-run it to compare.
-        let shared = checked_state();
-        shared
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        shared.collect(pass).unwrap();
-        let views = shared.views().unwrap();
-        let shared_readers = views.collected().unwrap();
-        assert_eq!(
-            reader_state(&shared_readers.q12.orders),
-            reader_state(&q12_readers.orders),
-            "{pass:?}: Q12 O+"
-        );
-        assert_eq!(
-            reader_state(&shared_readers.q12.lines),
-            reader_state(&q12_readers.lines),
-            "{pass:?}: Q12 L-"
-        );
-        let q3_readers = q3.into_collected().unwrap();
-        assert_eq!(
-            reader_state(&shared_readers.chain.customers),
-            reader_state(&q3_readers.customers)
-        );
-        assert_eq!(
-            reader_state(&shared_readers.chain.orders),
-            reader_state(&q3_readers.orders)
-        );
-        assert_eq!(
-            (
-                shared_readers.chain.joined_requests(),
-                tuples(&shared_readers.chain.joined.partner())
-            ),
-            (
-                q3_readers.joined_requests(),
-                tuples(&q3_readers.joined.partner())
-            )
-        );
-        assert_eq!(
-            reader_state(&shared_readers.chain.lines),
-            reader_state(&q3_readers.lines)
-        );
-        drop(views);
-        shared.finish().unwrap();
-
-        // The scan reads and decodes each entry of `Old` once for the queries that keep it, so it
-        // decodes fewer payloads than the two separate scans together, and no more than either
-        // alone would decode if the other kept nothing new.
-        let separate =
-            q3_outcome.counts.payload_decodes_old + q12_outcome.counts.payload_decodes_old;
+        // The scan reads and decodes each entry of `Old` once for the views that keep it, so it
+        // decodes fewer payloads than the two separate scans together.
+        let separate = v3_reads.counts.payload_decodes_old + v12_reads.counts.payload_decodes_old;
         assert!(
             together_reads.counts.payload_decodes_old < separate,
             "{pass:?}: {} shared against {} + {} apart",
             together_reads.counts.payload_decodes_old,
-            q3_outcome.counts.payload_decodes_old,
-            q12_outcome.counts.payload_decodes_old
+            v3_reads.counts.payload_decodes_old,
+            v12_reads.counts.payload_decodes_old
         );
-        // `Dlt` is captured once, however many queries read it.
+        // `Dlt` is captured once, however many views read it.
         assert_eq!(
             together_reads.counts.payload_decodes_dlt,
-            q3_outcome.counts.payload_decodes_dlt
+            v3_reads.counts.payload_decodes_dlt
         );
     }
 }

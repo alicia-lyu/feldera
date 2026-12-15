@@ -8,6 +8,7 @@ use dbsp::{
     trace::{
         merged_index::{
             DeltaReader, DrivingDelta, MergedIndexBatch, Pass, Position, RequestSource,
+            SharedReader, SourceId,
         },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
@@ -20,6 +21,7 @@ use super::*;
 use crate::{
     build_batch,
     col_deltas::{unfold_line_row, LineRow, LinesDriving},
+    col_scan::{ChainJoin, LinesBeforePartner},
     col_transaction::{ColQuery, ColTransaction},
     col_views::SourceSnapshot,
     q3::ChainColumnsCol,
@@ -54,9 +56,23 @@ impl RequestSource for ExpensiveLines {
     }
 }
 
-/// A COL query that is only the chain, as `ChainQuery` of `q3` is.
+/// A COL query that is only the chain, with the shared `L⁻` that the chain's steps request.
 struct ChainOnly {
     chain: ColumnChain<ChainColumnsCol>,
+    lines: SharedReader<LinesBeforePartner>,
+    lines_source: SourceId,
+}
+
+impl ChainOnly {
+    fn new() -> Self {
+        let mut lines = SharedReader::new().unwrap();
+        let lines_source = lines.add_source::<ChainJoin>(true).unwrap();
+        Self {
+            chain: ColumnChain::new().unwrap(),
+            lines,
+            lines_source,
+        }
+    }
 }
 
 impl ColQuery for ChainOnly {
@@ -69,8 +85,10 @@ impl ColQuery for ChainOnly {
     }
 
     fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
-        self.chain.steps(position)?;
-        dbsp::trace::merged_index::route(position, &mut self.chain.stored_readers())
+        self.chain
+            .steps(position, self.lines.source_mut(self.lines_source))?;
+        let [customers, orders] = self.chain.stored_readers();
+        dbsp::trace::merged_index::route(position, &mut [customers, orders, &mut self.lines])
     }
 }
 
@@ -143,9 +161,7 @@ fn requested_orders(cheap: i128, dear: i128, consumers: Consumers) -> Vec<Vec<u8
             run(vec![line(1, 10, 1, cheap), line(1, 20, 1, dear)]),
         )
         .unwrap();
-    let mut query = ChainOnly {
-        chain: ColumnChain::new().unwrap(),
-    };
+    let mut query = ChainOnly::new();
     let unfiltered = query
         .chain
         .add_line_source::<LinesDriving>(consumers.unfiltered)

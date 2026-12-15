@@ -5,9 +5,11 @@ use std::{
 
 use super::*;
 use crate::narrow::*;
+use crate::CustomerOrdersLineitemDefinition;
 use crate::{
     build_batch,
-    col_views::{CollectedReaders, SessionReads, SourceSnapshot},
+    col_scan::CollectedReaders,
+    col_views::{SessionReads, SourceSnapshot},
     prefix_custkey, prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
@@ -298,10 +300,10 @@ fn snap<K: DBData, V: DBData>(batch: OrdIndexedZSet<K, V>) -> SpineSnapshot<OrdI
 }
 
 /// The readers of a published and collected `state`.
-fn with_readers<T>(state: &ColViews, f: impl FnOnce(&ChainReaders) -> T) -> T {
+fn with_readers<T>(state: &ColViews, f: impl FnOnce(&CollectedReaders) -> T) -> T {
     let views = state.views().unwrap();
     let readers = views.collected().unwrap();
-    f(&readers.chain)
+    f(readers)
 }
 
 fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
@@ -842,15 +844,18 @@ fn check_readers(
                 .collect()
         };
         prop_assert_eq!(
-            requests_of(&readers.customers),
+            requests_of(&readers.chain.customers),
             groups(&customers_of_delta_orders)
         );
         prop_assert_eq!(
-            requests_of(&readers.orders),
+            requests_of(&readers.chain.orders),
             groups(&customers_of_delta_customers)
         );
-        prop_assert_eq!(readers.joined_requests(), nodes(&nodes_of_delta_lines));
-        prop_assert_eq!(requests_of(&readers.lines), nodes(&nodes_of_delta_joined));
+        prop_assert_eq!(
+            readers.chain.joined_requests(),
+            nodes(&nodes_of_delta_lines)
+        );
+        prop_assert_eq!(chain_lines_requests(readers), nodes(&nodes_of_delta_joined));
 
         // `C⁺`: the customers after, at the customers of `ΔO`.
         let customers: Vec<_> = after
@@ -864,7 +869,10 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&q3_customers_partner(readers)), wanted(customers));
+        prop_assert_eq!(
+            tuples(&q3_customers_partner(&readers.chain)),
+            wanted(customers)
+        );
 
         // `O⁻`: the orders before, at the customers of `ΔC`.
         let orders: Vec<_> = before
@@ -882,7 +890,7 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.orders.partner()), wanted(orders));
+        prop_assert_eq!(tuples(&readers.chain.orders.partner()), wanted(orders));
 
         // `J⁺`: `J` after, at the nodes of `ΔL`.
         let joined: Vec<_> = joined_rows(&after)
@@ -898,7 +906,7 @@ fn check_readers(
                 )
             })
             .collect();
-        prop_assert_eq!(tuples(&q3_joined_partner(readers)), wanted(joined));
+        prop_assert_eq!(tuples(&q3_joined_partner(&readers.chain)), wanted(joined));
 
         // `L⁻`: the line items before, at the nodes where `ΔJ` has a row.
         let lines: Vec<_> = before
@@ -1099,14 +1107,14 @@ fn delta_joined_requests_follow_customer_changes_and_moved_orders() {
     );
     with_readers(&state, |readers| {
         assert_eq!(
-            requests_of(&readers.lines),
+            chain_lines_requests(readers),
             vec![
                 prefix_custkey_orderkey(2, 20),
                 prefix_custkey_orderkey(2, 21)
             ]
         );
-        assert!(requests_of(&readers.customers).is_empty());
-        assert!(readers.joined_requests().is_empty());
+        assert!(requests_of(&readers.chain.customers).is_empty());
+        assert!(readers.chain.joined_requests().is_empty());
     });
 }
 
@@ -1146,7 +1154,7 @@ fn a_node_where_the_delta_terms_cancel_is_not_requested() {
         vec![customer(5, "A", 1), order(5, 50, 10, -1)],
     );
     with_readers(&state, |readers| {
-        assert!(requests_of(&readers.lines).is_empty());
+        assert!(chain_lines_requests(readers).is_empty());
         assert!(tuples(&q3_lines_partner(readers)).is_empty());
     });
 }
@@ -1172,14 +1180,14 @@ fn an_inserted_order_is_stepped_between_the_orders_of_old() {
     );
     with_readers(&state, |readers| {
         assert_eq!(
-            requests_of(&readers.lines),
+            chain_lines_requests(readers),
             vec![
                 prefix_custkey_orderkey(2, 20),
                 prefix_custkey_orderkey(2, 40)
             ]
         );
         assert_eq!(
-            tuples(&q3_joined_partner(readers))
+            tuples(&q3_joined_partner(&readers.chain))
                 .into_iter()
                 .map(|(Tup2(_, order), _, weight)| (order, weight))
                 .collect::<Vec<_>>(),

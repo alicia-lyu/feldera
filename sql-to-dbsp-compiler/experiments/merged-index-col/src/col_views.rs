@@ -37,11 +37,9 @@ use dbsp::{
 
 use crate::{
     col_deltas::{ColDeltas, DrivingDeltas},
-    col_transaction::{ColQuery, ColTransaction},
+    col_scan::{ColScan, CollectedReaders},
+    col_transaction::ColTransaction,
     prefix_custkey_orderkey,
-    q12::{Q12Query, Q12Readers},
-    q3::{ChainQuery, ChainReaders},
-    q4::{Q4Query, Q4Readers},
 };
 
 pub use dbsp::trace::merged_index::{OwnerExpansions, OwnerReads, SessionReads, SourceSnapshot};
@@ -149,15 +147,6 @@ const fn same_name(left: &str, right: &str) -> bool {
     true
 }
 
-/// The readers of one transaction, one part per query, sealed by [`ColViews::collect`]. Nothing in
-/// it changes after `collect`, so it is `Sync` and the joins' callbacks share it without a lock.
-/// The chain's part serves V3 and V10 together.
-pub(crate) struct CollectedReaders {
-    pub(crate) chain: ChainReaders,
-    pub(crate) q12: Q12Readers,
-    pub(crate) q4: Q4Readers,
-}
-
 /// What [`ColViews::collect`] hands the driver: the transaction's driving deltas, which leave
 /// `ColViews` here, once per transaction (collecting again errors). There is one delta of each
 /// relation, shared by every view, so a relation that no view of the state's [`ViewSet`] reads
@@ -262,33 +251,11 @@ impl ColViews {
         let views = self.views()?;
         let (collected, driver_reads, driver_expansions) = measure_collection(|| {
             let mut deltas = ColDeltas::new()?;
-            let mut chain = ChainQuery::new(self.views)?;
-            let mut q12 = Q12Query::new()?;
-            let mut q4 = Q4Query::new()?;
-            let scanned = {
-                let mut scanned: Vec<&mut dyn ColQuery> = Vec::new();
-                // V3 and V10 share one chain, scanned once if either is built.
-                if self.views.contains(ColView::V3) || self.views.contains(ColView::V10) {
-                    scanned.push(&mut chain);
-                }
-                if self.views.contains(ColView::V12) {
-                    scanned.push(&mut q12);
-                }
-                if self.views.contains(ColView::V4) {
-                    scanned.push(&mut q4);
-                }
-                self.transaction
-                    .scan(pass, &mut scanned, &mut deltas.sinks())?
-            };
-            Ok::<_, String>((
-                CollectedReaders {
-                    chain: chain.into_collected()?,
-                    q12: q12.into_collected()?,
-                    q4: q4.into_collected()?,
-                },
-                deltas.into_driving()?,
-                scanned,
-            ))
+            let mut scan = ColScan::new(self.views)?;
+            let scanned = self
+                .transaction
+                .scan(pass, &mut [&mut scan], &mut deltas.sinks())?;
+            Ok::<_, String>((scan.into_collected()?, deltas.into_driving()?, scanned))
         });
         let (readers, driving, scanned) = collected?;
 
@@ -308,25 +275,7 @@ impl ColViews {
     pub fn reader_counts(&self) -> Result<Vec<NamedReaderCounts>, String> {
         let views = self.views()?;
         let readers = views.collected()?;
-        let mut counts = Vec::new();
-        let chain_views = (
-            self.views.contains(ColView::V3),
-            self.views.contains(ColView::V10),
-        );
-        // The chain's readers are shared by V3 and V10: one row for each reader, under the views
-        // that are built.
-        match chain_views {
-            (true, true) => counts.extend(readers.chain.counts("V3+V10")),
-            (true, false) => counts.extend(readers.chain.counts("V3")),
-            (false, true) => counts.extend(readers.chain.counts("V10")),
-            (false, false) => {}
-        }
-        if self.views.contains(ColView::V12) {
-            counts.extend(readers.q12.counts());
-        }
-        if self.views.contains(ColView::V4) {
-            counts.extend(readers.q4.counts());
-        }
+        let counts = readers.counts(self.views);
         Ok(counts)
     }
 

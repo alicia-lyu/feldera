@@ -5,6 +5,7 @@
 
 pub mod col_chain;
 pub mod col_deltas;
+pub mod col_scan;
 pub mod col_transaction;
 pub mod col_views;
 /// The definition, generated from `col.mi` by `generate.sh`. Do not edit it.

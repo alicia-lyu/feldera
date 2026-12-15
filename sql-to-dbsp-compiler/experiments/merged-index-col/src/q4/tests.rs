@@ -4,14 +4,14 @@ use super::*;
 use crate::narrow::*;
 use crate::{
     build_batch,
-    col_transaction::ColTransaction,
-    col_views::{ColView, Collection, NamedReaderCounts, ViewSet},
-    prefix_custkey_orderkey,
-    q12::Q12Query,
-    q3::ChainQuery,
-    LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    col_views::{ColView, ColViews, Collection, NamedReaderCounts, ViewSet},
+    prefix_custkey_orderkey, Key, LineitemByCustkeyOrderkeyLinenumberKey,
+    LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
+    OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
 };
+use dbsp::trace::merged_index::{ReaderDefinition, SealedReader};
+use dbsp::typed_batch::SpineSnapshot;
+use dbsp::utils::{Tup2, Tup3};
 use dbsp::{
     circuit::CircuitConfig,
     dynamic::{DowncastTrait, DynData},
@@ -23,6 +23,8 @@ use dbsp::{
     typed_batch::{BatchReader, TypedBatch},
     DynZWeight, OutputHandle, Runtime,
 };
+use dbsp::{DBData, OrdIndexedZSet, OrdZSet};
+use feldera_sqllib::{Date, SqlString};
 use proptest::{prelude::*, test_runner::TestCaseError};
 
 type SourceRow = (Key, Payload, i64);
@@ -92,8 +94,9 @@ fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
     Arc::new(build_batch(rows).unwrap())
 }
 
+/// A state of V4 alone, so that the shared `O⁺` holds V4's rows only.
 fn checked_state() -> ColViews {
-    let state = ColViews::default();
+    let state = ColViews::new(ViewSet::NONE.with(ColView::V4, true));
     state.enable_contract_check();
     state
 }
@@ -162,12 +165,12 @@ fn circuit_delta(state: &ColViews, driving: Q4DrivingDeltas) -> BTreeMap<V4Row, 
     let (mut circuit, (lines_input, orders_input, output)): (
         _,
         (
-            dbsp::InputHandle<Q4LineitemVector>,
+            dbsp::InputHandle<crate::col_scan::LinesByNodeVector>,
             dbsp::InputHandle<OrdersVector>,
             OutputHandle<OrdZSet<V4Row>>,
         ),
     ) = Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
-        let (lines, lines_input) = circuit.add_input_stream::<Q4LineitemVector>();
+        let (lines, lines_input) = circuit.add_input_stream::<crate::col_scan::LinesByNodeVector>();
         let (orders, orders_input) = circuit.add_input_stream::<OrdersVector>();
         let view = view_v4(&lines, &orders, build_state.clone(), |node, order| {
             Tup3(node.1, order.0, order.1.clone())
@@ -175,7 +178,7 @@ fn circuit_delta(state: &ColViews, driving: Q4DrivingDeltas) -> BTreeMap<V4Row, 
         Ok((lines_input, orders_input, view.output()))
     })
     .unwrap();
-    lines_input.set_for_worker(0, driving.lines);
+    lines_input.set_for_worker(0, driving.circuit_lines);
     orders_input.set_for_worker(0, driving.orders);
     circuit.transaction().unwrap();
     let delta = tuples(&output.consolidate())
@@ -219,16 +222,16 @@ fn a_worked_transaction_counts_each_requested_orders_late_lines() {
 
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().q4;
+        let readers = views.collected().unwrap();
         let requested = nodes(&[(2, 20), (3, 30), (4, 40)]);
         // The late lines of `ΔL`, three of them in three orders (the removal of (4, 40)'s line 2
         // is a late row too), request all three orders, for each of the three readers.
-        assert_eq!(requests_of(&readers.counts), requested);
-        assert_eq!(requests_of(&readers.late_orders), requested);
-        assert_eq!(requests_of(&readers.orders), requested);
+        assert_eq!(requests_of(&readers.q4.counts), requested);
+        assert_eq!(requests_of(&readers.q4.late_orders), requested);
+        assert_eq!(q4_orders_requests(readers), requested);
         // `N⁺`: the late lines after. (2, 20): lines 1 and 3. (3, 30): line 2. (4, 40): line 1.
         assert_eq!(
-            tuples(&readers.counts.partner()),
+            tuples(&readers.q4.counts.partner()),
             vec![
                 (Tup2(2, 20), (), 2),
                 (Tup2(3, 30), (), 1),
@@ -237,12 +240,12 @@ fn a_worked_transaction_counts_each_requested_orders_late_lines() {
         );
         // `D⁻`: the orders with a late line before: (2, 20) and (4, 40), not (3, 30).
         assert_eq!(
-            tuples(&readers.late_orders.partner()),
+            tuples(&readers.q4.late_orders.partner()),
             vec![(Tup2(2, 20), (), 1), (Tup2(4, 40), (), 1)]
         );
         // `O⁺`: the three orders, unchanged.
         assert_eq!(
-            tuples(&readers.orders.partner()),
+            tuples(&readers.orders_after.partner()),
             vec![
                 (Tup2(2, 20), order_value(100, "1-URGENT"), 1),
                 (Tup2(3, 30), order_value(101, "2-HIGH"), 1),
@@ -340,10 +343,10 @@ fn a_change_to_a_line_that_is_not_late_changes_nothing() {
     let collection = state.collect(Pass::Seek).unwrap();
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().q4;
-        assert!(readers.counts.requests().is_empty());
-        assert!(readers.late_orders.requests().is_empty());
-        assert!(tuples(&readers.orders.partner()).is_empty());
+        let readers = views.collected().unwrap();
+        assert!(readers.q4.counts.requests().is_empty());
+        assert!(readers.q4.late_orders.requests().is_empty());
+        assert!(tuples(&readers.orders_after.partner()).is_empty());
     }
     assert!(circuit_delta(&state, collection.q4()).is_empty());
     state.finish().unwrap();
@@ -548,10 +551,10 @@ fn check_q4(
 
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().q4;
-        prop_assert_eq!(requests_of(&readers.counts), nodes(&late_nodes_sorted));
-        prop_assert_eq!(requests_of(&readers.orders), nodes(&late_nodes_sorted));
-        prop_assert_eq!(requests_of(&readers.late_orders), nodes(&d_nodes));
+        let readers = views.collected().unwrap();
+        prop_assert_eq!(requests_of(&readers.q4.counts), nodes(&late_nodes_sorted));
+        prop_assert_eq!(q4_orders_requests(readers), nodes(&late_nodes_sorted));
+        prop_assert_eq!(requests_of(&readers.q4.late_orders), nodes(&d_nodes));
 
         let counts_after = late_counts(&after);
         let wanted_counts: Vec<_> = late_nodes_sorted
@@ -562,7 +565,7 @@ fn check_q4(
                     .map(|count| (Tup2(node.0, node.1), (), *count))
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.counts.partner()), wanted_counts);
+        prop_assert_eq!(tuples(&readers.q4.counts.partner()), wanted_counts);
 
         let counts_before = late_counts(&before);
         let wanted_before: Vec<_> = d_nodes
@@ -574,13 +577,13 @@ fn check_q4(
             })
             .map(|node| (Tup2(node.0, node.1), (), 1))
             .collect();
-        prop_assert_eq!(tuples(&readers.late_orders.partner()), wanted_before);
+        prop_assert_eq!(tuples(&readers.q4.late_orders.partner()), wanted_before);
 
         let wanted_orders: Vec<_> = orders_of(&after)
             .into_iter()
             .filter(|(node, ..)| late_nodes.contains(&(node.0, node.1)))
             .collect();
-        prop_assert_eq!(tuples(&readers.orders.partner()), wanted_orders);
+        prop_assert_eq!(tuples(&readers.orders_after.partner()), wanted_orders);
     }
 
     // The delta rule: ΔV4 = V4(after) - V4(before), as the circuit computes it.
@@ -708,8 +711,8 @@ fn reader_state<R: ReaderDefinition>(reader: &SealedReader<R>) -> ReaderState<R>
     (requests_of(reader), tuples(&reader.partner()))
 }
 
-/// The shared scan's Q4 readers equal Q4's own scan's, and the shared scan decodes each payload of
-/// `Old` once for the three queries.
+/// The shared scan's V4 readers equal V4's own scan's, and the shared scan decodes each payload of
+/// `Old` once for the views.
 #[test]
 fn the_shared_scans_readers_equal_q4s_separate_collection() {
     let (old, dlt) = worked_old_and_dlt();
@@ -721,85 +724,82 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
         order(5, 50, 103, "4-NOT", -1),
         order(5, 50, 104, "5-LOW", 1),
     ]);
+    let collect = |views: ViewSet, pass: Pass| {
+        let state = ColViews::new(views);
+        state.enable_contract_check();
+        state
+            .publish(source(vec![old.clone()]), run(dlt.clone()))
+            .unwrap();
+        state.collect(pass).unwrap();
+        state
+    };
+    let v4 = ViewSet::NONE.with(ColView::V4, true);
+    let others = ViewSet::NONE
+        .with(ColView::V3, true)
+        .with(ColView::V12, true);
 
     for pass in [Pass::Seek, Pass::Step] {
-        let together = checked_state();
-        together
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        together.collect(pass).unwrap();
-        let together_reads = together.finish().unwrap();
-
-        // Q4 alone in a scan of its own.
-        let apart = ColTransaction::<()>::new("Q4 alone");
-        apart
-            .views()
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        let mut q4 = Q4Query::new().unwrap();
-        let q4_outcome = apart.scan(pass, &mut [&mut q4], &mut []).unwrap();
-        let alone = q4.into_collected().unwrap();
-
-        // The other queries alone, to count their decodes.
-        let apart_others = ColTransaction::<()>::new("Q3 and Q12 alone");
-        apart_others
-            .views()
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        let mut q3 = ChainQuery::new(
-            crate::col_views::ViewSet::NONE.with(crate::col_views::ColView::V3, true),
-        )
-        .unwrap();
-        let mut q12 = Q12Query::new().unwrap();
-        let others_outcome = apart_others
-            .scan(pass, &mut [&mut q3, &mut q12], &mut [])
-            .unwrap();
-
-        let shared = checked_state();
-        shared
-            .publish(source(vec![old.clone()]), run(dlt.clone()))
-            .unwrap();
-        shared.collect(pass).unwrap();
-        let views = shared.views().unwrap();
-        let readers = &views.collected().unwrap().q4;
-        assert_eq!(
-            reader_state(&readers.counts),
-            reader_state(&alone.counts),
-            "{pass:?}: N+"
+        let together = collect(ViewSet::ALL, pass);
+        let alone = collect(v4, pass);
+        let apart_others = collect(others, pass);
+        {
+            let (together_views, alone_views) = (together.views().unwrap(), alone.views().unwrap());
+            let (readers, alone) = (
+                together_views.collected().unwrap(),
+                alone_views.collected().unwrap(),
+            );
+            assert_eq!(
+                reader_state(&readers.q4.counts),
+                reader_state(&alone.q4.counts),
+                "{pass:?}: N+"
+            );
+            assert_eq!(
+                reader_state(&readers.q4.late_orders),
+                reader_state(&alone.q4.late_orders),
+                "{pass:?}: D-"
+            );
+            // `O⁺`: V4's source asks what it asks alone, and the rows of those requests are
+            // what V4 alone keeps.
+            assert_eq!(
+                q4_orders_requests(readers),
+                q4_orders_requests(alone),
+                "{pass:?}: O+ requests"
+            );
+            assert_eq!(
+                restrict_to_requests(
+                    tuples(&readers.orders_after.partner()),
+                    &q4_orders_requests(readers)
+                ),
+                tuples(&alone.orders_after.partner()),
+                "{pass:?}: O+ rows"
+            );
+            // The order only `ΔO` mentions is in `D⁻` and not in `N⁺`.
+            assert!(requests_of(&readers.q4.late_orders).contains(&nodes(&[(5, 50)])[0]));
+            assert!(!requests_of(&readers.q4.counts).contains(&nodes(&[(5, 50)])[0]));
+            assert!(tuples(&readers.q4.late_orders.partner())
+                .iter()
+                .any(|(node, ..)| *node == Tup2(5, 50)));
+        }
+        let (together_reads, alone_reads, others_reads) = (
+            together.finish().unwrap(),
+            alone.finish().unwrap(),
+            apart_others.finish().unwrap(),
         );
-        assert_eq!(
-            reader_state(&readers.late_orders),
-            reader_state(&alone.late_orders),
-            "{pass:?}: D-"
-        );
-        assert_eq!(
-            reader_state(&readers.orders),
-            reader_state(&alone.orders),
-            "{pass:?}: O+"
-        );
-        // The order only `ΔO` mentions is in `D⁻` and not in `N⁺`.
-        assert!(requests_of(&readers.late_orders).contains(&nodes(&[(5, 50)])[0]));
-        assert!(!requests_of(&readers.counts).contains(&nodes(&[(5, 50)])[0]));
-        assert!(tuples(&readers.late_orders.partner())
-            .iter()
-            .any(|(node, ..)| *node == Tup2(5, 50)));
-        drop(views);
-        shared.finish().unwrap();
 
         // The shared scan decodes fewer payloads of `Old` than the scans apart, and captures
         // `Dlt` once.
         let separate =
-            q4_outcome.counts.payload_decodes_old + others_outcome.counts.payload_decodes_old;
+            alone_reads.counts.payload_decodes_old + others_reads.counts.payload_decodes_old;
         assert!(
             together_reads.counts.payload_decodes_old < separate,
             "{pass:?}: {} shared against {} + {} apart",
             together_reads.counts.payload_decodes_old,
-            q4_outcome.counts.payload_decodes_old,
-            others_outcome.counts.payload_decodes_old
+            alone_reads.counts.payload_decodes_old,
+            others_reads.counts.payload_decodes_old
         );
         assert_eq!(
             together_reads.counts.payload_decodes_dlt,
-            q4_outcome.counts.payload_decodes_dlt
+            alone_reads.counts.payload_decodes_dlt
         );
     }
 }
@@ -858,7 +858,7 @@ fn collect_worked(views: ViewSet) -> (Vec<(&'static str, String)>, Vec<NamedRead
 /// name only the views of the set.
 #[test]
 fn a_subset_of_the_views_collects_only_its_own_parts() {
-    let (whole, whole_counts) = collect_worked(ViewSet::ALL);
+    let (whole, _) = collect_worked(ViewSet::ALL);
     // The worked transaction changes lines only, so `ΔL` is the one delta with rows.
     for (relation, rows) in whole.iter().filter(|(relation, _)| *relation == "L") {
         assert_ne!(
@@ -884,26 +884,32 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
                 assert_eq!(rows, "[]", "{views:?}: no view reads Δ{relation}");
             }
         }
-        // V12's and V4's readers are their own, so their counts are the whole's.
-        let own = |named: &&NamedReaderCounts| ["V12", "V4"].contains(&named.view);
-        let expected: Vec<_> = whole_counts
+        // Each reader is reported once, under the built views that use it.
+        use crate::col_scan::consumers;
+        let chain = [ColView::V3, ColView::V10];
+        let mut expected: Vec<(&str, &str)> = Vec::new();
+        if views.contains(ColView::V3) || views.contains(ColView::V10) {
+            let label = consumers(views, &chain);
+            expected.extend(["C+", "O-", "J+"].map(|reader| (label, reader)));
+        }
+        if views.contains(ColView::V12) || views.contains(ColView::V4) {
+            expected.push((consumers(views, &[ColView::V12, ColView::V4]), "O+"));
+        }
+        if views.contains(ColView::V12)
+            || views.contains(ColView::V3)
+            || views.contains(ColView::V10)
+        {
+            let label = consumers(views, &[ColView::V3, ColView::V10, ColView::V12]);
+            expected.push((label, "L-"));
+        }
+        if views.contains(ColView::V4) {
+            expected.extend([("V4", "N+"), ("V4", "D-")]);
+        }
+        let actual: Vec<(&str, &str)> = counts
             .iter()
-            .filter(own)
-            .filter(|named| views.iter().any(|view| view.name() == named.view))
-            .copied()
+            .map(|named| (named.view, named.reader))
             .collect();
-        let actual: Vec<_> = counts.iter().filter(own).copied().collect();
         assert_eq!(actual, expected, "{views:?}: reader counts");
-        // The chain's four readers are reported once, under the views that share them.
-        let chain_label = match (views.contains(ColView::V3), views.contains(ColView::V10)) {
-            (true, true) => Some("V3+V10"),
-            (true, false) => Some("V3"),
-            (false, true) => Some("V10"),
-            (false, false) => None,
-        };
-        let chain: Vec<_> = counts.iter().filter(|named| !own(named)).collect();
-        assert_eq!(chain.len(), 4 * usize::from(chain_label.is_some()));
-        assert!(chain.iter().all(|named| Some(named.view) == chain_label));
     }
 }
 

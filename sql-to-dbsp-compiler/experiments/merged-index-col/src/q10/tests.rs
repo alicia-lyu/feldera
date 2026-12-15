@@ -308,41 +308,44 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
 
     {
         let views = state.views().unwrap();
-        let readers = &views.collected().unwrap().chain;
+        let readers = views.collected().unwrap();
         // `J⁺` requests the nodes of the returned lines of `ΔL`: line 3 of (1, 10), and line 1 of
         // (2, 20), whose old row was returned. The entries that are not returned (line 4 of
         // (1, 10) and line 2 of (2, 20)) make no request, and are counted as filtered.
-        assert_eq!(readers.joined_requests(), nodes(&[(1, 10), (2, 20)]));
-        let counts = readers.joined.counts();
+        assert_eq!(readers.chain.joined_requests(), nodes(&[(1, 10), (2, 20)]));
+        let counts = readers.chain.joined.counts();
         assert_eq!(counts.requests, 2);
         assert_eq!(counts.entries_filtered, 2);
         // `ΔC` is customer 2's rename, so `O⁻` reads customer 2's orders, and `ΔJ` is at (2, 20),
         // so `L⁻` reads its lines. No `ΔO` exists, so `C⁺` requests nothing.
-        assert!(requests_of(&readers.customers).is_empty());
-        assert_eq!(requests_of(&readers.orders), vec![crate::prefix_custkey(2)]);
-        assert_eq!(requests_of(&readers.lines), nodes(&[(2, 20)]));
+        assert!(requests_of(&readers.chain.customers).is_empty());
         assert_eq!(
-            tuples(&narrow_snapshot(&readers.orders.partner(), |key, value| (
-                *key,
-                Tup2(value.0, value.1)
-            ))),
+            requests_of(&readers.chain.orders),
+            vec![crate::prefix_custkey(2)]
+        );
+        assert_eq!(chain_lines_requests(readers), nodes(&[(2, 20)]));
+        assert_eq!(
+            tuples(&narrow_snapshot(
+                &readers.chain.orders.partner(),
+                |key, value| (*key, Tup2(value.0, value.1))
+            )),
             vec![(Tup1(2), Tup2(20, Date::from_days(200)), 1)]
         );
         // `L⁻` keeps every line of the requested order before the transaction, σ unapplied.
         assert_eq!(
-            tuples(&narrow_snapshot(&readers.lines.partner(), |key, value| (
-                *key,
-                q10_line(value)
-            ))),
+            tuples(&narrow_snapshot(
+                &readers.lines_before.partner(),
+                |key, value| (*key, q10_line(value))
+            )),
             vec![(Tup2(2, 20), line_value(1, "R", 3000), 1)]
         );
         // `J⁺`: the joined order after the transaction, built during the scan: customer 1's
         // unchanged row, and customer 2 renamed.
         assert_eq!(
-            tuples(&narrow_snapshot(&readers.joined.partner(), |key, value| (
-                *key,
-                q10_joined(value)
-            ))),
+            tuples(&narrow_snapshot(
+                &readers.chain.joined.partner(),
+                |key, value| (*key, q10_joined(value))
+            )),
             vec![
                 (Tup2(1, 10), joined_value(1, ("ann", 5), 100), 1),
                 (Tup2(2, 20), joined_value(2, ("rob", 6), 200), 1),

@@ -35,18 +35,22 @@
 //! | --- | --- | --- | --- | --- |
 //! | `N⁺` ([`LateLineCountsAfter`]) | the aggregate's read of its input integral | the orders of `σ_late(ΔL)` | after | the hook |
 //! | `D⁻` ([`LateOrdersBefore`]) | the upsert's and the join's reads of `D` | the orders of `σ_late(ΔL)` and of `ΔO` | before | the hook |
-//! | `O⁺` ([`OrdersAfter`]) | the join's read of `O` | the orders of `σ_late(ΔL)` | after | routing |
+//! | `O⁺` (shared, [`crate::col_scan`]) | the join's read of `O` | the orders of `σ_late(ΔL)`, through [`LateLines`] | after | routing |
+//!
+//! `N⁺` and `D⁻` are Q4's own, since only its hook defines them. `O⁺` is the same read of the
+//! orders after the transaction that Q12 makes, so it is one shared reader with a request source
+//! for each of the two views ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)).
 //!
 //! `N⁺` has one row `((c,o), ())` per requested order, weighted by the order's late lines after the
 //! transaction. `D⁻` has one row `((c,o), ())` of weight 1 if the order had a late line before it.
 //! `O⁺` is driven by `ΔD`, which exists only in the circuit, and the scan meets an order before its
-//! lines, so it requests every order of `σ_late(ΔL)`, a superset of `ΔD`'s keys, as Q12's `O⁺` does.
+//! lines, so Q4's source requests every order of `σ_late(ΔL)`, a superset of `ΔD`'s keys.
 //!
 //! # The hook
 //!
 //! The state of the `EXISTS` operator is the late-line counts of an order, which are known only
-//! after its last line. Q3's hook acts at a parent, before its children. Q4's acts at both ends of
-//! an order ([`Q4Query::visit`]):
+//! after its last line. The chain's hook acts at a parent, before its children. Q4's acts at both
+//! ends of an order ([`Q4Hook::step`]):
 //!
 //! - At an order position it closes the previous order, and opens this one if `N⁺` requests it or
 //!   `Dlt` has an order row there (`ΔO`). It requests the order for `D⁻`.
@@ -64,43 +68,30 @@
 use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
-        route, DeltaReader, DrivingDelta, MergedIndexDefinition, PartnerState, Position, Reader,
-        ReaderDefinition, SealedReader, StoredReader,
+        DeltaReader, DrivingDelta, MergedIndexDefinition, PartnerState, Position, Reader,
+        ReaderDefinition, RequestSource, SealedReader,
     },
     typed_batch::SpineSnapshot,
-    utils::{Tup2, Tup3},
+    utils::Tup2,
     DBData, OrdIndexedZSet, OrdZSet, Stream,
 };
 use feldera_sqllib::{Date, SqlString};
 
 use super::{
-    col_transaction::ColQuery,
+    col_deltas::{unfold_line_row, LineRow},
+    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector},
     col_views::{order_request, ColViews, NamedReaderCounts},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
-
-/// A node of the trie at which Q4 matches: `(custkey, orderkey)`.
-pub type OrderNode = Tup2<i64, i64>;
-
-/// The orders of Q4, indexed by their node: `(o_orderdate, o_orderpriority)`.
-pub type OrdersVector = OrdIndexedZSet<OrderNode, Tup2<Date, SqlString>>;
-
-/// A line item of Q4, with the columns that the late test reads:
-/// `(l_linenumber, l_commitdate, l_receiptdate)`. The line number comes first because a reader's
-/// rows must be strictly ascending, and two lines of an order may share their dates.
-pub type Q4LineValue = Tup3<i32, Date, Date>;
-
-/// The line items, indexed by their node.
-pub type Q4LineitemVector = OrdIndexedZSet<OrderNode, Q4LineValue>;
 
 /// The rows of a reader that holds only keys: `(node, ())`, weighted by a count.
 pub type NodeVector = OrdIndexedZSet<OrderNode, ()>;
 
 /// Whether a line is late: committed before it was received. Q4's predicate with no substitution
 /// parameter; the same test the SQL compiler places below the aggregate of `V4` (`q3.sql`).
-pub fn is_late(line: &Q4LineValue) -> bool {
-    line.1 < line.2
+pub fn is_late(line: &LineRow) -> bool {
+    line.4 < line.5
 }
 
 // ---- The reader definitions ----
@@ -114,7 +105,7 @@ impl ReaderDefinition for LateLineCountsAfter {
     type Key = OrderNode;
     type Val = ();
     type DeltaKey = OrderNode;
-    type DeltaVal = Q4LineValue;
+    type DeltaVal = LineRow;
     const PARTNER_STREAM: Option<u8> = None;
     const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 2;
@@ -130,7 +121,7 @@ impl ReaderDefinition for LateLineCountsAfter {
         key: &Key,
         payload: &Payload,
     ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_line(key, payload)
+        unfold_line_row(key, payload)
     }
 }
 
@@ -153,18 +144,13 @@ impl ReaderDefinition for LateOrdersBefore {
     const REQUEST_PATH_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
 }
 
-/// `O⁺`: the orders after the transaction, driven by the late lines of `ΔL`.
-pub struct OrdersAfter;
+/// Q4's request source on `O⁺`: the late lines of `ΔL`.
+pub struct LateLines;
 
-impl ReaderDefinition for OrdersAfter {
+impl RequestSource for LateLines {
     type Index = Definition;
-    type Key = OrderNode;
-    type Val = Tup2<Date, SqlString>;
     type DeltaKey = OrderNode;
-    type DeltaVal = Q4LineValue;
-    const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
-    const STATE: PartnerState = PartnerState::After;
-    const REQUEST_DEPTH: usize = 2;
+    type DeltaVal = LineRow;
     const DRIVING_DELTA: DrivingDelta =
         DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
     const FILTERS_REQUESTS: bool = true;
@@ -173,42 +159,11 @@ impl ReaderDefinition for OrdersAfter {
         is_late(line)
     }
 
-    fn unfold(key: &Key, payload: &Payload) -> Result<(Self::Key, Self::Val), String> {
-        let (node, order) = unfold_order(key, payload)?;
-        Ok((node, order))
-    }
-
     fn unfold_delta(
         key: &Key,
         payload: &Payload,
     ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_line(key, payload)
-    }
-}
-
-fn unfold_order(
-    key: &Key,
-    payload: &Payload,
-) -> Result<(OrderNode, Tup2<Date, SqlString>), String> {
-    match (key, payload) {
-        (Key::OrdersByCustkeyOrderkey(key), Payload::OrdersByCustkeyOrderkey(payload)) => Ok((
-            Tup2(key.custkey, key.orderkey),
-            Tup2(payload.o_orderdate, payload.o_orderpriority.clone()),
-        )),
-        other => Err(format!("expected an Orders entry, found {other:?}")),
-    }
-}
-
-fn unfold_line(key: &Key, payload: &Payload) -> Result<(OrderNode, Q4LineValue), String> {
-    match (key, payload) {
-        (
-            Key::LineitemByCustkeyOrderkeyLinenumber(key),
-            Payload::LineitemByCustkeyOrderkeyLinenumber(payload),
-        ) => Ok((
-            Tup2(key.custkey, key.orderkey),
-            Tup3(key.linenumber, payload.l_commitdate, payload.l_receiptdate),
-        )),
-        other => Err(format!("expected a Lineitem entry, found {other:?}")),
+        unfold_line_row(key, payload)
     }
 }
 
@@ -238,23 +193,26 @@ struct OpenOrder {
     late_after: i64,
 }
 
-/// Q4 as one query of COL's scan: its three readers and the hook that counts each order's late
-/// lines.
-pub(crate) struct Q4Query {
+/// Q4's part of COL's scan: its two readers and the hook that counts each order's late lines.
+/// Its third read, `O⁺`, is a shared reader that [`crate::col_scan::ColScan`] owns.
+pub(crate) struct Q4Hook {
     counts: Reader<LateLineCountsAfter>,
     late_orders: Reader<LateOrdersBefore>,
-    orders: Reader<OrdersAfter>,
     open: Option<OpenOrder>,
 }
 
-impl Q4Query {
+impl Q4Hook {
     pub(crate) fn new() -> Result<Self, String> {
         Ok(Self {
             counts: Reader::new()?,
             late_orders: Reader::new()?,
-            orders: Reader::new()?,
             open: None,
         })
+    }
+
+    /// The reader that notes requests in the capture of `Dlt`: `N⁺`.
+    pub(crate) fn capture_reader(&mut self) -> &mut dyn DeltaReader<Definition> {
+        &mut self.counts
     }
 
     /// Seals the readers.
@@ -265,7 +223,6 @@ impl Q4Query {
         Ok(Q4Readers {
             counts: self.counts.into_sealed()?,
             late_orders: self.late_orders.into_sealed()?,
-            orders: self.orders.into_sealed()?,
         })
     }
 
@@ -345,19 +302,18 @@ impl Q4Query {
     }
 }
 
-impl ColQuery for Q4Query {
-    fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
-        vec![&mut self.counts, &mut self.orders]
-    }
-
+impl Q4Hook {
     /// A new group ends the last order of the previous one.
-    fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {
+    pub(crate) fn enter_group(&mut self) -> Result<(), String> {
         self.close_order()
     }
 
-    /// The hook, then the routing of `O⁺`. An order closes the one before it and may open; a line
-    /// of an open order is counted; a customer needs no step.
-    fn visit(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
+    /// The hook's step at a position, before the routing. An order closes the one before it and
+    /// may open; a line of an open order is counted; a customer needs no step.
+    pub(crate) fn step(
+        &mut self,
+        position: &mut Position<'_, '_, Definition>,
+    ) -> Result<(), String> {
         let stream = *position
             .key()
             .and_then(|key| key.last())
@@ -365,17 +321,15 @@ impl ColQuery for Q4Query {
         match stream {
             INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
                 self.close_order()?;
-                self.open_order(position)?;
+                self.open_order(position)
             }
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.count_line(position)?,
-            _ => {}
+            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.count_line(position),
+            _ => Ok(()),
         }
-        let readers: &mut [&mut dyn StoredReader<Definition>] = &mut [&mut self.orders];
-        route(position, readers)
     }
 
     /// The last order of the scan ends here.
-    fn finish(&mut self) -> Result<(), String> {
+    pub(crate) fn finish(&mut self) -> Result<(), String> {
         self.close_order()
     }
 }
@@ -384,7 +338,6 @@ impl ColQuery for Q4Query {
 pub(crate) struct Q4Readers {
     pub(crate) counts: SealedReader<LateLineCountsAfter>,
     pub(crate) late_orders: SealedReader<LateOrdersBefore>,
-    pub(crate) orders: SealedReader<OrdersAfter>,
 }
 
 impl Q4Readers {
@@ -393,7 +346,6 @@ impl Q4Readers {
         vec![
             NamedReaderCounts::new("V4", "N+", self.counts.counts()),
             NamedReaderCounts::new("V4", "D-", self.late_orders.counts()),
-            NamedReaderCounts::new("V4", "O+", self.orders.counts()),
         ]
     }
 }
@@ -432,27 +384,13 @@ impl ColViews {
     /// Q4's `D⁻` for the join: the same reader at the orders of `ΔO`.
     pub fn q4_late_orders_before(
         &self,
-        delta: &SpineSnapshot<OrdersVector>,
+        delta: &SpineSnapshot<OrdersByNodeVector>,
     ) -> Result<SpineSnapshot<NodeVector>, String> {
         self.transaction.views().partner(
             |readers| &readers.q4.late_orders,
             delta,
             order_request,
             "Q4 D⁻",
-        )
-    }
-
-    /// Q4's `O⁺`: the orders after the transaction at the nodes of `ΔD`, each with `Old`'s row
-    /// and `Dlt`'s, consolidated.
-    pub fn q4_orders_after(
-        &self,
-        delta: &SpineSnapshot<NodeVector>,
-    ) -> Result<SpineSnapshot<OrdersVector>, String> {
-        self.transaction.views().partner(
-            |readers| &readers.q4.orders,
-            delta,
-            order_request,
-            "Q4 O⁺",
         )
     }
 }
@@ -466,8 +404,8 @@ impl ColViews {
 /// the native circuit, to `ΔL` before it is weighed, so the contract check sees only the orders
 /// that `N⁺` and `O⁺` requested. `row` builds the row of `V4` from an order's node and its row.
 pub fn view_v4<F, OV>(
-    lines: &Stream<RootCircuit, Q4LineitemVector>,
-    orders: &Stream<RootCircuit, OrdersVector>,
+    lines: &Stream<RootCircuit, LinesByNodeVector>,
+    orders: &Stream<RootCircuit, OrdersByNodeVector>,
     state: ColViews,
     row: F,
 ) -> Stream<RootCircuit, OrdZSet<OV>>
@@ -500,7 +438,7 @@ where
             orders,
             move |delta| {
                 orders_state
-                    .q4_orders_after(delta)
+                    .orders_after(delta)
                     .expect("Q4 O+ reconstruction failed")
             },
             move |delta| {
