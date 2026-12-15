@@ -1,5 +1,6 @@
-//! Test support: each view's own narrow columns, taken out of the transaction's shared driving
-//! deltas.
+//! Each view's own narrow columns, taken out of the transaction's shared driving deltas and
+//! shared partner reads. The tests and the driver's verification (which checks each reader against
+//! a brute force over the references) use it; no measured path does.
 //!
 //! The transaction builds one `ΔC`, `ΔO`, and `ΔL` with the union of the views' columns
 //! ([`crate::col_deltas`]). The reader and join tests are about one view at a time, so they ask
@@ -18,9 +19,8 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use crate::{
-    col_scan::{CollectedReaders, OrderNode, OrdersByNodeVector},
+    col_scan::{OrderNode, OrdersByNodeVector},
     col_views::{ColViews, Collection},
-    q3::ChainReaders,
 };
 
 /// The order of each `(custkey, orderkey)` node as V12 reads it: `(o_orderpriority)`.
@@ -390,53 +390,6 @@ pub fn q10_passes(line: &Q10Line) -> bool {
     line.3.str() == crate::q10::RETURNED
 }
 
-/// The chain's collected partner batches, with V3's own columns.
-pub fn q3_customers_partner(readers: &ChainReaders) -> SpineSnapshot<CustomerByCustkeyVector> {
-    narrow_snapshot(&readers.customers.partner(), |key, value| {
-        (*key, q3_customer(value))
-    })
-}
-
-pub fn q3_joined_partner(readers: &ChainReaders) -> SpineSnapshot<JoinedByCustkeyOrderkeyVector> {
-    narrow_snapshot(&readers.joined.partner(), |key, value| {
-        (*key, q3_joined(value))
-    })
-}
-
-/// The lines the chain's source requested. `L⁻` is shared with V12, whose source may have kept
-/// more, so the rows are the chain's requests only.
-pub fn q3_lines_partner(
-    readers: &CollectedReaders,
-) -> SpineSnapshot<LineitemByCustkeyOrderkeyVector> {
-    let requests = chain_lines_requests(readers);
-    let kept = narrow_snapshot(&readers.lines_before.partner(), |key, value| {
-        (*key, q3_line(value))
-    });
-    let rows = restrict_to_requests(rows(&kept), &requests);
-    snapshot_of_rows(rows)
-}
-
-fn snapshot_of_rows<K: DBData, V: DBData>(
-    rows: Vec<(K, V, i64)>,
-) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
-    let batch = OrdIndexedZSet::from_tuples(
-        (),
-        rows.into_iter()
-            .map(|(key, value, weight)| Tup2(Tup2(key, value), weight))
-            .collect(),
-    );
-    TypedBatch::new(batch.into_inner().into_ro_snapshot())
-}
-
-/// The requests of the chain's source on `L⁻`.
-pub fn chain_lines_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(
-        readers
-            .lines_before
-            .requests_of(readers.sources.lines_chain),
-    )
-}
-
 /// A line of the chain's union columns with only its return flag set, for testing a gate.
 pub fn q10_line_to_row(returnflag: &str) -> crate::col_deltas::LineRow {
     crate::col_deltas::line_row(
@@ -450,7 +403,7 @@ pub fn q10_line_to_row(returnflag: &str) -> crate::col_deltas::LineRow {
 
 // ---- V12's and V4's reads of the shared readers `O⁺` and `L⁻` ----
 
-fn q12_line(line: &crate::col_deltas::LineRow) -> Q12LineValue {
+pub fn q12_line(line: &crate::col_deltas::LineRow) -> Q12LineValue {
     Tup5(line.0, line.3, line.4, line.5, line.6.clone())
 }
 
@@ -488,37 +441,6 @@ impl NarrowQ12 for ColViews {
     }
 }
 
-/// The requests of V12's source on `O⁺` and on `L⁻`, and the shared partner batches as V12 reads
-/// them. In a state of V12 alone the partner batches hold only V12's rows.
-pub fn q12_orders_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(readers.orders_after.requests_of(readers.sources.orders_v12))
-}
-
-pub fn q12_lines_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(readers.lines_before.requests_of(readers.sources.lines_v12))
-}
-
-pub fn q12_orders_partner(readers: &CollectedReaders) -> SpineSnapshot<OrderPriorityByNodeVector> {
-    narrow_snapshot(&readers.orders_after.partner(), |key, value| {
-        (*key, Tup1(value.1.clone()))
-    })
-}
-
-pub fn q12_lines_partner(readers: &CollectedReaders) -> SpineSnapshot<Q12LineitemVector> {
-    narrow_snapshot(&readers.lines_before.partner(), |key, value| {
-        (*key, q12_line(value))
-    })
-}
-
-/// The requests of V4's source on `O⁺`.
-pub fn q4_orders_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
-    source_requests(readers.orders_after.requests_of(readers.sources.orders_v4))
-}
-
-fn source_requests(requests: &dbsp::trace::merged_index::Requests) -> Vec<Vec<u8>> {
-    requests.iter().map(<[u8]>::to_vec).collect()
-}
-
 /// The rows of a reader's partner batch at the nodes that `requests` name: what one consumer of
 /// a shared reader would have kept alone.
 pub fn restrict_to_requests<V>(
@@ -535,3 +457,23 @@ pub fn q12_passes(line: &Q12LineValue) -> bool {
     let (shipdate, commitdate, receiptdate) = (line.1, line.2, line.3);
     commitdate < receiptdate && shipdate < commitdate
 }
+
+/// V4's read of `O⁺` (its own columns are `O⁺`'s).
+pub trait NarrowQ4 {
+    fn q4_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<OrderNode, V>>,
+    ) -> Result<SpineSnapshot<OrdersVector>, String>;
+}
+
+impl NarrowQ4 for ColViews {
+    fn q4_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<OrderNode, V>>,
+    ) -> Result<SpineSnapshot<OrdersVector>, String> {
+        self.orders_after(delta)
+    }
+}
+
+#[cfg(test)]
+pub(crate) use crate::narrow_readers::*;

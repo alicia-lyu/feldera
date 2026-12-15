@@ -66,8 +66,9 @@ fn fold_rows(
         .collect()
 }
 
+pub mod narrow;
 #[cfg(test)]
-mod narrow;
+mod narrow_readers;
 
 #[cfg(test)]
 mod tests;
