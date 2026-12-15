@@ -1,6 +1,6 @@
 # Views beyond the trie: the pipeline and the boundary
 
-This page defines how a reconstructed view reads tables outside its merged index, and where the merged-index technique stops. It is the framework's one home (user decisions of 2026-12-09 and 2026-12-14, [decisions.md](decisions.md#2026-12-09-views-beyond-the-trie-split-at-a-sort-boundary)). The worked example is TPC-H Q10 on COL. Changes to the framework go here; `decisions.md` gets a short dated entry that links the section.
+This page defines how a reconstructed view reads tables outside its merged index, and where the merged-index technique stops. It is the framework's home for reads outside the index; what views share is in [view-sharing.md](view-sharing.md) (user decisions of 2026-12-09 and 2026-12-14, [decisions.md](decisions.md#2026-12-09-views-beyond-the-trie-split-at-a-sort-boundary)). The worked example is TPC-H Q10 on COL. Changes to the framework go here; `decisions.md` gets a short dated entry that links the section.
 
 ## The problem
 
@@ -37,7 +37,7 @@ Nothing off the trie enters the pipeline. An off-trie join is not interleaved wi
 
 ### Views share a pipeline
 
-Views whose pipelines are the same join share one pipeline, carrying the union of their columns. Each view's predicate sits above the shared `ΔW`, and the pipeline's line gate is the OR of the built views' predicates. V3 and V10 share `C ⋈ O ⋈ L`, and V10 applies `l_returnflag = 'R'` above it. Native's V10 plan has no such join to share; sharing it in reconstructed mode is a common-subexpression rewrite, which an optimizer can reach. Decided on 2026-12-15, replacing the 2026-12-14 rule that each view runs its own pipeline. The rule for every kind of shared state is in [view-sharing.md](view-sharing.md).
+V3 and V10 share one pipeline, `C ⋈ O ⋈ L`, with the union of their columns; V10 applies `l_returnflag = 'R'` above the shared `ΔW`. Decided 2026-12-15, replacing the 2026-12-14 rule that each view runs its own pipeline; the rule is in [view-sharing.md](view-sharing.md#what-is-shared).
 
 ## The boundary is a sort
 
@@ -116,7 +116,7 @@ A stored `W` keyed by nationkey would repeat the pipeline's columns on every R-l
 
 V10 is built as this page says (version 29 of the Q3 program, [decisions](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-14-q10-is-the-fourth-view-the-first-above-a-sort-boundary)):
 
-- **The pipeline:** `merged_index_col::q10` (`Q10Columns`, `Q10Query`, `join_orders_customers`, `join_lineitems_orders`, [its CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md#q10-readers-srcq10rs-srcq10)), built on `ColumnChain`.
+- **The pipeline:** the chain shared with V3 (`ColumnChain<ChainColumnsCol>`, `q3::join_orders_customers`, `q3::join_lineitems_orders`), with V10's request source `q10::ReturnedLines` on `J⁺` ([its CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md#q10-readers-srcq10rs-srcq10)).
 - **The boundary and everything above it:** `q3_trie_view_circuit::view`, where the two joins sit inside `TRIE_PIPELINE_REGION` and `map_index` on `c_nationkey`, `stream_join` and `Nation.integrate()` sit outside it.
 - **The guard:** `Pipeline::nation_open` and its check in `transact_inner`; `BaseState::validate` for the refreshes; `traces_by_region` and `rf1_rf2_match_full_join` for the state above the region.
 - **Native:** `q3.sql` (`V10`, `Nation`), `CIRCUIT.md`'s [V10 section](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md#v10-native).
@@ -130,7 +130,7 @@ Each is a COL pipeline view `W_q` plus stock DBSP above a sort boundary:
 - **Q8:** `W = C ⋈ O ⋈ L`; above it, Part and Supplier with stored inputs, then both Nations and Region by index nested loop.
 - **Q21:** `W = σ(L₁) ⋈ O` with its semijoin and antijoin on Lineitem inside the pipeline (all on `(custkey, orderkey)`); above it, Supplier with a stored `W`, then Nation by index nested loop.
 
-Q5, Q7, Q8, and Q10 share the pipeline's shape `C ⋈ O ⋈ σ(L)` with V3, each with its own projected columns and predicate. The COL library holds that chain as one reusable component of the hook, `ColumnChain` over a `ChainColumns` projection with an optional line predicate.
+Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). The COL library holds the chain as one component of the hook, `ColumnChain`.
 
 ## Open questions
 
