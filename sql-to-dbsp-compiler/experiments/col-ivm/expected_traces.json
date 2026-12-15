@@ -1,0 +1,191 @@
+{
+  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
+  "tables": {
+    "customer": ["c_custkey", "c_name", "c_address", "c_nationkey", "c_phone", "c_acctbal", "c_mktsegment", "c_comment"],
+    "orders": ["o_orderkey", "o_custkey", "o_orderstatus", "o_totalprice", "o_orderdate", "o_orderpriority", "o_clerk", "o_shippriority", "o_comment"],
+    "lineitem": ["l_orderkey", "l_partkey", "l_suppkey", "l_linenumber", "l_quantity", "l_extendedprice", "l_discount", "l_tax", "l_returnflag", "l_linestatus", "l_shipdate", "l_commitdate", "l_receiptdate", "l_shipinstruct", "l_shipmode", "l_comment"],
+    "nation": ["n_nationkey", "n_name", "n_regionkey", "n_comment"]
+  },
+  "modes": {
+    "native": {
+      "state_files": [
+        {
+          "name": "base_error_view_delay", "views": [], "role": "the base circuit's delay of the catalog's constant empty input to its error view; no view's state",
+          "found_by": {"circuit": 0, "descriptor": "Z^-1 in root"}
+        },
+        {
+          "name": "view_error_view_delay", "views": [], "role": "the view circuit's delay of the catalog's constant empty input to its error view; no view's state",
+          "found_by": {"circuit": 1, "descriptor": "Z^-1 in root"}
+        }
+      ],
+      "traces": [
+        {
+          "name": "base_customer", "views": [], "role": "base table Customer, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table customer"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer", "values": "SELECT COUNT(*) FROM customer"}
+        },
+        {
+          "name": "base_orders", "views": [], "role": "base table Orders, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table orders"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders", "values": "SELECT COUNT(*) FROM orders"}
+        },
+        {
+          "name": "base_lineitem", "views": [], "role": "base table Lineitem, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table lineitem"},
+          "count": {"keys": "SELECT COUNT(*) FROM lineitem", "values": "SELECT COUNT(*) FROM lineitem"}
+        },
+        {
+          "name": "base_nation", "views": [], "role": "base table Nation, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table nation"},
+          "count": {"keys": "SELECT COUNT(*) FROM nation", "values": "SELECT COUNT(*) FROM nation"}
+        },
+        {
+          "name": "v3_orders_by_custkey", "views": ["V3"], "role": "V3 O: Orders by o_custkey, read by the customer delta (O- from dC)",
+          "found_by": {"circuit": 1, "descriptor": "orders[key=o_custkey; value=o_orderkey,o_orderdate,o_shippriority]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT o_custkey) FROM orders", "values": "SELECT COUNT(*) FROM orders"}
+        },
+        {
+          "name": "v3_customer_by_custkey", "views": ["V3"], "role": "V3 C: Customer by c_custkey, read by the order delta (C+ from dO)",
+          "found_by": {"circuit": 1, "descriptor": "customer[key=c_custkey; value=c_mktsegment]"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer", "values": "SELECT COUNT(*) FROM customer"}
+        },
+        {
+          "name": "v3_j", "views": ["V3"], "role": "V3 J = Orders join Customer, by o_orderkey, read by the line delta (J+ from dL)",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(orders[key=o_custkey; value=o_orderkey,o_orderdate,o_shippriority], customer[key=c_custkey; value=c_mktsegment])"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders JOIN customer ON c_custkey = o_custkey", "values": "SELECT COUNT(*) FROM orders JOIN customer ON c_custkey = o_custkey"}
+        },
+        {
+          "name": "v3_lineitem_by_orderkey", "views": ["V3"], "role": "V3 L: Lineitem by l_orderkey with V3's columns, read by the J delta (L- from dJ)",
+          "found_by": {"circuit": 1, "descriptor": "lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem", "values": "SELECT COUNT(*) FROM lineitem"}
+        },
+        {
+          "name": "v12_sigma_lineitem_by_orderkey", "views": ["V12"], "role": "V12 sigma(L) by l_orderkey (commit < receipt and ship < commit), read by the order delta",
+          "found_by": {"circuit": 1, "descriptor": "lineitem[where; key=l_orderkey; value=l_linenumber,l_receiptdate,l_shipmode]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_commitdate < l_receiptdate AND l_shipdate < l_commitdate", "values": "SELECT COUNT(*) FROM lineitem WHERE l_commitdate < l_receiptdate AND l_shipdate < l_commitdate"}
+        },
+        {
+          "name": "shared_orders_by_orderkey", "views": ["V12", "V4", "V10"], "role": "Orders by o_orderkey with o_orderpriority, o_orderdate and (since V10) o_custkey: one trace shared by V12's join, V4's join and V10's LO",
+          "found_by": {"circuit": 1, "descriptor": "orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey]"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders", "values": "SELECT COUNT(*) FROM orders"}
+        },
+        {
+          "name": "v4_aggregate_input", "views": ["V4"], "role": "V4 aggregate's input integral: each order's count of late lines, as the weight of a key-only row",
+          "found_by": {"circuit": 1, "descriptor": "Weigh(lineitem[where; key=l_orderkey; value=])"},
+          "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_commitdate < l_receiptdate", "values": null}
+        },
+        {
+          "name": "v4_d", "views": ["V4"], "role": "V4 D: the upsert's output, the orders with a late line, which the join also reads",
+          "found_by": {"circuit": 1, "descriptor": "Upsert(AggregateIncremental(Weigh(lineitem[where; key=l_orderkey; value=])))"},
+          "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_commitdate < l_receiptdate", "values": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_commitdate < l_receiptdate"}
+        },
+        {
+          "name": "v10_sigma_lineitem_by_orderkey", "views": ["V10"], "role": "V10 sigma(L) by l_orderkey (returned lines), read by the order delta (sigma(L)- from dO)",
+          "found_by": {"circuit": 1, "descriptor": "lineitem[where; key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_returnflag = 'R'", "values": "SELECT COUNT(*) FROM lineitem WHERE l_returnflag = 'R'"}
+        },
+        {
+          "name": "v10_nation_by_nationkey", "views": ["V10"], "role": "V10 N: Nation by n_nationkey, read by the customer delta (N- from dC)",
+          "found_by": {"circuit": 1, "descriptor": "nation[key=n_nationkey; value=n_name]"},
+          "count": {"keys": "SELECT COUNT(*) FROM nation", "values": "SELECT COUNT(*) FROM nation"}
+        },
+        {
+          "name": "v10_customer_by_nationkey", "views": ["V10"], "role": "V10 NC input: Customer by c_nationkey, read only by C+ from dN, the term for a Nation change",
+          "excluded": true,
+          "found_by": {"circuit": 1, "descriptor": "customer[key=c_nationkey; value=c_custkey,c_name,c_address,c_phone,c_acctbal,c_comment]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT c_nationkey) FROM customer", "values": "SELECT COUNT(*) FROM customer"}
+        },
+        {
+          "name": "v10_lo", "views": ["V10"], "role": "V10 LO = sigma(L) join Orders, by o_custkey, read by the NC delta (LO- from dNC)",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(lineitem[where; key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey])"},
+          "count": {"keys": "SELECT COUNT(DISTINCT o_custkey) FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE l_returnflag = 'R'", "values": "SELECT COUNT(*) FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE l_returnflag = 'R'"}
+        },
+        {
+          "name": "v10_nc", "views": ["V10"], "role": "V10 NC = Nation join Customer, by c_custkey, read by the LO delta (NC+ from dLO)",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(nation[key=n_nationkey; value=n_name], customer[key=c_nationkey; value=c_custkey,c_name,c_address,c_phone,c_acctbal,c_comment])"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer JOIN nation ON c_nationkey = n_nationkey", "values": "SELECT COUNT(*) FROM customer JOIN nation ON c_nationkey = n_nationkey"}
+        },
+        {
+          "name": "view_v3", "views": ["V3"], "role": "the materialized view V3's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v3"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON o_orderkey = l_orderkey", "values": null}
+        },
+        {
+          "name": "view_v12", "views": ["V12"], "role": "the materialized view V12's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v12"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders JOIN lineitem ON o_orderkey = l_orderkey WHERE l_commitdate < l_receiptdate AND l_shipdate < l_commitdate", "values": null}
+        },
+        {
+          "name": "view_v4", "views": ["V4"], "role": "the materialized view V4's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v4"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders WHERE EXISTS (SELECT 1 FROM lineitem WHERE l_orderkey = o_orderkey AND l_commitdate < l_receiptdate)", "values": null}
+        },
+        {
+          "name": "view_v10", "views": ["V10"], "role": "the materialized view V10's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v10"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey JOIN nation ON c_nationkey = n_nationkey WHERE l_returnflag = 'R'", "values": null}
+        }
+      ]
+    },
+    "reconstructed": {
+      "state_above_region": {"integrate": 1},
+      "state_files": [
+        {
+          "name": "base_error_view_delay", "views": [], "role": "the base circuit's delay of the catalog's constant empty input to its error view; no view's state",
+          "found_by": {"circuit": 0, "descriptor": "Z^-1 in root"}
+        },
+        {
+          "name": "v10_nation_integral", "views": ["V10"], "role": "V10's only state above the sort boundary: Nation's integral (a stock integrate, 25 rows), joined by the re-indexed delta of W, with no stored W",
+          "found_by": {"circuit": 1, "descriptor": "Z^-1 in integrate"}
+        }
+      ],
+      "traces": [
+        {
+          "name": "base_customer", "views": [], "role": "base table Customer, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table customer"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer", "values": "SELECT COUNT(*) FROM customer"}
+        },
+        {
+          "name": "base_orders", "views": [], "role": "base table Orders, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table orders"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders", "values": "SELECT COUNT(*) FROM orders"}
+        },
+        {
+          "name": "base_lineitem", "views": [], "role": "base table Lineitem, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table lineitem"},
+          "count": {"keys": "SELECT COUNT(*) FROM lineitem", "values": "SELECT COUNT(*) FROM lineitem"}
+        },
+        {
+          "name": "base_nation", "views": [], "role": "base table Nation, primary-key input map",
+          "found_by": {"circuit": 0, "descriptor": "table nation"},
+          "count": {"keys": "SELECT COUNT(*) FROM nation", "values": "SELECT COUNT(*) FROM nation"}
+        },
+        {
+          "name": "merged_index", "views": ["V3", "V12", "V4", "V10"], "role": "the COL merged index: one entry per customer, order and line item, shared by every view",
+          "found_by": {"named": "q3_manual_merged_index"},
+          "count": {"keys": "SELECT (SELECT COUNT(*) FROM customer) + (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM lineitem)", "values": "SELECT (SELECT COUNT(*) FROM customer) + (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM lineitem)"}
+        },
+        {
+          "name": "view_v3", "views": ["V3"], "role": "the materialized view V3's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v3"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON o_orderkey = l_orderkey", "values": null}
+        },
+        {
+          "name": "view_v12", "views": ["V12"], "role": "the materialized view V12's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v12"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders JOIN lineitem ON o_orderkey = l_orderkey WHERE l_commitdate < l_receiptdate AND l_shipdate < l_commitdate", "values": null}
+        },
+        {
+          "name": "view_v4", "views": ["V4"], "role": "the materialized view V4's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v4"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders WHERE EXISTS (SELECT 1 FROM lineitem WHERE l_orderkey = o_orderkey AND l_commitdate < l_receiptdate)", "values": null}
+        },
+        {
+          "name": "view_v10", "views": ["V10"], "role": "the materialized view V10's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v10"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey JOIN nation ON c_nationkey = n_nationkey WHERE l_returnflag = 'R'", "values": null}
+        }
+      ]
+    }
+  }
+}

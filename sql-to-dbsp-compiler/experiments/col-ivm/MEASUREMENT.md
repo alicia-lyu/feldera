@@ -23,7 +23,7 @@ Nothing here infers an unmeasured quantity.
 4. [Version 27: the K = 10 cross](#version-27-the-k--10-cross-v3-and-v12-2026-12-08), with [the comparison against version 23](#against-the-version-23-cross).
 5. [Synopsis](#synopsis): which measurement decided which dimension.
 6. [Dimensions](#dimensions): active and decided.
-7. [The view circuit holds four views](#the-view-circuit-holds-four-views), definitions, report fields, workloads and options.
+7. [The view circuit holds four views](#the-view-circuit-holds-four-views), [the Mac view check](#the-mac-view-check), definitions, report fields, workloads and options.
 8. [Appendix: measurement versions](#appendix-measurement-versions).
 
 ## Current state
@@ -471,7 +471,7 @@ From version 29 the view circuit also maintains Q10's `V10 = σ(Lineitem) ⋈ Or
 
 Decided 2026-12-14 ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md#an-unchanging-partner-needs-no-stored-w)): size comparisons leave out the native traces that only a `ΔN` term reads, so that native is compared as if Feldera could declare Nation unchanging, and both modes run under the same assumption. In `V10`'s bushy plan that is one trace, `Customer` by `c_nationkey`, which only `C⁺ ← ΔN` of `NC = N ⋈ C` reads (`NC` becomes `ΔC ⋈ N⁺`). `N`, `NC` and `LO` stay, since customer changes are not assumed away, and so does `σ(L)` by `o_orderkey`.
 
-- **Finding it.** In a pilot's `driver.q3.graph.json` the trace is the one whose readers are `NC`'s `JoinTrace` alone, and whose writer is the re-index of `Customer` on its fifth column (`c_nationkey`; [CIRCUIT.md](CIRCUIT.md#v10-native)). Its persistent id is `<worker>-c1-<node>`, which `image_space.py --excluded ID` marks in its table and leaves out of a second total. Nothing is inferred from sizes: the id comes from the graph.
+- **Finding it.** In a pilot's `driver.q3.graph.json` the trace is the one whose readers are `NC`'s `JoinTrace` alone, and whose writer is the re-index of `Customer` on its fifth column (`c_nationkey`; [CIRCUIT.md](CIRCUIT.md#v10-native)). Its persistent id is `<worker>-c1-<node>`, which `image_space.py --excluded ID` marks in its table and leaves out of a second total. Nothing is inferred from sizes: the id comes from the graph. `trace_inventory.py` resolves it (the entry marked `excluded` in `expected_traces.json`), and the Mac view check found `0-c1-118` ([below](#the-mac-view-check)); a Linux host confirms it.
 - **What it costs, from the code.** RF1 and RF2 never change a customer, so the excluded trace costs no refresh time; it costs load time and image size. How much is not measured.
 - **Say it beside every size comparison:** which traces were excluded and why, and that COL's payloads carry the columns of all eleven COL queries while native holds only the measured views' ([disk space](#disk-space-at-version-28)).
 
@@ -497,6 +497,34 @@ From version 27 the view circuit maintains Q3's `V3` and Q12's `V12` in one tran
 - **σ is applied as the compiler places it.** Native filters `Lineitem` below the `V12` join, so its `Lineitem` index holds only the lines that pass. Reconstructed applies σ to `ΔL` before the join and to each line of the partner `L⁻` inside it; the index holds every line, and `L⁻` decodes every line of a changed order to test σ (a caveat of an index shared by eleven queries). `O⁺` requests only the `ΔL` lines that pass σ, as native probes only those.
 - **New images.** The native checkpoint gains `V12`'s traces and the view circuit's tables widen to the union of Q3's and Q12's columns (`o_orderpriority`, `l_commitdate`, `l_receiptdate`, `l_shipmode`), and the reconstructed side changes `merged-index-col/src` and `q3-trie-view-circuit/src`: the image sources digest differs, so version 26 images are invalid. This change is under test (the views' costs are what the runs measure), so [the image-reuse rule](../../../docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test) does not apply.
 - **`V3`'s results are not comparable with version 26's.** Both modes now also maintain `V12`, so `views_ms`, the view reads and the sizes include it. Compare modes at version 27 only.
+
+## The Mac view check
+
+`view_check.sh` runs every view at small scale on the Mac before it lands (decided 2026-12-14; steps and runtime in [CLAUDE.md](CLAUDE.md#the-mac-view-check)). **Every size below is at scale factor 0.01 on a Mac, with measurement status `smoke`: a smoke size, not a result, and not comparable with the SF 10 sizes above or with a Linux run.** At this scale each trace is one to five files, so its bytes are mostly block padding. Nothing here is a timing, and none is a claim about savings. Raw artifacts (`target/view-check/full/20261215T044337Z/`) are local only.
+
+**First run, `V10` (version 29, full set, 2026-12-14).** All steps passed:
+
+- **Verified run.** Both modes loaded and refreshed (two RF1/RF2 pairs, the clustered workload) with every transaction checked against the Rust reference join.
+- **Images and pilot.** Both images built, the 1-run pilot ran from them, and `report_problems` and the reader checks passed. `V10.J+` had `entries_filtered` 119 on 15 requests (the `ΔL` lines that were not returned); `V12.O+` 139, and `V4.N+` and `V4.O+` equal at 64 on 34 requests.
+- **Inventory.** Native: 21 traces (4 base tables, 13 operator traces, 4 views) and two 32-byte delay files; reconstructed: 9 traces (4 base tables, 4 views, the merged index), one 32-byte delay file and one of Nation's integral. Every row count equals SQLite's; the key level's count is exact for a one-file trace and a lower bound otherwise (`V10`'s `LO` trace has two files and 1,475 key rows against 992 distinct keys).
+- **The trace guard, in the release run.** `sequence.state_above_the_trie_pipeline` lists only `integrate` (Nation's integral), and nothing lies inside `trie_pipeline`, in the verified run and in the pilot.
+
+**The excluded trace.** [The size comparison's exclusion](#the-size-comparisons-exclusion) is, in this build's native image, the persistent id `0-c1-118` (worker 0, circuit 1, node 118): `Customer` by `c_nationkey`, written by the `Map` of the generated `lib.rs`, read by `NC`'s `JoinTrace` alone. `trace_inventory.py` finds it from the graph and the generated source, never from its size, and `view_check.sh` passes it to `image_space.py --excluded`. The node number belongs to this circuit's generation: a Linux host with the same compiler and view set should get the same id, and confirms it with the inventory instead of finding it.
+
+**Per-trace bytes of the run files**, measured by `layer_blocks` (an image's checkpoint, one worker):
+
+| Part | Native | Reconstructed |
+| --- | ---: | ---: |
+| Base tables (the same in both) | 14,839,296 | 14,839,296 |
+| Materialized views (the same in both) | 14,131,712 | 14,131,712 |
+| Operator traces of the views (13 traces) | 9,859,072 | none |
+| The merged index (2 files) | none | 6,811,136 |
+| **Total** | **38,830,080** | **35,782,144** |
+| **Total without the excluded trace** (382,464 bytes) | **38,447,616** | 35,782,144 |
+
+The five traces `V10` adds natively, in bytes (rows are key level / value level): `σ(L)` by `l_orderkey`, 1,058,304 (6,518 / 14,902); `N`, 2,560 (25 / 25); `Customer` by `c_nationkey`, 382,464, excluded (25 / 1,500); `LO`, 996,352 (1,475 / 14,902); `NC`, 402,432 (1,500 / 1,500). Nation's integral in the reconstructed image is a 1,648-byte state file (`z1-0-c1-66.dat`), which is not a run file and so is in no total above. As before, COL's payloads carry the columns of all eleven COL queries and native holds only the four views' ([disk space](#disk-space-at-version-28)).
+
+**Surprises of the first run, none about the views.** (1) The local dbgen build writes no trailing `|`, so the `.tbl` reader of the inventory takes either form. (2) A delay operator's state is a `z1-*.dat` file, not a run file, so `image_space.py` never lists Nation's integral; the inventory lists such files separately.
 
 ## Definitions
 

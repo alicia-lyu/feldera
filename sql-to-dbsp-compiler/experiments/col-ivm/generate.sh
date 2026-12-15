@@ -61,6 +61,25 @@ if [[ -z "${view_list}" ]]; then
   exit 1
 fi
 
+# A regeneration that changes nothing must leave the files' modification times alone: Cargo
+# rebuilds a crate whose source is newer than its last build, and every `measure.py` run starts
+# with a regeneration, so each would compile both circuits again. `remember FILE` copies a file
+# (with its time) before it is replaced, and `restore_if_same FILE` puts the copy back when the
+# new file has the same bytes.
+remember() {
+  if [[ -f "$1" ]]; then
+    cp -p -- "$1" "$1.previous"
+  fi
+}
+restore_if_same() {
+  if [[ -f "$1.previous" ]]; then
+    if cmp -s -- "$1.previous" "$1"; then
+      cp -p -- "$1.previous" "$1"
+    fi
+    perl -e 'unlink shift' "$1.previous"
+  fi
+}
+
 # generate_circuit SQL CRATE_DIR PLAN_FILE [COMPILER_ARG...]
 # An empty PLAN_FILE skips the relational plan. The compiler wrapper always exits 0, so each
 # run goes to a scratch directory and the crate is replaced only when the compiler wrote a
@@ -95,14 +114,20 @@ generate_circuit() {
   # (`init(move || Tup0::new())` for V4's unit value).
   # Keep their Clippy allowances scoped to this file so handwritten code remains strict.
   perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity, clippy::redundant_closure)]\n}' "${scratch}/lib.rs"
+  remember "${crate}/src/lib.rs"
+  remember "${crate}/src/stubs.rs"
   mv -- "${scratch}/lib.rs" "${crate}/src/lib.rs"
   if [[ -f "${scratch}/stubs.rs" ]]; then
     mv -- "${scratch}/stubs.rs" "${crate}/src/stubs.rs"
   fi
   # rustfmt resolves the `stubs` and `udf` modules, so it runs where they live.
   rustfmt --edition 2021 "${crate}/src/lib.rs"
+  restore_if_same "${crate}/src/lib.rs"
+  restore_if_same "${crate}/src/stubs.rs"
   if [[ -n "${plan}" ]]; then
+    remember "${plan}"
     mv -- "${scratch}/plan.json" "${plan}"
+    restore_if_same "${plan}"
   fi
   rmdir -- "${scratch}"
 }

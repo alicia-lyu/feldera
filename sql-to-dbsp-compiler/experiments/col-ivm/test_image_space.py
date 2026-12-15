@@ -166,6 +166,8 @@ class ImageSpaceTest(unittest.TestCase):
         without = [line for line in text.splitlines() if "without the excluded" in line][0]
         self.assertIn("| 2 |", total)
         self.assertIn("| 1 |", without)
+        # The bytes of each total, with no rounding to GB.
+        self.assertIn("Run files: 2,885 bytes; without the excluded traces: 1,184 bytes", text)
         # Without exclusions there is one total only.
         self.assertNotIn("without the excluded", image_space.render("native-A", totals, {}))
         # An id that no trace has is an error, not a silent no-op.

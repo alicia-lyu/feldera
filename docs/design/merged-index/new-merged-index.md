@@ -124,7 +124,7 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
    Then the order of work and the verification.
 7. **Write the derivation with its correctness cases**, and make each case a fixture (for `V4`: first late line, last removed, a line that is not late, a flip, an order deleted, moved, or arriving for orphan lines).
 8. **Rename what the new view outgrows.** `Q3State` became `ColViews` when it held every view. Names the plan keeps, such as `q3.sql` and the program names, stay.
-9. **Land it as one change.** Work in the order DBSP operator, generalization, the query's readers and hook, then circuit, driver, and docs; in one worktree, one build at a time. Squash onto `main` once `verify.sh` passes and the earlier views' transcript fields are unchanged. List the choices the plan did not settle for the user. Record the decisions (`col-ivm/DECISIONS.md` for the view, [decisions.md](decisions.md) for generic rules), bump the measurement version with the image rebuild in `LINUX-HANDOFF.md` (step 10), and clean the worktree's build output.
+9. **Land it as one change.** Work in the order DBSP operator, generalization, the query's readers and hook, then circuit, driver, and docs; in one worktree, one build at a time. Squash onto `main` once `verify.sh` passes and the earlier views' transcript fields are unchanged, and `view_check.sh` has passed on the Mac (decided 2026-12-14, [decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-small-scale-image-check)): it runs dbgen at scale factor 0.01 through a verified run, the images, a pilot, per-trace sizes and the trace inventory, in about 30 s with warm builds and about 26 min with cold release builds (the first run of `V10`, [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md#the-mac-view-check)). Run it after `verify.sh`, before squashing. List the choices the plan did not settle for the user. Record the decisions (`col-ivm/DECISIONS.md` for the view, [decisions.md](decisions.md) for generic rules), bump the measurement version with the image rebuild in `LINUX-HANDOFF.md` (step 10), and clean the worktree's build output.
 10. **Sweep the handoff for the new version.** The Linux agent runs from `LINUX-HANDOFF.md`, so a stale line there costs a host's time. V4 updated the top of the file and left the old view list and version further down (Linux agent's feedback of 2026-12-09).
 
     - **Grep, then fix every hit.** Search `LINUX-HANDOFF.md`, `MEASUREMENT.md` and `linux/` for the previous view and version (`grep -n 'V12\|27'` for V4). Fix the image set names in the commands, the version gate in the pass criterion, the view lists, and what "Report back" says `views_ms` covers.
@@ -133,7 +133,7 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
     - **Pin the transcript hashes.** Record the SHA-256 and entry count of the RF1/RF2 and general transcripts in the version's entry of `col-ivm/CLAUDE.md`, so the next host compares them in one line.
 11. **Account for the view's state in both modes when reporting it.** Both points below were corrected in a report on 2026-12-10:
 
-    - **Count every native trace the view adds,** aggregates' and intermediate results' traces included, not only its join indexes. `V4` shares `Orders`' index with `V12` but adds two traces of 13.75 M rows (0.5 GB). Read them from an image's checkpoint, not from the plan.
+    - **Count every native trace the view adds,** aggregates' and intermediate results' traces included, not only its join indexes. `V4` shares `Orders`' index with `V12` but adds two traces of 13.75 M rows (0.5 GB). Read them from an image's checkpoint, not from the plan: `view_check.sh` does it at small scale, and its inventory (`expected_traces.json`) fails on a trace that the file does not list.
     - **A size comparison states what each side holds.** COL's payloads carry every served query's columns; native's view circuit holds only the measured views'. Say so beside any comparison of the two ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#disk-space-at-version-28)).
 
 ### Mechanics
@@ -156,6 +156,14 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
     - `verify.sh` keeps every stage on the full set and adds one that builds the set without the last view (`DROPPED_VIEW`) and compares its transcripts with the full set's; the new view becomes `DROPPED_VIEW`.
 
     The Q3 program's instance is in [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md#the-view-set).
+
+11. **The small-scale check and its inventory** (decided 2026-12-14, [decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-small-scale-image-check)). `col-ivm/expected_traces.json` lists, per mode, each trace of an image that the plan's traced reads imply: its role, how to find it in a pilot's profile graph (what writes it, never its size), and SQLite counts of its key and value levels over the base `.tbl` files. A new view adds its entries in the same change, read from the plan of workflow step 2:
+
+    - one entry per native trace the view adds, with the views that share it listed (a shared trace that the view widens changes its `found_by`, so update that entry too);
+    - the native trace that only an unchanging table's delta term reads, marked `excluded`;
+    - in reconstructed mode, the state above the trie pipeline (`state_above_region`) and the integral of the view's output, if the view adds any.
+
+    `view_check.sh` then fails on a missing trace, a trace the file does not list, a miscounted trace, and any state inside the `trie_pipeline` region or outside it that the file does not list. `trace_inventory.py` has its own tests (`test_trace_inventory.py`), which `verify.sh` runs; the check itself needs dbgen and release builds, so `verify.sh` does not run it.
 
 ## Open questions
 

@@ -10,6 +10,17 @@ The Q3 driver commands (generate, test, `verify.sh`, the driver, `measure.py`) a
 [LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md). Rules for any index and experiment are in
 [experiments/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md).
 
+Before a new view lands, `col-ivm/view_check.sh` runs it at small scale on this Mac: dbgen at scale
+factor 0.01, a verified run, images, a pilot, per-trace sizes and the trace inventory. It writes to
+the ignored `col-ivm/target/view-check/<view set>/<timestamp>/` and its `summary.md` holds each
+step's outcome ([decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-small-scale-image-check)):
+
+```bash
+# From sql-to-dbsp-compiler/experiments/col-ivm, with JDK 21 and the compiler built
+./view_check.sh                  # the full view set
+./view_check.sh --views V3,V12   # a subset (its own images; no inventory)
+```
+
 Raw artifacts (logs, graph exports, reports) go in ignored `target/` directories. They are
 local only and not tracked documentation.
 

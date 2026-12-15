@@ -165,7 +165,9 @@ class Graph:
 
     def __init__(self, graph: dict[str, Any]) -> None:
         self.labels: dict[str, str] = {}
-        self._collect(graph.get("nodes", []))
+        # Node (or cluster) id → the labels of the clusters around it, outermost first.
+        self.enclosing: dict[str, tuple[str, ...]] = {}
+        self._collect(graph.get("nodes", []), ())
         self.successors: dict[str, list[str]] = defaultdict(list)
         self.predecessors: dict[str, list[str]] = defaultdict(list)
         for edge in graph.get("edges", []):
@@ -174,22 +176,26 @@ class Graph:
             self.successors[edge["from_node"]].append(edge["to_node"])
             self.predecessors[edge["to_node"]].append(edge["from_node"])
 
-    def _collect(self, nodes: Any) -> None:
-        """Gathers labels from a node tree. `Graph::to_json` wraps each node in its kind,
-        `{"Simple": {...}}` or `{"Cluster": {...}}`; the root is a bare cluster."""
+    def _collect(self, nodes: Any, around: tuple[str, ...]) -> None:
+        """Gathers labels and enclosing clusters from a node tree. `Graph::to_json` wraps each
+        node in its kind, `{"Simple": {...}}` or `{"Cluster": {...}}`; the root is a bare
+        cluster."""
         for node in nodes if isinstance(nodes, list) else [nodes]:
             if not isinstance(node, dict):
                 continue
             if len(node) == 1 and isinstance(next(iter(node.values())), dict):
                 node = next(iter(node.values()))
-            if "id" in node and node.get("label"):
-                self.labels[node["id"]] = node["label"].split("\\l")[0].strip()
-            self._collect(node.get("nodes", []))
+            label = ""
+            if "id" in node:
+                self.enclosing[node["id"]] = around
+                if node.get("label"):
+                    label = node["label"].split("\\l")[0].strip()
+                    self.labels[node["id"]] = label
+            self._collect(node.get("nodes", []), around + (label,) if label else around)
 
-    def _nearest_operators(self, start: str, edges: dict[str, list[str]]) -> list[str]:
-        """The first operators past the plumbing from `start`, in the direction of `edges`; an
-        operator label that occurs more than once (two joins at the same source line) is given
-        with its count, as `JoinTrace @ … ×2`."""
+    def nearest_nodes(self, start: str, edges: dict[str, list[str]]) -> list[str]:
+        """The first operators past the plumbing from `start`, in the direction of `edges`, as
+        node ids in discovery order."""
         found: list[str] = []
         seen, frontier = {start}, list(edges.get(start, []))
         while frontier:
@@ -201,7 +207,13 @@ class Graph:
             if label is None or label.split(" @ ")[0] in PLUMBING:
                 frontier += edges.get(node, [])
             else:
-                found.append(label)
+                found.append(node)
+        return found
+
+    def _nearest_operators(self, start: str, edges: dict[str, list[str]]) -> list[str]:
+        """The labels of `nearest_nodes`; an operator label that occurs more than once (two
+        joins at the same source line) is given with its count, as `JoinTrace @ … ×2`."""
+        found = [self.labels[node] for node in self.nearest_nodes(start, edges)]
         counts = {label: found.count(label) for label in found}
         return [label if count == 1 else f"{label} ×{count}" for label, count in counts.items()]
 
@@ -268,6 +280,12 @@ def render(name: str, totals: dict[str, Trace], graphs: dict[int, Graph],
         rows.append(f"| **Total without the excluded traces** | | "
                     f"{sum(total.files for total in kept)} | "
                     f"{sum(total.size for total in kept) / 1e9:.3f} | | | | | | | | |")
+    # The GB column has three decimals, too coarse for a small image: give the bytes as well.
+    bytes_line = f"Run files: {size:,} bytes"
+    if excluded:
+        bytes_line += (f"; without the excluded traces: "
+                       f"{sum(total.size for trace, total in totals.items() if trace not in excluded):,} bytes")
+    rows += ["", bytes_line]
     return "\n".join(rows)
 
 
