@@ -18,11 +18,14 @@ then, per run: pressure per refresh, completed merges and the mergers' real time
 the end per spine, the memtable fields (measurement version 18; "—" before), and the
 window peak and end RSS. A run whose status is not `complete` is listed, not measured.
 
-Last, for merged-index runs from measurement version 27, one row per phase, view and reader
-(`reader_counts`: `V3`'s `C+`, `O-`, `J+`, `L-`, `V12`'s `O+`, `L-`, and, from version 28,
-`V4`'s `N+`, `D-`, `O+`, and, from version 29, `V10`'s `C+`, `O-`, `J+`, `L-`), per transaction: the requests, the driving-delta entries the request
-filter dropped, the keys kept, and the values taken. The scan's reads are shared by the views;
-only these counters split by view. The table is left out when no run has them.
+Last, for merged-index runs from measurement version 30, one row per phase and reader
+(`reader_counts`), labeled with the built views it serves (`O+` of `V12+V4`; the chain, which
+`V3` and `V10` share, is `V3+V10`), per transaction: the requests, the driving-delta entries the
+request filter dropped, the keys kept, and the values taken. These four are the reader's shared
+work and are never divided among its views. The last column, `requests_by_view`, is each
+consumer's own requests before the union, the one figure that splits by view. The scan's reads are
+shared by the views. The table is left out when no run has them. One view's cost is the full view
+set against the set without it.
 
 Writes by kind come from `spill_kinds.py MANIFEST` on a `--diagnostics` rerun.
 """
@@ -106,26 +109,35 @@ def memtable_summary(refreshes: list[dict[str, Any]]) -> str:
 READER_COUNTS = ("requests", "entries_filtered", "keys_kept", "values_taken")
 
 
-def reader_rows(refreshes: list[dict[str, Any]]) -> list[tuple[str, str, list[float]]]:
-    """Per view and reader, each counter summed over the refreshes, per transaction.
+def reader_rows(
+        refreshes: list[dict[str, Any]]) -> list[tuple[str, str, list[float], dict[str, float]]]:
+    """Per reader, each counter summed over the refreshes, per transaction.
 
-    Refreshes without `reader_counts` (native runs, and reports before version 27) add
-    nothing, so an empty list means the run has no per-view counters.
+    A row of `reader_counts` is `{"reader", "consumers", <READER_COUNTS>, "requests_by_view"}`.
+    Returns `(consumers, reader, counters, requests_by_view)`, each per transaction. Refreshes
+    without `reader_counts` (native runs, and reports before version 30) add nothing, so an
+    empty list means the run has no reader counters.
     """
     sums: dict[tuple[str, str], list[int]] = {}
+    by_view: dict[tuple[str, str], dict[str, int]] = {}
     transactions = 0
     for refresh in refreshes:
-        views = refresh.get("reader_counts")
-        if not views:
+        rows = refresh.get("reader_counts")
+        if not rows:
             continue
         transactions += refresh["transactions"]
-        for view, readers in views.items():
-            for reader, counts in readers.items():
-                total = sums.setdefault((view, reader), [0] * len(READER_COUNTS))
-                for index, name in enumerate(READER_COUNTS):
-                    total[index] += counts[name]
-    return [(view, reader, [per_transaction(value, transactions) for value in total])
-            for (view, reader), total in sorted(sums.items())]
+        for row in rows:
+            key = (row["consumers"], row["reader"])
+            total = sums.setdefault(key, [0] * len(READER_COUNTS))
+            for index, name in enumerate(READER_COUNTS):
+                total[index] += row[name]
+            consumer_totals = by_view.setdefault(key, {})
+            for consumer, requests in row["requests_by_view"].items():
+                consumer_totals[consumer] = consumer_totals.get(consumer, 0) + requests
+    return [(consumers, reader, [per_transaction(value, transactions) for value in total],
+             {consumer: per_transaction(value, transactions)
+              for consumer, value in sorted(by_view[(consumers, reader)].items())})
+            for (consumers, reader), total in sorted(sums.items())]
 
 
 def run_summary(driver: dict[str, Any], refreshes: list[dict[str, Any]]) -> dict[str, str]:
@@ -170,9 +182,12 @@ def manifest_rows(manifest_path: Path,
             phase_lines.append(
                 f"| {arm} | {mode} | {phase.upper()} | {p50:.2f} / {p95:.2f} / {p99:.2f} "
                 f"| {row['worker_reads']:.1f} | {index} | {row['base_p50']:.2f} |")
-            for view, reader, values in reader_rows(chosen):
+            for consumers, reader, values, by_view in reader_rows(chosen):
                 counts = " | ".join(f"{value:.1f}" for value in values)
-                reader_lines.append(f"| {arm} | {phase.upper()} | {view} | {reader} | {counts} |")
+                requests_by_view = ", ".join(f"{consumer} {value:.1f}"
+                                             for consumer, value in by_view.items())
+                reader_lines.append(f"| {arm} | {phase.upper()} | {consumers} | {reader} "
+                                    f"| {counts} | {requests_by_view} |")
         summary = run_summary(driver, refreshes)
         run_lines.append(f"| {arm} | {mode} | {summary['pressure']} | {summary['merges']} "
                          f"| {summary['runs']} | {summary['memtable']} | {summary['rss']} |")
@@ -188,12 +203,13 @@ def render(manifest_paths: list[Path], first_refresh: int) -> str:
         reader_lines += readers
     reader_table = [
         "",
-        "Merged-index readers per view, per transaction (the scan's reads are shared by every "
-        "view; only these counters split by view).",
+        "Merged-index readers, per transaction. A reader is one row, labeled with the views it "
+        "serves; the first four counters are shared work and are not divided among the views, "
+        "and only requests by view splits by view.",
         "",
-        "| Arm | Phase | View | Reader | requests | entries filtered | keys kept "
-        "| values taken |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
+        "| Arm | Phase | Views served | Reader | requests | entries filtered | keys kept "
+        "| values taken | requests by view |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
         *reader_lines,
     ] if reader_lines else []
     return "\n".join([

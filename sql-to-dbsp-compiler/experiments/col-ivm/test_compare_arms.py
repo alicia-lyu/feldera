@@ -10,7 +10,7 @@ import compare_arms
 
 def refresh(number: int, phase: str, ivm: list[float], *, pressure: str = "critical",
             memtable: dict | None = None, merges: int = 3,
-            reader_counts: dict | None = None) -> dict:
+            reader_counts: list | None = None) -> dict:
     spine = {"owner": "query", "runs_at_end": 4, "completed_merges": merges,
              "merge_real_ms": 1000.0}
     if memtable is not None:
@@ -90,26 +90,29 @@ class CompareArmsTest(unittest.TestCase):
         self.assertNotIn("| arm-x | native | RF1", text)
         self.assertIn("| arm-x | merged-index | RF1 |", text)
 
-    def test_reader_counts_are_per_view_and_per_transaction(self) -> None:
-        def counts(requests: int, filtered: int) -> dict:
-            return {"requests": requests, "entries_filtered": filtered,
-                    "keys_kept": 2 * requests, "values_taken": 3 * requests}
-        views = {"V3": {"L-": counts(4, 0)}, "V12": {"O+": counts(2, 6)},
-                 "V4": {"D-": counts(1, 0)}}
+    def test_a_reader_is_one_row_labeled_with_its_views_and_per_transaction(self) -> None:
+        def row(reader: str, consumers: str, requests: int, filtered: int,
+                by_view: dict) -> dict:
+            return {"reader": reader, "consumers": consumers, "requests": requests,
+                    "entries_filtered": filtered, "keys_kept": 2 * requests,
+                    "values_taken": 3 * requests, "requests_by_view": by_view}
+        rows = [row("L-", "V3+V10", 4, 0, {"V3+V10": 4}),
+                row("O+", "V12+V4", 2, 6, {"V12": 2, "V4": 1}),
+                row("D-", "V4", 1, 0, {"V4": 1})]
         path = self.write([run("merged-index", [
-            refresh(2, "rf1", [1.0, 1.0], reader_counts=views),
-            refresh(3, "rf1", [1.0, 1.0], reader_counts=views)])])
+            refresh(2, "rf1", [1.0, 1.0], reader_counts=rows),
+            refresh(3, "rf1", [1.0, 1.0], reader_counts=rows)])])
         text = compare_arms.render([path], first_refresh=2)
-        self.assertIn("| arm-x | RF1 | V12 | O+ | 1.0 | 3.0 | 2.0 | 3.0 |", text)
-        self.assertIn("| arm-x | RF1 | V3 | L- | 2.0 | 0.0 | 4.0 | 6.0 |", text)
-        self.assertLess(text.index("| V12 | O+"), text.index("| V3 | L-"))
-        self.assertIn("| arm-x | RF1 | V4 | D- | 0.5 | 0.0 | 1.0 | 1.5 |", text)
-        self.assertIn("shared by every view", text)
-        self.assertNotIn("both views", text)
+        self.assertIn("| arm-x | RF1 | V12+V4 | O+ | 1.0 | 3.0 | 2.0 | 3.0 | V12 1.0, V4 0.5 |",
+                      text)
+        self.assertIn("| arm-x | RF1 | V3+V10 | L- | 2.0 | 0.0 | 4.0 | 6.0 | V3+V10 2.0 |", text)
+        self.assertLess(text.index("| V12+V4 | O+"), text.index("| V3+V10 | L-"))
+        self.assertIn("| arm-x | RF1 | V4 | D- | 0.5 | 0.0 | 1.0 | 1.5 | V4 0.5 |", text)
+        self.assertIn("not divided among the views", text)
 
     def test_runs_without_reader_counts_leave_the_table_out(self) -> None:
         path = self.write([run("native", [refresh(2, "rf1", [1.0])])])
-        self.assertNotIn("Merged-index readers per view",
+        self.assertNotIn("Merged-index readers, per transaction",
                          compare_arms.render([path], first_refresh=2))
 
 
