@@ -128,13 +128,23 @@ dbgen_tables() (
   "${dbgen_dir}/dbgen" -s "${scale}" -T o -f
   "${dbgen_dir}/dbgen" -s "${scale}" -U 3
 )
-if [[ ! -s "${data}/dbgen/lineitem.tbl.u2" ]]; then
+# Reuse the data only if every table it needs is there: a view that adds a table (V5's Supplier and
+# Region) must not reuse an older set without it.
+data_complete() {
+  local table
+  for table in customer nation supplier region orders lineitem; do
+    [[ -s "${data}/dbgen/${table}.tbl" ]] || return 1
+  done
+  [[ -s "${data}/dbgen/lineitem.tbl.u2" ]]
+}
+if ! data_complete; then
   mkdir -p "${data}/dbgen"
   step data-dbgen dbgen_tables
+  regenerated_data=1
 else
   printf 'data-dbgen\treused\t0\n' >> "${steps}"
 fi
-if [[ ! -s "${data}/inputs/clustered/refreshes.json" ]]; then
+if [[ "${regenerated_data:-}" == 1 || ! -s "${data}/inputs/clustered/refreshes.json" ]]; then
   step data-prepare python3 "${experiment_dir}/prepare_inputs.py" --base "${data}/dbgen" \
     --updates "${data}/dbgen" --out "${data}/inputs" --seed 1 --pairs 2
 else
