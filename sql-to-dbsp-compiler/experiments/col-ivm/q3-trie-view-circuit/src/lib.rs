@@ -502,8 +502,8 @@ fn view_v5(
 
     // `l_suppkey = s_suppkey` is the join's key; `c_nationkey = s_nationkey` is checked in its
     // output function, and a row that passes moves on keyed by that nation.
-    let in_nation: Stream<RootCircuit, SuppliedLineVector> =
-        supplied_lines.join_generic(supplier, |_suppkey, line, supplier| {
+    let in_nation: Stream<RootCircuit, SuppliedLineVector> = supplied_lines
+        .join_generic(supplier, |_suppkey, line, supplier| {
             (supplier.0 == line.6).then(|| (Tup1::new(supplier.0), *line))
         });
     in_nation
