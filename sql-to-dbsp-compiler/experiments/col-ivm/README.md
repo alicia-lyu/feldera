@@ -6,11 +6,12 @@ Customer–Orders–Lineitem (COL) merged index instead of four integrator trace
 identities and payloads Q3 needs before its residual filters, revenue aggregation, ranking, limit,
 and projection. [query.sql](query.sql) has one predicate-free materialized view and no intermediate
 view or join hint. The view circuit also maintains `V12`, Q12's view (Orders ⋈ Lineitem with its
-parameter-free predicate), `V4`, Q4's view (the orders with a late line), and `V10`, Q10's view
+parameter-free predicate), `V4`, Q4's view (the orders with a late line), `V10`, Q10's view
 (returned lines joined to their order, customer and nation; the first view with a table, Nation,
-outside the merged index), from the same tables, which hold the union of the four views' columns.
-Both modes maintain the four views in one transaction from one scan, and a transcript entry has
-one object per view. A build may maintain a subset of the four, the same in both modes, so that one view's cost is the full set against the set
+outside the merged index), and `V5`, Q5's view (the chain joined to Supplier, Nation and Region;
+the first view whose off-trie partner can change), from the same tables, which hold the union of the five views' columns.
+Both modes maintain the five views in one transaction from one scan, and a transcript entry has
+one object per view. A build may maintain a subset of the five, the same in both modes, so that one view's cost is the full set against the set
 without it ([the view set](CLAUDE.md#the-view-set)).
 
 ## Two chained circuits
@@ -19,17 +20,17 @@ Base-table maintenance and view maintenance are separate generated circuits (use
 2026-10-23), which run in one DBSP runtime with one worker, one storage directory, and one buffer
 cache (`Runtime::init_circuits`, measurement version 6):
 
-- **Base circuit** ([base.sql](base.sql), crate `q3-base-circuit`). The three COL tables and
-  Nation, with primary keys and no view. The driver applies each transaction here first. Its net delta, read from the
+- **Base circuit** ([base.sql](base.sql), crate `q3-base-circuit`). The three COL tables,
+  Nation, Supplier and Region, with primary keys and no view. The driver applies each transaction here first. Its net delta, read from the
   delta stream that the catalog registers for each input map, is exactly the change to the base
   relations, with complete rows for deletions.
 - **View circuit** ([q3.sql](q3.sql), crate `q3-view-circuit`). The same tables without keys (Z-set
-  inputs), `V3`, `V12`, `V4`, and `V10`. The driver feeds it the net delta, so it maintains these four views and
+  inputs), `V3`, `V12`, `V4`, `V10`, and `V5`. The driver feeds it the net delta, so it maintains these five views and
   nothing else.
   This is the native view circuit. The reconstructed build replaces it with the hand-written
   `q3-trie-view-circuit`, whose inputs are keyed by their full trie paths and come from `Dlt`.
 
-[query.sql](query.sql) remains the logical definition: keyed tables plus `V3` (`V12`'s, `V4`'s and `V10`'s definitions are in [q3.sql](q3.sql)). The merged-index
+[query.sql](query.sql) remains the logical definition: keyed tables plus `V3` (`V12`'s, `V4`'s, `V10`'s and `V5`'s definitions are in [q3.sql](q3.sql)). The merged-index
 module is generated from its schema.
 
 In reconstructed mode the driver also maintains the merged index (`ManualIndex`) on an auxiliary

@@ -33,7 +33,7 @@ A reconstructed view's plan has, at its leaves, one order-preserving pipeline ov
 
 Nothing off the trie enters the pipeline. An off-trie join is not interleaved with trie joins, and a query's hook never looks rows up in a separate index. Such a lookup would cost a probe per touched record, at whatever size and placement the separate index has, which no cost model can estimate in advance.
 
-`W`'s state needs no copy in trie order: the index holds it, and the scan session derives `ΔW` from the index each transaction. V3, V12, and V4 are pipelines with nothing above them; V10 has Nation's join above its boundary.
+`W`'s state needs no copy in trie order: the index holds it, and the scan session derives `ΔW` from the index each transaction. V3, V12, and V4 are pipelines with nothing above them; V10 has Nation's join above its boundary, and V5 has Supplier, Nation and Region above it.
 
 ### Views share a pipeline
 
@@ -59,6 +59,16 @@ DBSP's join keeps the integral of each input, keyed on the join key. Its delta i
 - `W⁻ ⋈ ΔT` finds every row of `W` with the changed key. The index cannot answer it cheaply, because the key is not on the trie: it would mean scanning every group.
 
 So the join's integral of the re-indexed `ΔW` is the stored `W`, keyed off the trie. It is the only stored copy: a trie-keyed copy would duplicate the index, and `W` is not also declared a materialized output, which would make DBSP keep a second integral. Supplier and Part may change, so Q5, Q7, Q8, and Q21 keep such an integral.
+
+**The stored `W` is a trace in its own right** (decided 2026-12-15, [decisions.md](decisions.md#2026-12-15-the-stored-w-is-an-explicit-named-trace)). The circuit builds it explicitly, in the named DBSP region `stored_w` (a graph cluster like `trie_pipeline`; not the TPC-H Region table), so the driver's accounting lists it as a class of its own. The join with Supplier integrates the same stream, and DBSP's trace cache hands it that trace instead of building a second one; a test of `q3-trie-view-circuit` (`the_graph_holds_one_trace_of_w_s`) asserts that the graph holds exactly one.
+
+**V5 is the example** (Q5's view, the chain's third consumer):
+
+- **The stored `W`** is the integral of `w_s`: `ΔW` re-indexed by `l_suppkey`, holding V5's columns only.
+- **The join with Supplier** has delta `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`. `S⁺` is Supplier's own trace; `W⁻` is the stored `W` before the transaction. Supplier is not guarded: it loads in its own batches after the customers and before any order.
+- **The nation equality** `s_nationkey = c_nationkey` is not a join key. The join's output function applies it as a filter, so the stored `W` stays keyed by suppkey alone.
+- **Nation and Region** never change, so each is an index nested-loop `stream_join` with its integral. V10 and V5 share Nation's input and integral, whose value is widened to `(n_name, n_regionkey)`.
+- **Workload caveat.** RF1 and RF2 never change Supplier, so `W⁻ ⋈ ΔS` never fires in measurement. Only `general_fixtures` and `random_change` exercise it, so the stored `W` costs load time and state size, not refresh time.
 
 ### An unchanging partner needs no stored `W`
 
@@ -125,12 +135,14 @@ V10 is built as this page says (version 29 of the Q3 program, [decisions](../../
 
 Each is a COL pipeline view `W_q` plus stock DBSP above a sort boundary:
 
-- **Q5:** `W = C ⋈ O ⋈ L`; above it, Supplier on `(l_suppkey, c_nationkey)` with a stored `W`, then Nation and Region by index nested loop.
+- **Q5 (built as V5):** `W = C ⋈ O ⋈ L`; above it, Supplier on `l_suppkey` with a stored `W` and the nation equality as a filter, then Nation and Region by index nested loop ([above](#a-partner-that-can-change-the-stored-w)).
 - **Q7:** `W = C ⋈ O ⋈ L` (customer's nation key, `l_suppkey`, `l_shipdate`); above it, Supplier with a stored `W`, then both Nations by index nested loop.
 - **Q8:** `W = C ⋈ O ⋈ L`; above it, Part and Supplier with stored inputs, then both Nations and Region by index nested loop.
 - **Q21:** `W = σ(L₁) ⋈ O` with its semijoin and antijoin on Lineitem inside the pipeline (all on `(custkey, orderkey)`); above it, Supplier with a stored `W`, then Nation by index nested loop.
 
-Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). The COL library holds the chain as one component of the hook, `ColumnChain`.
+Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). V5 and V10 are built; Q7 and Q8 are not. The COL library holds the chain as one component of the hook, `ColumnChain`.
+
+The stored `W` does not generalize by itself. V5's holds V5's columns only. Q7 and Q8 could share it only by applying their predicates above it, so that it carries the union of their columns, as the sharing rule requires; that is a call for their plans, not decided here. Each query's own join keys still decide whether a stored `W` can be keyed alike (Q7 and Q8 also key it by `l_suppkey`; Q8 stores Part's input too, and Q21's `W` differs).
 
 ## Open questions
 

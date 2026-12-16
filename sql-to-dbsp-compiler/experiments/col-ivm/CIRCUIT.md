@@ -1,10 +1,10 @@
 # Generated native circuit for `V3`
 
 `q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, `V4`, Q4's view (the orders
-with a late line), and `V10`, Q10's view (returned lines with their order, customer and nation), and
-its tables carry the columns of the four views. This note analyzes the
+with a late line), `V10`, Q10's view (returned lines with their order, customer and nation), and
+`V5`, Q5's view (the six-table join with Supplier, Nation and Region). Its tables carry the columns of the five views. This note analyzes the
 circuit generated for `V3` alone (before 2026-12-07); the circuit is not re-analyzed, except for
-`V4`'s and `V10`'s operators, which the last two sections ([`V4`](#v4-native), [`V10`](#v10-native))
+`V4`'s, `V10`'s and `V5`'s operators, which the last sections ([`V4`](#v4-native), [`V10`](#v10-native), [`V5`](#v5-native-and-reconstructed))
 read from the generated code. In the
 formulas, `V` stands for `V3`.
 
@@ -431,6 +431,40 @@ Each join is `Δa ⋈ b⁺ + a⁻ ⋈ Δb`, which traces six reads from the trac
 
 - **New traces (five):** `σ(L)` by `l_orderkey`, `N`, `C` by `c_nationkey`, `LO` and `NC` by `custkey`. Their items are pinned by `layer_blocks`' size test (64, 24, 240, 64 and 240 B per row of the value level, with the dbgen average string lengths).
 - **A shared trace changes shape.** `Orders` by `o_orderkey` (`s11`, shared with `V12` and `V4`) now also carries `o_custkey`, because `LO` is joined to `NC` on it. The compiler's index sharing widened the value of a trace that two other views read.
-- **Which trace answers only a Nation change.** `C` by `c_nationkey` is read only by `C⁺ ← ΔN`, the join's term for a change to Nation, which the driver refuses once an order or line exists (`Pipeline::nation_open`). Size comparisons leave it out ([MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)): native is compared as if Feldera could declare Nation unchanging. `N`, `NC` and `LO` stay, since a customer change reads them.
+- **Which trace answers only a Nation change.** `C` by `c_nationkey` is read only by `C⁺ ← ΔN`, the join's term for a change to Nation, which the driver refuses once an order or line exists (`Pipeline::unchanging_tables_open`). Size comparisons leave it out ([MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)): native is compared as if Feldera could declare Nation unchanging. `N`, `NC` and `LO` stay, since a customer change reads them.
 - **The reconstructed circuit** is left-deep over the index and has no such state: `J = O ⋈ C` and `W = σ(L) ⋈ J` read the merged index, then `ΔW` is re-indexed on `c_nationkey` and joined to Nation's integral by `stream_join` ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md#worked-example-q10)).
 - **The worked-transaction tally** gains a row for `V10`'s joins: 0 probes, 4 key, 3 value, and 3 weight reads (`OPERATOR_TALLY`); the transaction's lines are not returned, so no join of `V10` probes a trace for them.
+
+## V5, native and reconstructed
+
+`V5` is Q5's view, the six-table join `Customer ⋈ Orders ⋈ Lineitem ⋈ Supplier ⋈ Nation ⋈ Region` with `l_suppkey = s_suppkey AND c_nationkey = s_nationkey` (measurement version 31, `q3.sql`). It is the chain's third consumer and the first view whose off-trie partner, Supplier, can change.
+
+### V5, native
+
+Calcite plans a bushy tree, `J ⋈ ((S ⋈ L) ⋈ (R ⋈ N))`, with `J = O ⋈ C`. Each join is `Δa ⋈ b⁺ + a⁻ ⋈ Δb`:
+
+| Join | Key | Traced reads |
+| --- | --- | --- |
+| `SL = S ⋈ L` | `s_suppkey` | `S⁺ ← ΔL`, `L⁻ ← ΔS` (Lineitem by `l_suppkey`) |
+| `RN = R ⋈ N` | `r_regionkey` | `N⁺ ← ΔR`, `R⁻ ← ΔN` (Nation by `n_regionkey`) |
+| `SLRN = SL ⋈ RN` | `s_nationkey` | `RN⁺ ← ΔSL`, `SL⁻ ← ΔRN` |
+| `V5 = J ⋈ SLRN` | `(c_nationkey, o_orderkey)` | `SLRN⁺ ← ΔJ`, `J⁻ ← ΔSLRN` |
+
+- **`O ⋈ C` is written twice.** V3's and V5's statements are identical, so the plan holds a second join `J` for V5 (keyed by `(c_nationkey, o_orderkey)`), but the input traces of `O` and `C` by custkey are shared with V3. `trace_inventory.py` tells the two joins apart by `occurrence` in `found_by`.
+- **Three traces answer only a Nation or Region change** and are left out of size comparisons ([MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)): `R` by `r_regionkey`, `N` by `n_regionkey`, and `SL` by `s_nationkey`; `expected_traces.json` names the term that reads each. Native is compared as if Feldera could declare Nation and Region unchanging.
+- **Shared with V3:** Customer by `c_custkey` (V3's and V5's columns) and Orders by `o_custkey`, the inputs of the two identical `O ⋈ C` joins.
+
+### V5, reconstructed
+
+The pipeline is the chain V3 and V10 share. V5's request source on `J⁺` is V3's every-line source ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md#v5-shares-v3s-every-line-source)). Above the sort boundary ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md#a-partner-that-can-change-the-stored-w)), in stock DBSP:
+
+| Step | Operator | Traced reads |
+| --- | --- | --- |
+| `w_s` | `ΔW` re-indexed by `l_suppkey`, V5's columns only | none; its integral is the stored `W` (region `stored_w`) |
+| `ΔWS` | join with Supplier on `s_suppkey`, output function keeps `s_nationkey = c_nationkey` | `S⁺ ← ΔW` (Supplier's trace), `W⁻ ← ΔS` (the stored `W`) |
+| Nation | `stream_join` with Nation's integral on `s_nationkey` | `N⁺ ← Δ·`; Nation's integral is shared with V10 |
+| Region | `stream_join` with Region's integral on `n_regionkey` | `R⁺ ← Δ·` |
+
+- **State above the boundary** is Supplier's trace, the stored `W`, and the integrals of Nation (shared with V10) and Region. In the driver's class names: `integrate` ×2 (Nation, Region), `shard_accumulate_trace` ×1 (Supplier), and `stored_w` ×1.
+- **One trace of `w_s`.** The join with Supplier integrates the same stream, and DBSP's trace cache reuses the stored `W`; `the_graph_holds_one_trace_of_w_s` asserts it.
+- **The guard** covers Nation and Region, not Supplier ([col-ivm/CLAUDE.md](CLAUDE.md#the-view-set)). `W⁻ ⋈ ΔS` never fires under RF1 and RF2.
