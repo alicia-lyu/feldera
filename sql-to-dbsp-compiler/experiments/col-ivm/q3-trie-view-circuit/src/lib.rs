@@ -504,7 +504,7 @@ fn view_v5(
     // output function, and a row that passes moves on keyed by that nation.
     let in_nation: Stream<RootCircuit, SuppliedLineVector> =
         supplied_lines.join_generic(supplier, |_suppkey, line, supplier| {
-            (supplier.0 == line.6).then(|| (Tup1::new(supplier.0), line.clone()))
+            (supplier.0 == line.6).then(|| (Tup1::new(supplier.0), *line))
         });
     in_nation
         .stream_join(nation_integral, |_, line, nation| -> NationedLine {
