@@ -104,10 +104,22 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # (decided 2026-12-15) with no change to any view's output: `reader_counts` becomes one row per
 # reader, labeled with the views it serves, with the shared counters and `requests_by_view`; the
 # reconstructed images are invalid (the index crate's sources changed) and native's are not.
-MEASUREMENT_VERSION = 30
-# The base files a load reads, in the driver's flag order. Nation lies outside COL: a build with
-# V10 needs it, and one without V10 may omit it.
-BASE_INPUT_NAMES = ("customer", "nation", "orders", "lineitem")
+# 31 adds Q5's view `V5` as the fifth view (decided 2026-12-16): Customer, Orders, Lineitem, then
+# Supplier, Nation and Region. Supplier and Region lie outside the merged index too (`--supplier`
+# and `--region`; Region loads with Nation and is assumed unchanging, Supplier may change at any
+# time, answered by the one stored `W`). `views_ms` covers five views, `reader_counts` labels the
+# chain `V3+V10+V5` and `J+`'s requests `V3+V5` and `V10`, and the base circuit gains the Supplier
+# and Region tables. Native's view circuit gains V5's plan (eight traces); the reconstructed
+# circuit gains the stored `W`, Supplier's trace, and Region's integral above its sort boundary,
+# and Nation's integral serves V10 and V5: both modes' images are invalid at 31 (the base
+# circuit's tables changed, so a checkpoint of version 30 does not restore).
+MEASUREMENT_VERSION = 31
+# The base files a load reads, in the driver's flag order. Nation, Supplier and Region lie outside
+# COL: a build with V10 needs Nation, one with V5 needs all three, and a build with neither may
+# omit them (`OFF_TRIE_INPUTS`).
+BASE_INPUT_NAMES = ("customer", "nation", "supplier", "region", "orders", "lineitem")
+# The base files outside COL that a view needs: a build takes those of the views it maintains.
+OFF_TRIE_INPUTS = {"V10": ("nation",), "V5": ("nation", "supplier", "region")}
 # The views of an image whose manifest records none: images of measurement version 28, which
 # predate the view set and held these three. A campaign refuses them in any case (new images
 # since version 29), and names the views they held.
@@ -971,8 +983,9 @@ def driver_command(spec: dict[str, Any], inputs: dict[str, str]) -> list[str]:
             command += ["--warm-up", args["warm_up"]]
     else:
         command += ["--customer", inputs["customer"]]
-        if "nation" in inputs:
-            command += ["--nation", inputs["nation"]]
+        for name in ("nation", "supplier", "region"):
+            if name in inputs:
+                command += [f"--{name}", inputs[name]]
         command += [
             "--orders", inputs["orders"],
             "--lineitem", inputs["lineitem"],
@@ -1203,13 +1216,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     for name, default in zip(("cache_bytes", "batch", "compaction_timeout_secs"), defaults):
         if getattr(args, name) is None:
             setattr(args, name, default)
-    # Nation is a base file of the build that maintains V10; a build without it takes none.
-    needs_nation = "V10" in args.views
-    base_files = [args.customer, args.orders, args.lineitem]
-    if needs_nation:
-        base_files.append(args.nation)
-    base_names = "--customer, --nation, --orders and --lineitem" if needs_nation \
-        else "--customer, --orders and --lineitem"
+    # Nation, Supplier and Region are base files of the builds that maintain the views joining
+    # them; a build without those views takes none.
+    off_trie = [name for name in ("nation", "supplier", "region")
+                if any(name in OFF_TRIE_INPUTS.get(view, ()) for view in args.views)]
+    base_files = [args.customer, *(getattr(args, name) for name in off_trie), args.orders,
+                  args.lineitem]
+    base_names = ", ".join(f"--{name}" for name in ("customer", *off_trie, "orders")) \
+        + " and --lineitem"
     if loading:
         if None in base_files:
             parser.error(f"--build-images needs {base_names}")
@@ -1314,7 +1328,8 @@ def load_image(root: Path, binaries: dict[str, Path], inputs: dict[str, Path], m
     directory = root / name
     command = [str(binaries[mode]), "--write-image", str(directory),
                "--customer", str(inputs["customer"]),
-               *(["--nation", str(inputs["nation"])] if "nation" in inputs else []),
+               *(argument for name in ("nation", "supplier", "region") if name in inputs
+                 for argument in (f"--{name}", str(inputs[name]))),
                "--orders", str(inputs["orders"]),
                "--lineitem", str(inputs["lineitem"]),
                "--runs", "1", "--no-verify", "--batch", str(args.batch),

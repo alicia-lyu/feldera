@@ -15,11 +15,13 @@ Usage: python3 trace_inventory.py --mode native|reconstructed --expected expecte
 - a row count that differs from SQLite's, evaluated over the base `.tbl` files the image was
   loaded from (`--tables`): counts only, no view rows are computed by hand;
 - in reconstructed mode, any trace cluster inside the `trie_pipeline` region of the pilot's
-  graph, or state outside it that the file does not list (`V10`'s integral of Nation).
+  graph, or state outside it that the file does not list (Nation's and Region's integrals,
+  Supplier's trace, and `V5`'s stored `W`, the class `stored_w`).
 
 How an entry finds its trace in the pilot's graph (`--runs`, the `runs/` directory of
-`measure.py --images`): by what writes it, never by its size. A trace is a node of the profile
-graph; its writers are the operators that feed it through the plumbing. The writer of an operator
+`measure.py --images`): by what writes it, never by its size. When two traces of the graph are
+described alike (or two delays), their entries add `"occurrence": 1` and `2`, in node order. A
+trace is a node of the profile graph; its writers are the operators that feed it through the plumbing. The writer of an operator
 trace is a generated stream, whose line in the generated `lib.rs` (the label's `@ lib.rs:LINE`)
 gives its statement; the statement is rendered as
 
@@ -53,6 +55,11 @@ import image_space
 TRACE_CLUSTERS = {"accumulate_trace", "shard_accumulate_trace", "integrate"}
 INTEGRAL_CLUSTERS = {"accumulate_integrate_trace", "shard_accumulate_integrate_trace"}
 REGION = "trie_pipeline"
+# The region that names V5's one stored `W`; its integral is state above the pipeline, listed as
+# its own class (the driver's `traces_by_region`).
+STORED_W = "stored_w"
+# The label of the node that holds a trace's spine in a profile graph.
+TRACE_NODE = "Z1 (trace)"
 INPUT_MAP_CLUSTERS = {"input_map", "input_upsert"}
 LOCATION = re.compile(r" @ (\S*lib\.rs):(\d+):\d+")
 MAX_DEPTH = 6
@@ -289,6 +296,8 @@ def describe_trace(graph: image_space.Graph, node: int,
     context = catalog_context(graph, name)
     if context:
         return context
+    if any(cluster_name(label) == STORED_W for label in graph.enclosing.get(name, ())):
+        return STORED_W
     if any(cluster_name(label) in INPUT_MAP_CLUSTERS for label in graph.enclosing.get(name, ())):
         # A base table's primary-key input map: its table is the catalog cluster it feeds.
         table = input_table(graph, name)
@@ -297,10 +306,31 @@ def describe_trace(graph: image_space.Graph, node: int,
     return " + ".join(sorted(describe_operator(graph, writer, generated) for writer in writers))
 
 
+def trace_occurrence(graph: image_space.Graph, node: int, descriptor: str,
+                     generated: GeneratedCircuit | None) -> int | None:
+    """Which of several traces that the graph describes alike this one is, counted from 1 in node
+    order; None if it is the only one. Two operators over the same inputs write the same
+    statement (native `V3` and `V5` each join `O ⋈ C`, and each integrates the result), so the
+    descriptor alone cannot tell their traces apart."""
+    alike = []
+    for name, label in graph.labels.items():
+        if not label.startswith(TRACE_NODE) or not name.startswith("nn"):
+            continue
+        try:
+            found = describe_trace(graph, int(name.removeprefix("nn")), generated)
+        except ValueError:
+            continue  # a trace of a statement the generated circuit does not render
+        if found == descriptor:
+            alike.append(int(name.removeprefix("nn")))
+    alike.sort()
+    return alike.index(node) + 1 if len(alike) > 1 and node in alike else None
+
+
 def state_by_region(graph: image_space.Graph) -> tuple[list[str], list[str]]:
     """The trace clusters inside the `trie_pipeline` region (any kind, integrals included) and
     those outside it that are operators' state (not the catalog's integrals of views), as
-    `id name`, like the driver's `traces_by_region`. Errors if the graph has no region."""
+    `id name`, like the driver's `traces_by_region`; the integral inside the `stored_w` region is
+    listed outside, as `id stored_w`. Errors if the graph has no region."""
     inside, outside, found = [], [], False
     for node, label in graph.labels.items():
         name = cluster_name(label)
@@ -310,6 +340,8 @@ def state_by_region(graph: image_space.Graph) -> tuple[list[str], list[str]]:
         in_region = REGION in around or name == REGION
         if name in TRACE_CLUSTERS or (in_region and name in INTEGRAL_CLUSTERS):
             (inside if in_region else outside).append(f"{node} {name}")
+        elif name in INTEGRAL_CLUSTERS and STORED_W in around:
+            outside.append(f"{node} {STORED_W}")
     if not found:
         raise ValueError(f"the graph has no region named {REGION}")
     return sorted(inside), sorted(outside)
@@ -407,6 +439,15 @@ def describe_state_file(graph: image_space.Graph, node: int) -> str | None:
     return f"{cluster_name(graph.labels[name])} in {around[-1] if around else 'root'}"
 
 
+def state_occurrence(graph: image_space.Graph, node: int, descriptor: str | None) -> int | None:
+    """Which of several delays that the graph describes alike this one is, counted from 1 in node
+    order (Nation's and Region's integrals are both `Z^-1 in integrate`); None if it is alone."""
+    alike = sorted(int(name.removeprefix("nn")) for name, label in graph.labels.items()
+                   if name.startswith("nn") and label.startswith("Z^-1")
+                   and describe_state_file(graph, int(name.removeprefix("nn"))) == descriptor)
+    return alike.index(node) + 1 if len(alike) > 1 and node in alike else None
+
+
 def check_state_files(entries: list[dict[str, Any]], image: image_space.Image,
                       graphs: dict[int, image_space.Graph], result: Result) -> None:
     """A delay operator's state is saved as one `z1-<worker>-c<circuit>-<node>.dat` file in the
@@ -420,8 +461,11 @@ def check_state_files(entries: list[dict[str, Any]], image: image_space.Image,
         if node is None or node[0] not in graphs:
             found = {"state_file": state_id}
         else:
-            found = {"circuit": node[0],
-                     "descriptor": describe_state_file(graphs[node[0]], node[1])}
+            descriptor = describe_state_file(graphs[node[0]], node[1])
+            found = {"circuit": node[0], "descriptor": descriptor}
+            occurrence = state_occurrence(graphs[node[0]], node[1], descriptor)
+            if occurrence:
+                found["occurrence"] = occurrence
         entry = by_found.get(json.dumps(found, sort_keys=True))
         size = path.stat().st_size
         if entry is None:
@@ -449,8 +493,14 @@ def describe_found_by(trace_id: str, graphs: dict[int, image_space.Graph],
     circuit, number = node
     if circuit not in graphs:
         return {"circuit": circuit, "descriptor": f"(no graph for circuit {circuit})"}
-    descriptor = describe_trace(graphs[circuit], number, generated if circuit == 1 else None)
-    return {"circuit": circuit, "descriptor": descriptor or f"(no node nn{number})"}
+    circuit_generated = generated if circuit == 1 else None
+    descriptor = describe_trace(graphs[circuit], number, circuit_generated)
+    found = {"circuit": circuit, "descriptor": descriptor or f"(no node nn{number})"}
+    if descriptor:
+        occurrence = trace_occurrence(graphs[circuit], number, descriptor, circuit_generated)
+        if occurrence:
+            found["occurrence"] = occurrence
+    return found
 
 
 def check_region(mode: str, expected: dict[str, Any], graph: image_space.Graph,

@@ -3,7 +3,7 @@
 # every new view gets one before it lands). It runs the steps below at scale factor 0.01, in
 # release mode, and writes all of its output under target/view-check/<view set>/ (git-ignored):
 #
-#   1. data        dbgen (tables c, n, o and -U 3), then prepare_inputs.py --pairs 2; reused if present
+#   1. data        dbgen (tables c, n, s, r, o and -U 3), then prepare_inputs.py --pairs 2; reused if present
 #   2. verified    measure.py without --no-verify and without images: each transaction of the load,
 #                  RF1 and RF2 is checked against the Rust reference join, in both modes
 #   3. images      measure.py --build-images, then the 1-run pilot from them (--no-verify);
@@ -123,6 +123,8 @@ dbgen_tables() (
   export DSS_PATH=.
   "${dbgen_dir}/dbgen" -s "${scale}" -T c -f
   "${dbgen_dir}/dbgen" -s "${scale}" -T n -f
+  "${dbgen_dir}/dbgen" -s "${scale}" -T s -f
+  "${dbgen_dir}/dbgen" -s "${scale}" -T r -f
   "${dbgen_dir}/dbgen" -s "${scale}" -T o -f
   "${dbgen_dir}/dbgen" -s "${scale}" -U 3
 )
@@ -139,6 +141,7 @@ else
   printf 'data-prepare\treused\t0\n' >> "${steps}"
 fi
 base_files=(--customer "${data}/dbgen/customer.tbl" --nation "${data}/dbgen/nation.tbl"
+            --supplier "${data}/dbgen/supplier.tbl" --region "${data}/dbgen/region.tbl"
             --orders "${data}/dbgen/orders.tbl" --lineitem "${data}/dbgen/lineitem.tbl")
 refreshes="${data}/inputs/clustered/refreshes.json"
 budget=(--cache-bytes "${cache_bytes}" --memory-target-bytes "${memory_target_bytes}" --runs 1)

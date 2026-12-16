@@ -15,14 +15,15 @@ def row(reader: str, consumers: str, requests: int, filtered: int, by_view: dict
 
 
 def reconstructed_report() -> dict:
-    """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10` is one consumer."""
+    """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10+V5` is one consumer,
+    and `J+`'s every-line source is shared by V3 and V5."""
     return {"mode": "reconstructed",
-            "configuration": {"views": ["V3", "V12", "V4", "V10"], "verification": False},
+            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5"], "verification": False},
             "sequence": {"reader_counts": [
-                row("C+", "V3+V10", 3, 0, {"V3+V10": 3}),
-                row("O-", "V3+V10", 3, 0, {"V3+V10": 3}),
-                row("J+", "V3+V10", 9, 6, {"V3": 9, "V10": 4}),
-                row("L-", "V3+V10+V12", 9, 0, {"V3+V10": 9, "V12": 5}),
+                row("C+", "V3+V10+V5", 3, 0, {"V3+V10+V5": 3}),
+                row("O-", "V3+V10+V5", 3, 0, {"V3+V10+V5": 3}),
+                row("J+", "V3+V10+V5", 9, 6, {"V3+V5": 9, "V10": 4}),
+                row("L-", "V3+V12+V10+V5", 9, 0, {"V3+V10+V5": 9, "V12": 5}),
                 row("O+", "V12+V4", 6, 5, {"V12": 5, "V4": 3}),
                 row("N+", "V4", 3, 3, {"V4": 3}),
                 row("D-", "V4", 8, 0, {"V4": 8})]}}
@@ -93,7 +94,7 @@ class CheckManifestTest(unittest.TestCase):
         report = reconstructed_report()
         set_row(report, "L-", requests=3)
         self.assertEqual(check_manifest.reader_problems(report),
-                         ["L- has 3 requests, outside its sources {'V3+V10': 9, 'V12': 5}"])
+                         ["L- has 3 requests, outside its sources {'V3+V10+V5': 9, 'V12': 5}"])
         set_row(report, "L-", requests=15)
         self.assertIn("outside its sources", check_manifest.reader_problems(report)[0])
 

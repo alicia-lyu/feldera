@@ -124,10 +124,12 @@ WORKLOADS = ("clustered", "scattered")
 NURAND_A = 1023
 NURAND_BLOCK = 3000
 DEFAULT_ORDERS_PER_SESSION = 4
-# Nation lies outside the merged index: Q10's view joins it, and the program loads it in its first
-# load transaction (`--nation`). The refreshes never change it, so it only enters the base files.
-BASE_FILES = {"customer": "customer.tbl", "nation": "nation.tbl", "orders": "orders.tbl",
-              "lineitem": "lineitem.tbl"}
+# Nation, Supplier and Region lie outside the merged index: Q10's view joins Nation, and Q5's joins
+# all three. The program loads Nation and Region in its first load transaction (`--nation`,
+# `--region`) and Supplier after the customers (`--supplier`). The refreshes never change them, so
+# they only enter the base files.
+BASE_FILES = {"customer": "customer.tbl", "nation": "nation.tbl", "supplier": "supplier.tbl",
+              "region": "region.tbl", "orders": "orders.tbl", "lineitem": "lineitem.tbl"}
 ORDER_KEY_SCHEMES = ("dbgen", "sequence", "uuid")
 # The largest positive BIGINT: random keys keep the schema's 8-byte o_orderkey.
 RANDOM_KEY_LIMIT = 2**63 - 1
@@ -255,7 +257,7 @@ def write_rekeyed_base(base_paths: dict[str, Path], keys: OrderKeys, target: Pat
     """Write the base tables under `keys` into `target`; return their paths."""
     target.mkdir(parents=True)
     paths = {name: target / file for name, file in BASE_FILES.items()}
-    for name in ("customer", "nation"):
+    for name in ("customer", "nation", "supplier", "region"):
         shutil.copyfile(base_paths[name], paths[name])
     orders_in, lines_in = base_paths["orders"], base_paths["lineitem"]
     if keys.scheme == "sequence":

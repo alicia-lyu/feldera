@@ -170,6 +170,25 @@ class TraceInventoryTest(unittest.TestCase):
         self.assertEqual(trace_inventory.describe_trace(graph_, 8, self.generated), "view v3")
         self.assertIsNone(trace_inventory.describe_trace(graph_, 99, self.generated))
 
+    def test_traces_described_alike_are_told_apart_by_their_order(self) -> None:
+        # A second operator writes the same statement (line 9) into a trace of its own.
+        twin = [node("nn20", "Map @ q/s/lib.rs:9:30"), node("nn21", "Accumulator @ a.rs:1:1"),
+                cluster("c9", "shard_accumulate_trace @ s/o/d/accumulate_trace.rs:95:25",
+                        [node("nn23", "AccumulateTraceAppend"), node("nn22", "Z1 (trace)")])]
+        twin_edges = [edge("nn20", "nn21"), edge("nn21", "nn23"), edge("nn23", "nn22"),
+                      edge("nn22", "nn23")]
+        graphs = {1: image_space.Graph(graph(twin, twin_edges))}
+        descriptor = "customer[key=c_nationkey; value=c_custkey]"
+        found = [trace_inventory.describe_found_by(trace, graphs, self.generated)
+                 for trace in ("0-c1-5", "0-c1-22", "0-c1-8")]
+        self.assertEqual(found, [
+            {"circuit": 1, "descriptor": descriptor, "occurrence": 1},
+            {"circuit": 1, "descriptor": descriptor, "occurrence": 2},
+            {"circuit": 1, "descriptor": "view v3"}])
+        # A trace described by no other keeps the plain form.
+        self.assertEqual(trace_inventory.describe_found_by("0-c1-8", self.graphs, self.generated),
+                         {"circuit": 1, "descriptor": "view v3"})
+
     def test_a_matching_inventory_passes_and_names_the_excluded_trace(self) -> None:
         result = self.check(self.good_lines())
         self.assertEqual(result.problems, [])
@@ -264,6 +283,28 @@ class TraceInventoryTest(unittest.TestCase):
         trace_inventory.check_region("reconstructed", expected, self.region_graph(False), result)
         self.assertEqual(result.problems, [])
         self.assertEqual(result.state_above_region, ["i integrate"])
+
+    def test_the_integral_of_the_stored_w_region_is_its_own_class(self) -> None:
+        graph_ = image_space.Graph({"nodes": {"id": "n", "label": "root", "nodes": [
+            cluster("p", "trie_pipeline @ q/s/lib.rs:5:5", [node("nn21", "Map @ x.rs:1:1")]),
+            cluster("w", "stored_w @ q/s/lib.rs:9:9", [
+                cluster("wi", "shard_accumulate_integrate_trace @ x.rs:3:3",
+                        [node("nn30", "Z1 (trace)")])]),
+            cluster("o", "shard_accumulate_integrate_trace @ x.rs:3:3",
+                    [node("nn31", "Z1 (trace)")])]}, "edges": []})
+        # The catalog's own integral, outside the stored `W` region, is no operator's state.
+        self.assertEqual(trace_inventory.state_by_region(graph_), ([], ["wi stored_w"]))
+        self.assertEqual(trace_inventory.describe_trace(graph_, 30, None), "stored_w")
+
+    def test_delays_described_alike_are_told_apart_by_their_order(self) -> None:
+        graph_ = image_space.Graph({"nodes": {"id": "n", "label": "root", "nodes": [
+            cluster("a", "integrate @ x.rs:1:1", [node("nn40", "Z^-1")]),
+            cluster("b", "integrate @ x.rs:2:2", [node("nn41", "Z^-1")]),
+            node("nn42", "Z^-1")]}, "edges": []})
+        descriptor = "Z^-1 in integrate"
+        self.assertEqual(trace_inventory.state_occurrence(graph_, 40, descriptor), 1)
+        self.assertEqual(trace_inventory.state_occurrence(graph_, 41, descriptor), 2)
+        self.assertIsNone(trace_inventory.state_occurrence(graph_, 42, "Z^-1 in root"))
 
     def test_a_trace_inside_the_region_fails(self) -> None:
         expected = {"modes": {"reconstructed": {"state_above_region": {"integrate": 1},

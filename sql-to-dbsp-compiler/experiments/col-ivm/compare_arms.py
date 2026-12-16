@@ -20,8 +20,8 @@ window peak and end RSS. A run whose status is not `complete` is listed, not mea
 
 Last, for merged-index runs from measurement version 30, one row per phase and reader
 (`reader_counts`), labeled with the built views it serves (`O+` of `V12+V4`; the chain, which
-`V3` and `V10` share, is `V3+V10`), per transaction: the requests, the driving-delta entries the
-request filter dropped, the keys kept, and the values taken. These four are the reader's shared
+`V3`, `V10` and `V5` share, is `V3+V10+V5`), per transaction: the requests, the driving-delta
+entries the request filter dropped, the keys kept, and the values taken. These four are the reader's shared
 work and are never divided among its views. The last column, `requests_by_view`, is each
 consumer's own requests before the union, the one figure that splits by view. The scan's reads are
 shared by the views. The table is left out when no run has them. One view's cost is the full view
