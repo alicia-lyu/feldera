@@ -764,7 +764,7 @@ The driver takes complete dbgen base files and the refresh list.
 **`report_problems` rejects a report unless:**
 - the per-owner writes sum to the totals, and read owners write nothing;
 - `delta_ms` is finite and non-negative, and `ivm_ms >= delta_ms`;
-- the run reads follow the mode: native has `partner_trace` reads and no `requested_slice` reads, merged-index the reverse, and the worker never reads `merged_index`;
+- the run reads follow the mode: native has `partner_trace` reads and no `requested_slice` reads, merged-index the reverse, and the worker never reads `merged_index`. The exception, from version 31: a reconstructed run whose `configuration.views` holds a view in `VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE` (`measure.py`; currently `{"V5"}`) may report `partner_trace` reads, because `V5`'s stock joins above the sort boundary keep traces (the stored `W` and Supplier's integral). Every other set keeps the zero check (`view_read_problems`);
 - `driver_run_reads`, the session counts, `index_upkeep_run_reads`, `profiled_cpu_ms` and `block_expansions` are well formed and sum over the refreshes;
 - the transaction latencies are well formed;
 - `index_prefix_filter` is on, and `memtable_mib`, `memory_model`, `compaction_memory`, `compaction_jobs` and `views` are what the runner asked for;
