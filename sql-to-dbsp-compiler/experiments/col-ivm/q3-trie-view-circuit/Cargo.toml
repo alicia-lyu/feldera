@@ -8,8 +8,7 @@ description = "The Q3 view circuit written by hand to meet assumptions (A1) and 
 [features]
 # The views the circuit maintains, a build-time set (decision of 2026-12-14); `view-vN` is the
 # view `VN` of `../q3.sql`. The driver forwards its own features of the same names.
-# `view-v5` is not a default yet: the circuit's V5 joins are not wired (step 3 of the Q5 plan).
-default = ["view-v3", "view-v12", "view-v4", "view-v10"]
+default = ["view-v3", "view-v12", "view-v4", "view-v10", "view-v5"]
 view-v3 = []
 view-v12 = []
 view-v4 = []

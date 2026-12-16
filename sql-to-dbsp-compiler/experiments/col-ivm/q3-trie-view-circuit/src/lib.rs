@@ -50,24 +50,39 @@
 //! Nation's delta goes straight to its input handle, never through the index. `V10`'s columns and
 //! JSON match the generated circuit's (`q3.sql`).
 //!
+//! The same circuit maintains Q5's view `V5 = Customer ⋈ Orders ⋈ Lineitem ⋈ Supplier ⋈ Nation ⋈
+//! Region`, joined on `l_suppkey = s_suppkey AND c_nationkey = s_nationkey`. It is the chain's
+//! third consumer and the first view whose off-trie partner can change (Supplier), so the first
+//! with a stored `W`. Above the sort boundary, `ΔW` is re-indexed on `l_suppkey` with V5's columns
+//! only (`w_s`), and `w_s`'s integral is built explicitly in a region of its own,
+//! [`STORED_W_REGION`]: the one stored copy of `W`, which the pipeline never materializes in trie
+//! order, because the index holds that state. The join with Supplier is stock DBSP and reuses that
+//! trace through the circuit's trace cache (the join integrates the same stream), so its delta
+//! `ΔWS = ΔW ⋈ S⁺ + W⁻ ⋈ ΔS` reads `W⁻` from `stored_w` and `S⁺` from Supplier's own trace; the
+//! join's output function keeps the rows with `s_nationkey = c_nationkey`. Nation and Region never
+//! change, so the rest are index nested-loop joins (`stream_join` with their integrals),
+//! `ΔWS ⋈ N⁺` and then `Δ· ⋈ R⁺`; Nation's integral is shared with `V10`. `V5`'s columns and JSON
+//! match the generated circuit's (`q3.sql`).
+//!
 //! The operators that read the index (the four snapshot-reader joins and `V4`'s aggregate) are
 //! built inside one named DBSP region, [`TRIE_PIPELINE_REGION`]. The region groups nodes for the
 //! graph profile only, and does not change evaluation. It marks the boundary below which no
 //! operator keeps a trace of its own: the driver's guard checks that no trace lies inside it
-//! (`col-ivm/src/main.rs`, `traces_by_region`). `V10`'s stock operators, the re-indexing and the
-//! join with Nation's integral, are built outside the region, above the sort boundary.
+//! (`col-ivm/src/main.rs`, `traces_by_region`). The stock operators of `V10` and `V5`, the
+//! re-indexings and the joins with the tables outside the index, are built outside the region,
+//! above the sort boundary.
 //!
 //! The circuit maintains a build-time set of these views ([`VIEWS`], user decision of 2026-12-14),
-//! selected by the Cargo features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (the
-//! first four are on by default). A view outside the set has no input handle, no join and no
-//! catalog entry, and the state the circuit is built with ([`ColViews`]) must scan the same set. All the code compiles under every set; the
-//! features decide only which views [`view`] builds.
+//! selected by the Cargo features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (all
+//! on by default). A view outside the set has no input handle, no join and no catalog entry, and
+//! the state the circuit is built with ([`ColViews`]) must scan the same set. All the code
+//! compiles under every set; the features decide only which views [`view`] builds.
 //!
 //! There is no `ERROR_VIEW`.
 
 use dbsp::{
     circuit::{Circuit, RootCircuit},
-    utils::{Tup1, Tup2, Tup3, Tup5, Tup9},
+    utils::{Tup1, Tup2, Tup3, Tup5, Tup7, Tup8, Tup9},
     Error, InputHandle, OrdIndexedZSet, OrdZSet, Stream,
 };
 use dbsp_adapters::Catalog;
@@ -111,12 +126,18 @@ pub const VIEWS: ViewSet = ViewSet::NONE
     .with(ColView::V12, cfg!(feature = "view-v12"))
     .with(ColView::V4, cfg!(feature = "view-v4"))
     .with(ColView::V10, cfg!(feature = "view-v10"))
-    // V5: wired in step 3/4 (the feature is off by default until then).
     .with(ColView::V5, cfg!(feature = "view-v5"));
 
 /// The name of the circuit region that holds the trie pipeline, the operators that read the index
 /// through the scan session. It is the `label` of one cluster in the graph profile.
 pub const TRIE_PIPELINE_REGION: &str = "trie_pipeline";
+
+/// The name of the circuit region that holds the stored `W` of `V5`: the integral of `w_s`, `ΔW`
+/// re-indexed by `l_suppkey`. It lies outside [`TRIE_PIPELINE_REGION`], above the sort boundary,
+/// and is the one trace of `w_s` (the join with Supplier reuses it). It is the `label` of one
+/// cluster in the graph profile, and the driver's trace listing names it
+/// (`col-ivm/src/main.rs`, `traces_by_region`).
+pub const STORED_W_REGION: &str = "stored_w";
 
 /// A row of `V3`: `(c_custkey, c_mktsegment, o_orderkey, o_orderdate,
 /// o_shippriority, l_linenumber, l_extendedprice, l_discount, l_shipdate)`.
@@ -165,30 +186,70 @@ pub type PipelineRow10 = Tup12<
     SqlDecimal<4, 2>,
 >;
 
-/// The rows of Nation, indexed by `n_nationkey`: `(n_name)`. Nation lies outside the merged index,
-/// so the driver builds this delta from the net delta of the base circuit's `Nation` table.
-pub type NationVector = OrdIndexedZSet<Tup1<i64>, Tup1<SqlString>>;
+/// A row of `V5`: `(c_custkey, o_orderkey, o_orderdate, l_linenumber, l_extendedprice,
+/// l_discount, n_name, r_name)`.
+pub type ViewTuple5 =
+    Tup8<i64, i64, Date, i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, SqlString, SqlString>;
+
+/// A row of `w_s`, `ΔW` as `V5` reads it: `(c_custkey, o_orderkey, o_orderdate, l_linenumber,
+/// l_extendedprice, l_discount, c_nationkey)`, indexed by `l_suppkey`. The pipeline emits `ΔW` in
+/// trie order, and the stock operators above the sort boundary re-index it.
+pub type SuppliedLine = Tup7<i64, i64, Date, i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, i64>;
+
+/// `ΔW` indexed by `l_suppkey` with `V5`'s columns only: the stream whose integral is the stored
+/// `W` ([`STORED_W_REGION`]).
+pub type SuppliedLineVector = OrdIndexedZSet<Tup1<i64>, SuppliedLine>;
+
+/// A row of `V5` after Nation's join, before Region's: [`ViewTuple5`] with `n_regionkey` in place
+/// of `r_name`.
+type NationedLine = Tup8<i64, i64, Date, i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, SqlString, i64>;
+
+/// The rows of Nation, indexed by `n_nationkey`: `(n_name, n_regionkey)`. Nation lies outside the
+/// merged index, so the driver builds this delta from the net delta of the base circuit's `Nation`
+/// table. `V10` reads `n_name` and `V5` both columns, so they share one input and one integral.
+pub type NationVector = OrdIndexedZSet<Tup1<i64>, Tup2<SqlString, i64>>;
+
+/// The rows of Supplier, indexed by `s_suppkey`: `(s_nationkey)`. Supplier lies outside the merged
+/// index and, unlike Nation, may change at any time.
+pub type SupplierVector = OrdIndexedZSet<Tup1<i64>, Tup1<i64>>;
+
+/// The rows of Region, indexed by `r_regionkey`: `(r_name)`. Region lies outside the merged index
+/// and never changes once `W` has rows, like Nation.
+pub type RegionVector = OrdIndexedZSet<Tup1<i64>, Tup1<SqlString>>;
+
+/// One transaction's changes to the tables outside the merged index. They never reach the index:
+/// the driver builds them from the base circuit's net delta.
+#[derive(Default)]
+pub struct OffTrieDeltas {
+    pub nation: NationVector,
+    pub supplier: SupplierVector,
+    pub region: RegionVector,
+}
 
 /// The circuit's input handles: the transaction's three driving deltas, one for each relation
 /// and shared by every view, each keyed by its full trie path and valued with the union of the
-/// views' columns ([`merged_index_col::col_deltas`]), and Nation, which does not come from the
-/// index.
+/// views' columns ([`merged_index_col::col_deltas`]), and the tables outside the index.
 #[derive(Clone)]
 pub struct TrieInputs {
-    /// `ΔC`, which only the chain (`V3` and `V10`) reads; `None` when neither is built.
+    /// `ΔC`, which only the chain (`V3`, `V10` and `V5`) reads; `None` when none is built.
     pub customers: Option<InputHandle<CustomerDeltaVector>>,
     pub orders: InputHandle<OrderDeltaVector>,
     pub lines: InputHandle<LineDeltaVector>,
-    /// Nation's delta, which stays outside the trie pipeline; `None` unless `V10` is built.
+    /// Nation's delta, which stays outside the trie pipeline; `None` unless `V10` or `V5` is
+    /// built.
     pub nation: Option<InputHandle<NationVector>>,
+    /// Supplier's delta; `None` unless `V5` is built.
+    pub supplier: Option<InputHandle<SupplierVector>>,
+    /// Region's delta; `None` unless `V5` is built.
+    pub region: Option<InputHandle<RegionVector>>,
 }
 
 impl TrieInputs {
     /// Hands one transaction's driving deltas to the circuit's one worker. `Input` emits them
-    /// on the transaction's next step. `ΔC` of a set with neither `V3` nor `V10`, which
-    /// [`ColViews::collect`] leaves empty, is dropped. `nation` is the transaction's change to
-    /// Nation, which never reaches the index; without `V10` it is dropped.
-    pub fn set(&self, collection: Collection, nation: NationVector) {
+    /// on the transaction's next step. `ΔC` of a set with no view that reads the chain, which
+    /// [`ColViews::collect`] leaves empty, is dropped, and so is the change to a table outside
+    /// the index that no built view reads.
+    pub fn set(&self, collection: Collection, off_trie: OffTrieDeltas) {
         let driving = collection.driving;
         if let Some(customers) = &self.customers {
             customers.set_for_worker(0, driving.customers);
@@ -196,7 +257,13 @@ impl TrieInputs {
         self.orders.set_for_worker(0, driving.orders);
         self.lines.set_for_worker(0, driving.lines);
         if let Some(handle) = &self.nation {
-            handle.set_for_worker(0, nation);
+            handle.set_for_worker(0, off_trie.nation);
+        }
+        if let Some(handle) = &self.supplier {
+            handle.set_for_worker(0, off_trie.supplier);
+        }
+        if let Some(handle) = &self.region {
+            handle.set_for_worker(0, off_trie.region);
         }
     }
 }
@@ -207,6 +274,7 @@ pub struct Views {
     pub v12: Option<Stream<RootCircuit, OrdZSet<ViewTuple12>>>,
     pub v4: Option<Stream<RootCircuit, OrdZSet<ViewTuple4>>>,
     pub v10: Option<Stream<RootCircuit, OrdZSet<ViewTuple10>>>,
+    pub v5: Option<Stream<RootCircuit, OrdZSet<ViewTuple5>>>,
 }
 
 /// Builds the joins of the views in [`VIEWS`] in `circuit` and returns their input handles and
@@ -217,22 +285,29 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
         VIEWS,
         "the circuit and the COL state maintain different sets of views"
     );
-    // V5: its joins are wired in step 3/4; it already builds the chain it will read.
     let chain_built = [ColView::V3, ColView::V10, ColView::V5]
         .into_iter()
         .any(|view| VIEWS.contains(view));
     let (orders_delta, orders) = circuit.add_input_stream::<OrderDeltaVector>();
     let (lines_delta, lines) = circuit.add_input_stream::<LineDeltaVector>();
     let customers = chain_built.then(|| circuit.add_input_stream::<CustomerDeltaVector>());
-    let nation = VIEWS
-        .contains(ColView::V10)
+    // Nation is shared by `V10` and `V5`, so one input and one integral serve both.
+    let nation = [ColView::V10, ColView::V5]
+        .into_iter()
+        .any(|view| VIEWS.contains(view))
         .then(|| circuit.add_input_stream::<NationVector>());
+    let supplier = VIEWS
+        .contains(ColView::V5)
+        .then(|| circuit.add_input_stream::<SupplierVector>());
+    let region = VIEWS
+        .contains(ColView::V5)
+        .then(|| circuit.add_input_stream::<RegionVector>());
 
     // Every operator that reads the index sits in one region, so a driver can tell the
     // pipeline from operators above a sort boundary, which keep their own ordinary traces.
     // The `map_index` re-keyings are stateless: they take each view's keys and columns out of
     // the shared driving deltas and keep no trace.
-    let (v3, v12, v4, pipeline10) = circuit.region(TRIE_PIPELINE_REGION, || {
+    let (v3, v12, v4, pipeline10, supplied_lines) = circuit.region(TRIE_PIPELINE_REGION, || {
         // `ΔL` and `ΔO` at their order's node `(custkey, orderkey)`, which every join reads
         // them by: the line's number joins its columns, the order's date and priority are what
         // `O⁺` holds.
@@ -317,44 +392,146 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
                         )
                     })
             });
-        (v3, v12, v4, pipeline10)
-    });
-
-    // Above the sort boundary, stock DBSP: `ΔW` is re-indexed on `c_nationkey` and joined to
-    // Nation's integral, one lookup per row of `ΔW` (an index nested-loop join). `stream_join`
-    // keeps no integral of `ΔW`, and the other term of the delta, `W⁻ ⋈ ΔN`, is zero because
-    // Nation never changes once `W` has rows (the driver refuses such a change). The integral of
-    // Nation (25 rows) is the only state here.
-    let v10 = nation
-        .as_ref()
-        .zip(pipeline10.as_ref())
-        .map(|((nation, _), pipeline)| {
-            pipeline
-                .map_index(|row| (Tup1::new(row.3), row.clone()))
-                .stream_join(&nation.integrate(), |_, row, nation| -> ViewTuple10 {
-                    Tup12::new(
-                        row.0,
-                        row.1.clone(),
-                        row.5,
-                        row.2.clone(),
-                        row.4.clone(),
-                        row.6.clone(),
-                        nation.0.clone(),
-                        row.7,
-                        row.8,
-                        row.9,
-                        row.10,
-                        row.11,
+        // `V5` takes its columns out of the shared `ΔW` and re-indexes it by `l_suppkey`, the key
+        // of its first join above the boundary. Stateless, like the other re-keyings.
+        let supplied_lines = VIEWS
+            .contains(ColView::V5)
+            .then(|| chain.as_ref().expect("V5 reads the chain"))
+            .map(|chain| {
+                chain.map_index(|row| -> (Tup1<i64>, SuppliedLine) {
+                    let (node, joined, line) = (&row.0, &row.1, &row.2);
+                    (
+                        Tup1::new(line.8),
+                        Tup7::new(
+                            node.0,
+                            node.1,
+                            joined.1 .0,
+                            line.0,
+                            line.1,
+                            line.2,
+                            joined.0 .3,
+                        ),
                     )
                 })
-        });
+            });
+        (v3, v12, v4, pipeline10, supplied_lines)
+    });
+
+    // Nation's integral serves every view above the boundary that joins Nation. Nation never
+    // changes once `W` has rows (the driver refuses such a change), so no term `W⁻ ⋈ ΔN` exists
+    // and the join is an index nested-loop join: one lookup per row of `ΔW`. The integral of
+    // Nation (25 rows) is the only state of `V10`'s join.
+    let nation_integral = nation.as_ref().map(|(nation, _)| nation.integrate());
+
+    // Above the sort boundary, stock DBSP: `ΔW` is re-indexed on `c_nationkey` and joined to
+    // Nation's integral. `stream_join` keeps no integral of `ΔW`.
+    let v10 =
+        nation_integral
+            .as_ref()
+            .zip(pipeline10.as_ref())
+            .map(|(nation_integral, pipeline)| {
+                pipeline
+                    .map_index(|row| (Tup1::new(row.3), row.clone()))
+                    .stream_join(nation_integral, |_, row, nation| -> ViewTuple10 {
+                        Tup12::new(
+                            row.0,
+                            row.1.clone(),
+                            row.5,
+                            row.2.clone(),
+                            row.4.clone(),
+                            row.6.clone(),
+                            nation.0.clone(),
+                            row.7,
+                            row.8,
+                            row.9,
+                            row.10,
+                            row.11,
+                        )
+                    })
+            });
+    let v5 = supplied_lines
+        .as_ref()
+        .zip(supplier.as_ref())
+        .zip(nation_integral.as_ref())
+        .zip(region.as_ref())
+        .map(
+            |(((supplied_lines, (supplier, _)), nation_integral), (region, _))| {
+                view_v5(supplied_lines, supplier, nation_integral, region)
+            },
+        );
     let inputs = TrieInputs {
         customers: customers.map(|(_, handle)| handle),
         orders,
         lines,
         nation: nation.map(|(_, handle)| handle),
+        supplier: supplier.map(|(_, handle)| handle),
+        region: region.map(|(_, handle)| handle),
     };
-    (inputs, Views { v3, v12, v4, v10 })
+    (
+        inputs,
+        Views {
+            v3,
+            v12,
+            v4,
+            v10,
+            v5,
+        },
+    )
+}
+
+/// `V5` above the sort boundary: `ΔW` by `l_suppkey` (`supplied_lines`, `w_s`) joined to Supplier
+/// on `s_suppkey`, keeping the rows whose supplier is in the customer's nation, then to Nation and
+/// Region.
+///
+/// The stored `W` is `w_s`'s integral, built here, explicitly and under its own name
+/// ([`STORED_W_REGION`]). The join with Supplier integrates the same stream, and DBSP's trace
+/// cache hands it that trace instead of building a second one (a test of this crate asserts that
+/// the graph holds exactly one trace of `w_s`). The join's delta is `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`: `S⁺`
+/// is Supplier's own trace, and `W⁻` is the stored `W` before this transaction. Nation and Region
+/// never change, so their joins have no term for a change of their own: each is an index
+/// nested-loop join of the delta with the table's integral.
+fn view_v5(
+    supplied_lines: &Stream<RootCircuit, SuppliedLineVector>,
+    supplier: &Stream<RootCircuit, SupplierVector>,
+    nation_integral: &Stream<RootCircuit, NationVector>,
+    region: &Stream<RootCircuit, RegionVector>,
+) -> Stream<RootCircuit, OrdZSet<ViewTuple5>> {
+    supplied_lines.circuit().region(STORED_W_REGION, || {
+        supplied_lines.shard_accumulate_integrate_trace()
+    });
+
+    // `l_suppkey = s_suppkey` is the join's key; `c_nationkey = s_nationkey` is checked in its
+    // output function, and a row that passes moves on keyed by that nation.
+    let in_nation: Stream<RootCircuit, SuppliedLineVector> =
+        supplied_lines.join_generic(supplier, |_suppkey, line, supplier| {
+            (supplier.0 == line.6).then(|| (Tup1::new(supplier.0), line.clone()))
+        });
+    in_nation
+        .stream_join(nation_integral, |_, line, nation| -> NationedLine {
+            Tup8::new(
+                line.0,
+                line.1,
+                line.2,
+                line.3,
+                line.4,
+                line.5,
+                nation.0.clone(),
+                nation.1,
+            )
+        })
+        .map_index(|row| (Tup1::new(row.7), row.clone()))
+        .stream_join(&region.integrate(), |_, row, region| -> ViewTuple5 {
+            Tup8::new(
+                row.0,
+                row.1,
+                row.2,
+                row.3,
+                row.4,
+                row.5,
+                row.6.clone(),
+                region.0.clone(),
+            )
+        })
 }
 
 /// `V3` as the catalog registers it: the same record and relation as the generated circuit's.
@@ -579,6 +756,65 @@ serialize_table_record!(ViewRecord10[12]{
 
 const VIEW_SCHEMA_10: &str = r#"{"name":"v10","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"c_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"c_acctbal","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"c_address","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"c_phone","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"c_comment","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"n_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false}],"materialized":true}"#;
 
+/// `V5` as the catalog registers it: the same record and relation as the generated circuit's.
+#[derive(Clone, Debug, Eq, PartialEq, Default, PartialOrd, Ord)]
+pub struct ViewRecord5 {
+    field0: i64,
+    field1: i64,
+    field2: Date,
+    field3: i32,
+    field4: SqlDecimal<15, 2>,
+    field5: SqlDecimal<4, 2>,
+    field6: SqlString,
+    field7: SqlString,
+}
+
+impl From<ViewRecord5> for ViewTuple5 {
+    fn from(t: ViewRecord5) -> Self {
+        Tup8::new(
+            t.field0, t.field1, t.field2, t.field3, t.field4, t.field5, t.field6, t.field7,
+        )
+    }
+}
+
+impl From<ViewTuple5> for ViewRecord5 {
+    fn from(t: ViewTuple5) -> Self {
+        Self {
+            field0: t.0,
+            field1: t.1,
+            field2: t.2,
+            field3: t.3,
+            field4: t.4,
+            field5: t.5,
+            field6: t.6,
+            field7: t.7,
+        }
+    }
+}
+
+deserialize_table_record!(ViewRecord5["v5", Variant, 8] {
+    (field0, "c_custkey", false, i64, |_| None),
+    (field1, "o_orderkey", false, i64, |_| None),
+    (field2, "o_orderdate", false, Date, |_| None),
+    (field3, "l_linenumber", false, i32, |_| None),
+    (field4, "l_extendedprice", false, SqlDecimal<15, 2>, |_| None),
+    (field5, "l_discount", false, SqlDecimal<4, 2>, |_| None),
+    (field6, "n_name", false, SqlString, |_| None),
+    (field7, "r_name", false, SqlString, |_| None)
+});
+serialize_table_record!(ViewRecord5[8]{
+    field0["c_custkey"]: i64,
+    field1["o_orderkey"]: i64,
+    field2["o_orderdate"]: Date,
+    field3["l_linenumber"]: i32,
+    field4["l_extendedprice"]: SqlDecimal<15, 2>,
+    field5["l_discount"]: SqlDecimal<4, 2>,
+    field6["n_name"]: SqlString,
+    field7["r_name"]: SqlString
+});
+
+const VIEW_SCHEMA_5: &str = r#"{"name":"v5","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"n_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"r_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false}],"materialized":true}"#;
+
 /// Builds the circuit and registers the views of [`VIEWS`] as materialized outputs, as the
 /// generated circuit does. Returns the catalog, which holds those views, and the input handles.
 pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, TrieInputs), Error> {
@@ -610,6 +846,13 @@ pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, Tri
             Some("q3-trie-view-circuit/v10"),
             v10,
             VIEW_SCHEMA_10,
+        );
+    }
+    if let Some(v5) = views.v5 {
+        catalog.register_materialized_output_zset_persistent::<_, ViewRecord5>(
+            Some("q3-trie-view-circuit/v5"),
+            v5,
+            VIEW_SCHEMA_5,
         );
     }
     Ok((catalog, inputs))
