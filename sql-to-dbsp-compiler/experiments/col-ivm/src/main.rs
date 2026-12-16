@@ -4366,19 +4366,41 @@ mod general_delta_tests {
         }
     }
 
-    /// Nations 0 to 2 of the random changes: they load first and never change.
+    /// Nations 0 to 2 of the random changes: they load first and never change. Even nations are
+    /// in region 0 and odd ones in region 1.
     fn nation(key: i64) -> Nation {
         Nation {
             key,
             name: format!("NATION{key}"),
+            region_key: key % 2,
             ..Nation::sample()
         }
     }
 
-    /// The change that loads Nation 0, 1 and 2, as the first transaction of a pipeline.
+    /// Regions 0 and 1 of the random changes: they load with Nation and never change.
+    fn region(key: i64) -> Region {
+        Region {
+            key,
+            name: format!("REGION{key}"),
+            ..Region::sample()
+        }
+    }
+
+    /// A supplier of the random changes, in one of the three nations.
+    fn supplier(key: i64, nation_key: i64) -> Supplier {
+        Supplier {
+            key,
+            nation_key,
+            ..Supplier::sample()
+        }
+    }
+
+    /// The change that loads Nation 0, 1 and 2 and Region 0 and 1, as the first transaction of a
+    /// pipeline.
     fn load_nations() -> Change {
         Change {
             nations: (0..3).map(|key| (nation(key), true)).collect(),
+            regions: (0..2).map(|key| (region(key), true)).collect(),
             ..Change::default()
         }
     }
@@ -4458,6 +4480,31 @@ mod general_delta_tests {
                 "{message}"
             );
         }
+        // Region is as unchanging as Nation: an insertion and a deletion are refused too, and
+        // Supplier, which may change at any time, is not.
+        for change in [vec![(region(5), true)], vec![(region(1), false)]] {
+            let message = refused(step(
+                &mut pipeline,
+                &mut state,
+                Change {
+                    regions: change,
+                    ..Change::default()
+                },
+            ));
+            assert!(
+                message.contains("Nation or Region changed after"),
+                "{message}"
+            );
+        }
+        step(
+            &mut pipeline,
+            &mut state,
+            Change {
+                suppliers: vec![(supplier(1, 1), true)],
+                ..Change::default()
+            },
+        )?;
+        assert_eq!(state.suppliers.len(), 1);
         // The refusals changed nothing: the next change is checked against the unchanged state.
         step(
             &mut pipeline,
@@ -4475,6 +4522,7 @@ mod general_delta_tests {
         )?;
         assert_eq!(state.evaluate_q10().len(), 2);
         assert_eq!(state.nations.len(), 3);
+        assert_eq!(state.regions.len(), 2);
         Ok(())
     }
 
@@ -4667,6 +4715,21 @@ mod general_delta_tests {
                 _ => {}
             }
         }
+        // Q5 reads the supplier's nation, and a supplier may change after orders and lines have
+        // loaded: it is replaced, deleted, or inserted like any primary-key row.
+        for key in 1..=3 {
+            let old = state.suppliers.get(&key);
+            let new = supplier(key, generator.below(3) as i64);
+            match (generator.below(4), old) {
+                (0, Some(old)) => change.suppliers.push((old.clone(), false)),
+                (0, None) => change.suppliers.push((new, true)),
+                (1, Some(old)) if *old != new => {
+                    change.suppliers.push((old.clone(), false));
+                    change.suppliers.push((new, true));
+                }
+                _ => {}
+            }
+        }
         for key in 1..=5 {
             let old = state.orders.get(&key);
             let mut new = order(key, 1 + generator.below(3) as i64);
@@ -4699,6 +4762,8 @@ mod general_delta_tests {
                 // Q10 keeps the returned lines: some lines are, some are not, and a line that
                 // is replaced may flip.
                 new.return_flag = ["R", "N", "A"][generator.below(3) as usize].to_owned();
+                // Q5 joins the line's supplier, which is in the customer's nation for some lines.
+                new.supplier_key = 1 + generator.below(3) as i64;
                 match (generator.below(4), old) {
                     (0, Some(old)) => change.lines.push((old.clone(), false)),
                     (0, None) => change.lines.push((new, true)),
@@ -4727,6 +4792,7 @@ mod general_delta_tests {
         // The same for `V4` and for `V10`.
         let (mut v4_nonempty, mut v4_changed) = (0, 0);
         let (mut v10_nonempty, mut v10_changed) = (0, 0);
+        let (mut v5_nonempty, mut v5_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
@@ -4757,11 +4823,13 @@ mod general_delta_tests {
                 v12_nonempty += usize::from(stats.v12_view_rows.is_some_and(|rows| rows > 0));
                 v4_nonempty += usize::from(stats.v4_view_rows.is_some_and(|rows| rows > 0));
                 v10_nonempty += usize::from(stats.v10_view_rows.is_some_and(|rows| rows > 0));
+                v5_nonempty += usize::from(stats.v5_view_rows.is_some_and(|rows| rows > 0));
             }
             assert_eq!(stats.transactions, 31);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
             v4_changed += usize::from(stats.v4_delta_positive.is_some_and(|rows| rows > 0));
             v10_changed += usize::from(stats.v10_delta_positive.is_some_and(|rows| rows > 0));
+            v5_changed += usize::from(stats.v5_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
@@ -4771,6 +4839,8 @@ mod general_delta_tests {
         assert!(v4_changed > 0, "V4 never changed");
         assert!(v10_nonempty > 0, "V10 was never populated");
         assert!(v10_changed > 0, "V10 never changed");
+        assert!(v5_nonempty > 0, "V5 was never populated");
+        assert!(v5_changed > 0, "V5 never changed");
         Ok(())
     }
 }
