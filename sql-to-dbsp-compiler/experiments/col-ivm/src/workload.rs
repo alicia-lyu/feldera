@@ -14,7 +14,7 @@ use feldera_adapterlib::catalog::SerBatchReader;
 use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
-use crate::data::{Customer, Line, Nation, Order};
+use crate::data::{Customer, Line, Nation, Order, Region, Supplier};
 use crate::Change;
 
 pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseState};
@@ -23,7 +23,9 @@ pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseStat
 /// stays idle until an output connector attaches, so without this call `net_delta` reads
 /// nothing. Call it before the first transaction.
 pub(crate) fn enable_net_delta(catalog: &impl CircuitCatalog) -> Result<()> {
-    for name in ["CUSTOMER", "ORDERS", "LINEITEM", "NATION"] {
+    for name in [
+        "CUSTOMER", "ORDERS", "LINEITEM", "NATION", "SUPPLIER", "REGION",
+    ] {
         catalog
             .output_handles(&SqlIdentifier::from(name))
             .with_context(|| format!("missing base relation {name}"))?
@@ -40,6 +42,8 @@ pub(crate) fn enable_net_delta(catalog: &impl CircuitCatalog) -> Result<()> {
 pub(crate) fn net_delta(catalog: &impl CircuitCatalog) -> Result<Change> {
     Ok(Change {
         nations: delta_rows(catalog, "NATION", Nation::from_json)?,
+        regions: delta_rows(catalog, "REGION", Region::from_json)?,
+        suppliers: delta_rows(catalog, "SUPPLIER", Supplier::from_json)?,
         customers: delta_rows(catalog, "CUSTOMER", Customer::from_json)?,
         orders: delta_rows(catalog, "ORDERS", Order::from_json)?,
         lines: delta_rows(catalog, "LINEITEM", Line::from_json)?,
@@ -88,6 +92,8 @@ fn delta_rows<T>(
 #[derive(Debug, Default)]
 pub(crate) struct LoadStats {
     pub(crate) nation_rows: usize,
+    pub(crate) region_rows: usize,
+    pub(crate) supplier_rows: usize,
     pub(crate) customer_rows: usize,
     pub(crate) order_rows: usize,
     pub(crate) line_rows: usize,
@@ -121,12 +127,23 @@ fn emit_batch(
     Ok(())
 }
 
-/// Loads the base files in batches of about `target` rows, each one transaction. Nation, if
-/// given, goes first, in the first batch with the customers: it is assumed unchanging, so it must
-/// be in before any order or line (`Pipeline::nation_open`), and the load never changes it again.
+/// The base files of the tables outside COL, each given only if a built view joins it: Nation by
+/// `V10` and `V5`, Supplier and Region by `V5`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OffTrieFiles<'a> {
+    pub(crate) nation: Option<&'a Path>,
+    pub(crate) supplier: Option<&'a Path>,
+    pub(crate) region: Option<&'a Path>,
+}
+
+/// Loads the base files in batches of about `target` rows, each one transaction. Nation and
+/// Region, if given, go first, in the first batch with the customers: they are assumed
+/// unchanging, so they must be in before any order or line (`Pipeline::unchanging_tables_open`),
+/// and the load never changes them again. Supplier, if given, loads in batches of its own after the
+/// customers: it is not guarded.
 pub(crate) fn load_batches(
     customer_path: &Path,
-    nation_path: Option<&Path>,
+    off_trie: OffTrieFiles,
     orders_path: &Path,
     lineitem_path: &Path,
     target: usize,
@@ -137,10 +154,17 @@ pub(crate) fn load_batches(
     }
     let mut stats = LoadStats::default();
     let mut batch = Change::default();
-    if let Some(path) = nation_path {
+    if let Some(path) = off_trie.nation {
         for row in rows(path)? {
             batch.nations.push((Nation::parse(&row?)?, true));
             stats.nation_rows += 1;
+        }
+        stats.max_retained_rows = stats.max_retained_rows.max(batch.len());
+    }
+    if let Some(path) = off_trie.region {
+        for row in rows(path)? {
+            batch.regions.push((Region::parse(&row?)?, true));
+            stats.region_rows += 1;
         }
         stats.max_retained_rows = stats.max_retained_rows.max(batch.len());
     }
@@ -153,6 +177,17 @@ pub(crate) fn load_batches(
         }
     }
     emit_batch(&mut batch, &mut stats, &mut emit)?;
+    if let Some(path) = off_trie.supplier {
+        for row in rows(path)? {
+            batch.suppliers.push((Supplier::parse(&row?)?, true));
+            stats.supplier_rows += 1;
+            stats.max_retained_rows = stats.max_retained_rows.max(batch.len());
+            if batch.len() >= target {
+                emit_batch(&mut batch, &mut stats, &mut emit)?;
+            }
+        }
+        emit_batch(&mut batch, &mut stats, &mut emit)?;
+    }
 
     let mut orders = rows(orders_path)?;
     let mut lines = rows(lineitem_path)?;
@@ -274,10 +309,17 @@ mod tests {
         }
         let (customers, orders, lines) = input_files(&order_text, &line_text);
         let mut batches = Vec::new();
-        let stats = load_batches(&customers, None, &orders, &lines, 5, |change| {
-            batches.push(change);
-            Ok(())
-        })
+        let stats = load_batches(
+            &customers,
+            OffTrieFiles::default(),
+            &orders,
+            &lines,
+            5,
+            |change| {
+                batches.push(change);
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(
             (stats.customer_rows, stats.order_rows, stats.line_rows),
@@ -299,10 +341,20 @@ mod tests {
         let nations = customers.with_file_name("nation.tbl");
         fs::write(&nations, "0|ALGERIA|0|c|\n1|ARGENTINA|1|c|\n").unwrap();
         let mut batches = Vec::new();
-        let stats = load_batches(&customers, Some(&nations), &orders, &lines, 100, |change| {
-            batches.push(change);
-            Ok(())
-        })
+        let stats = load_batches(
+            &customers,
+            OffTrieFiles {
+                nation: Some(&nations),
+                ..OffTrieFiles::default()
+            },
+            &orders,
+            &lines,
+            100,
+            |change| {
+                batches.push(change);
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(
             (stats.nation_rows, stats.customer_rows, stats.order_rows),
@@ -316,10 +368,20 @@ mod tests {
         assert!(batches[1..].iter().all(|batch| batch.nations.is_empty()));
         // A batch target below the number of nations still puts every nation before any order.
         let mut small = Vec::new();
-        load_batches(&customers, Some(&nations), &orders, &lines, 1, |change| {
-            small.push(change);
-            Ok(())
-        })
+        load_batches(
+            &customers,
+            OffTrieFiles {
+                nation: Some(&nations),
+                ..OffTrieFiles::default()
+            },
+            &orders,
+            &lines,
+            1,
+            |change| {
+                small.push(change);
+                Ok(())
+            },
+        )
         .unwrap();
         let first_order = small
             .iter()
@@ -331,6 +393,65 @@ mod tests {
         assert!(small[first_order..]
             .iter()
             .all(|batch| batch.nations.is_empty()));
+    }
+
+    /// Region loads with Nation in the first batch, before any order; Supplier loads in batches of
+    /// its own after the customers, and never in a batch with an order or a line.
+    #[test]
+    fn region_loads_with_nation_and_supplier_apart() {
+        let (customers, orders, lines) = input_files(&order(1), &line(1, 1));
+        let directory = customers.parent().unwrap();
+        let (nations, regions, suppliers) = (
+            directory.join("nation.tbl"),
+            directory.join("region.tbl"),
+            directory.join("supplier.tbl"),
+        );
+        fs::write(&nations, "0|ALGERIA|0|c|\n1|ARGENTINA|1|c|\n").unwrap();
+        fs::write(&regions, "0|AFRICA|c|\n1|AMERICA|c|\n").unwrap();
+        fs::write(
+            &suppliers,
+            "1|s1|a|0|p|1.00|c|\n2|s2|a|1|p|2.00|c|\n3|s3|a|1|p|3.00|c|\n",
+        )
+        .unwrap();
+        let mut batches = Vec::new();
+        let stats = load_batches(
+            &customers,
+            OffTrieFiles {
+                nation: Some(&nations),
+                supplier: Some(&suppliers),
+                region: Some(&regions),
+            },
+            &orders,
+            &lines,
+            2,
+            |change| {
+                batches.push(change);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (stats.nation_rows, stats.region_rows, stats.supplier_rows),
+            (2, 2, 3)
+        );
+        assert_eq!(batches[0].regions.len(), 2);
+        assert_eq!(batches[0].nations.len(), 2);
+        assert!(batches[1..].iter().all(|batch| batch.regions.is_empty()));
+        // Suppliers come in batches of the target size, with no order or line among them.
+        let supplier_batches: Vec<_> = batches
+            .iter()
+            .filter(|batch| !batch.suppliers.is_empty())
+            .collect();
+        assert_eq!(
+            supplier_batches
+                .iter()
+                .map(|batch| batch.suppliers.len())
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert!(supplier_batches
+            .iter()
+            .all(|batch| batch.orders.is_empty() && batch.lines.is_empty()));
     }
 
     #[test]
@@ -350,8 +471,15 @@ mod tests {
         ];
         for (orders, lines, expected) in cases {
             let (customer_path, order_path, line_path) = input_files(&orders, &lines);
-            let error = load_batches(&customer_path, None, &order_path, &line_path, 2, |_| Ok(()))
-                .unwrap_err();
+            let error = load_batches(
+                &customer_path,
+                OffTrieFiles::default(),
+                &order_path,
+                &line_path,
+                2,
+                |_| Ok(()),
+            )
+            .unwrap_err();
             assert!(error.to_string().contains(expected), "{error:#}");
         }
     }

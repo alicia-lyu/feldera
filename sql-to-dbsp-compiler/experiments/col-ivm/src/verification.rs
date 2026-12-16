@@ -18,24 +18,62 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 // Each view's own columns of the shared partner reads, which the checks compare to brute force.
 #[cfg(feature = "merged-index")]
-use merged_index_col::narrow::{NarrowQ10, NarrowQ12, NarrowQ3, NarrowQ4};
+use merged_index_col::narrow::{NarrowQ10, NarrowQ12, NarrowQ3, NarrowQ4, NarrowQ5};
 
 /// The nations of the fixtures: customer `key` is in nation `key + 13` (customers 2, 3 and 4 are
-/// in 15, 16 and 17), which Q10's `V10` joins. Nation is loaded in the first fixture, before any
-/// order or line, and never changes (`Pipeline::nation_open`).
+/// in 15, 16 and 17), which Q10's `V10` and Q5's `V5` join. Nations 15 and 16 are in region 0 and
+/// nation 17 in region 1. Nation is loaded in the first fixture, before any order or line, and
+/// never changes (`Pipeline::unchanging_tables_open`).
 fn nations() -> Vec<(Nation, bool)> {
-    [(15, "MOROCCO"), (16, "MOZAMBIQUE"), (17, "PERU")]
+    [(15, "MOROCCO", 0), (16, "MOZAMBIQUE", 0), (17, "PERU", 1)]
         .into_iter()
-        .map(|(key, name)| {
+        .map(|(key, name, region_key)| {
             (
                 Nation {
                     key,
                     name: name.into(),
+                    region_key,
                     ..Nation::sample()
                 },
                 true,
             )
         })
+        .collect()
+}
+
+/// The regions of the fixtures, which Q5's `V5` joins: loaded with Nation, and never changed.
+fn regions() -> Vec<(Region, bool)> {
+    [(0, "AFRICA"), (1, "AMERICA")]
+        .into_iter()
+        .map(|(key, name)| {
+            (
+                Region {
+                    key,
+                    name: name.into(),
+                    ..Region::sample()
+                },
+                true,
+            )
+        })
+        .collect()
+}
+
+/// A supplier of the fixtures: `Line::sample` is supplied by 7706, in nation 15.
+fn supplier(key: i64, nation_key: i64) -> Supplier {
+    Supplier {
+        key,
+        name: format!("Supplier#{key:09}"),
+        nation_key,
+        ..Supplier::sample()
+    }
+}
+
+/// The suppliers of the fixtures: 7706 in nation 15, 7707 in nation 16 and 7708 in nation 17.
+/// Unlike Nation and Region, Supplier changes after orders and lines are loaded.
+fn suppliers() -> Vec<(Supplier, bool)> {
+    [(7706, 15), (7707, 16), (7708, 17)]
+        .into_iter()
+        .map(|(key, nation_key)| (supplier(key, nation_key), true))
         .collect()
 }
 
@@ -100,6 +138,8 @@ fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
     let mut combined = Change::default();
     for change in changes {
         combined.nations.extend(change.nations);
+        combined.regions.extend(change.regions);
+        combined.suppliers.extend(change.suppliers);
         combined.customers.extend(change.customers);
         combined.orders.extend(change.orders);
         combined.lines.extend(change.lines);
@@ -114,6 +154,7 @@ struct ViewStates {
     v12: BTreeMap<Q12Row, i64>,
     v4: BTreeMap<Q4Row, i64>,
     v10: BTreeMap<Q10Row, i64>,
+    v5: BTreeMap<Q5Row, i64>,
 }
 
 impl ViewStates {
@@ -123,6 +164,7 @@ impl ViewStates {
             v12: views::evaluate_built(View::V12, reference, Reference::evaluate_q12),
             v4: views::evaluate_built(View::V4, reference, Reference::evaluate_q4),
             v10: views::evaluate_built(View::V10, reference, Reference::evaluate_q10),
+            v5: views::evaluate_built(View::V5, reference, Reference::evaluate_q5),
         }
     }
 }
@@ -134,6 +176,21 @@ fn apply_reference(state: &mut Reference, change: &Change) {
         } else {
             state.nations.remove(&row.key);
         }
+    }
+    for (row, insert) in &change.regions {
+        if *insert {
+            state.regions.insert(row.key, row.clone());
+        } else {
+            state.regions.remove(&row.key);
+        }
+    }
+    // A supplier that changes arrives as its old row's deletion and its new row's insertion, so
+    // delete first: the insertion then wins whatever the order in the delta.
+    for (row, _) in change.suppliers.iter().filter(|(_, insert)| !insert) {
+        state.suppliers.remove(&row.key);
+    }
+    for (row, _) in change.suppliers.iter().filter(|(_, insert)| *insert) {
+        state.suppliers.insert(row.key, row.clone());
     }
     for (row, insert) in &change.customers {
         if *insert {
@@ -318,6 +375,9 @@ fn check_collected_readers(
     }
     if View::V10.is_built() {
         check_q10_readers(q3, &old, &new)?;
+    }
+    if View::V5.is_built() {
+        check_q5_readers(q3, &old, &new)?;
     }
     Ok(())
 }
@@ -893,6 +953,161 @@ fn check_q10_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Resul
     Ok(())
 }
 
+/// Q5's customer column as `C⁺` holds it.
+#[cfg(feature = "merged-index")]
+fn q5_customer(customer: &Customer) -> merged_index_col::narrow::Q5Customer {
+    Tup1(customer.nation_key)
+}
+
+/// Q5's line columns as `L⁻` and `ΔL` hold them.
+#[cfg(feature = "merged-index")]
+fn q5_line(line: &Line) -> Result<merged_index_col::narrow::Q5Line> {
+    Ok(Tup4(
+        line.number,
+        decimal(line.price_cents)?,
+        discount(line.discount_hundredths)?,
+        line.supplier_key,
+    ))
+}
+
+/// A row of `J = O ⋈ C` as `J⁺` holds it for Q5: the customer's nation, then the order's date.
+#[cfg(feature = "merged-index")]
+fn q5_joined(customer: &Customer, order: &Order) -> Result<merged_index_col::narrow::Q5Joined> {
+    Ok(Tup2(customer.nation_key, date(&order.date)?))
+}
+
+/// Q5's four readers against brute force over the two index states. `C⁺`, `O⁻` and `J⁺` are read
+/// at the nodes of the entries of `Dlt`, `J⁺` at every changed line (V5 asks for the order of
+/// every line, as V3 does), and `L⁻` at the nodes where `ΔJ` has a row in Q5's columns, the
+/// customer's nation and the order's date.
+#[cfg(feature = "merged-index")]
+fn check_q5_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    let customers_of_delta_customers: BTreeSet<i64> =
+        differing_nodes(&old.customers, &new.customers, |c| (*c, 0))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+    let customers_of_delta_orders: BTreeSet<i64> =
+        differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+    let nodes_of_delta_lines = differing_nodes(&old.lines, &new.lines, |(c, o, _)| (*c, *o));
+    // `ΔJ = J(after) - J(before)`, where `J` holds Q5's columns.
+    let joined_rows = |state: &IndexState| -> BTreeMap<(i64, i64), _> {
+        state
+            .orders
+            .iter()
+            .filter_map(|((c, o), order)| {
+                state
+                    .customers
+                    .get(c)
+                    .map(|customer| ((*c, *o), (customer.nation_key, order.date.clone())))
+            })
+            .collect()
+    };
+    let (joined_before, joined_after) = (joined_rows(old), joined_rows(new));
+    let nodes_of_delta_joined = differing_nodes(&joined_before, &joined_after, |node| *node);
+
+    let orders_delta = snapshot(
+        customers_of_delta_orders
+            .iter()
+            .map(|c| (Tup1(*c), Tup2(0, Date::from_days(0)), 1))
+            .collect(),
+    );
+    let customers_delta = snapshot(
+        customers_of_delta_customers
+            .iter()
+            .map(|c| (Tup1(*c), Tup1(0_i64), 1))
+            .collect(),
+    );
+    let lines_delta = snapshot(
+        nodes_of_delta_lines
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    Tup4(0, decimal(0).unwrap(), discount(0).unwrap(), 0_i64),
+                    1,
+                )
+            })
+            .collect(),
+    );
+    let joined_delta = snapshot(
+        nodes_of_delta_joined
+            .iter()
+            .map(|(c, o)| (Tup2(*c, *o), Tup2(0_i64, Date::from_days(0)), 1))
+            .collect(),
+    );
+
+    // C⁺: the customers of `ΔO`, after the change, in Q5's column.
+    let mut expected_customers = Vec::new();
+    for c in &customers_of_delta_orders {
+        if let Some(customer) = new.customers.get(c) {
+            expected_customers.push((Tup1(*c), q5_customer(customer), 1));
+        }
+    }
+    expected_customers.sort();
+    assert_eq!(
+        tuples(
+            &q3.q5_customers_after(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_customers
+    );
+
+    // O⁻: the orders of the customers of `ΔC`, before the change.
+    let mut expected_orders = Vec::new();
+    for ((c, o), order) in &old.orders {
+        if customers_of_delta_customers.contains(c) {
+            expected_orders.push((Tup1(*c), Tup2(*o, date(&order.date)?), 1));
+        }
+    }
+    expected_orders.sort();
+    assert_eq!(
+        tuples(
+            &q3.q5_orders_before(&customers_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_orders
+    );
+
+    // J⁺: the joined orders after the change, at the nodes of every changed line.
+    let mut expected_joined = Vec::new();
+    for ((c, o), order) in &new.orders {
+        if nodes_of_delta_lines.contains(&(*c, *o)) {
+            if let Some(customer) = new.customers.get(c) {
+                expected_joined.push((Tup2(*c, *o), q5_joined(customer, order)?, 1));
+            }
+        }
+    }
+    expected_joined.sort();
+    assert_eq!(
+        tuples(
+            &q3.q5_joined_orders_after(&lines_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_joined
+    );
+
+    // L⁻: the lines before the change at the nodes where `ΔJ` has a row.
+    let mut expected_lines = Vec::new();
+    for ((c, o, _), row) in &old.lines {
+        if nodes_of_delta_joined.contains(&(*c, *o)) {
+            expected_lines.push((Tup2(*c, *o), q5_line(row)?, 1));
+        }
+    }
+    expected_lines.sort();
+    assert_eq!(
+        tuples(
+            &q3.q5_lineitems_before(&joined_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_lines
+    );
+    Ok(())
+}
+
 /// Checks one view's emitted delta and materialized state against the independent join, and
 /// returns the view's part of a transcript entry: its delta and its state.
 fn verify_view<R: ViewRow + serde::Serialize>(
@@ -957,6 +1172,12 @@ fn verify_output(
         entry.insert(
             "V10".into(),
             verify_view(catalog, "V10", &before.v10, &after.v10, name)?,
+        );
+    }
+    if View::V5.is_built() {
+        entry.insert(
+            "V5".into(),
+            verify_view(catalog, "V5", &before.v5, &after.v5, name)?,
         );
     }
     Ok(Value::Object(entry))
@@ -1096,12 +1317,16 @@ fn replay_with_image(
         assert_eq!(
             (
                 net_delta.nations.len(),
+                net_delta.regions.len(),
+                net_delta.suppliers.len(),
                 net_delta.customers.len(),
                 net_delta.orders.len(),
                 net_delta.lines.len()
             ),
             (
                 change.nations.len(),
+                change.regions.len(),
+                change.suppliers.len(),
                 change.customers.len(),
                 change.orders.len(),
                 change.lines.len()
@@ -1121,6 +1346,7 @@ fn replay_with_image(
         assert_eq!(reached.v12, after_view.v12, "{name}: fixture state of V12");
         assert_eq!(reached.v4, after_view.v4, "{name}: fixture state of V4");
         assert_eq!(reached.v10, after_view.v10, "{name}: fixture state of V10");
+        assert_eq!(reached.v5, after_view.v5, "{name}: fixture state of V5");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1361,6 +1587,8 @@ fn rf1_rf2_fixtures() -> Vec<Fixture> {
             "customers",
             Change {
                 nations: nations(),
+                regions: regions(),
+                suppliers: suppliers(),
                 customers: vec![
                     (customer(2, "BUILDING"), true),
                     (customer(3, "AUTOMOBILE"), true),
@@ -1438,7 +1666,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 34);
+    assert_eq!(transcript.len(), 51);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -1653,6 +1881,117 @@ fn v10_is_populated_and_follows_returned_lines_customers_and_nations() -> Result
     Ok(())
 }
 
+/// A customer in `nation_key`, whatever its key.
+fn customer_in(key: i64, nation_key: i64) -> Customer {
+    Customer {
+        nation_key,
+        ..customer(key, "BUILDING")
+    }
+}
+
+/// `line` supplied by `supplier_key`, which only Q5 reads.
+fn supplied(order_key: i64, number: i32, supplier_key: i64) -> Line {
+    Line {
+        supplier_key,
+        ..line(order_key, number)
+    }
+}
+
+/// `V5` is not empty, in either set of fixtures, and follows Q5's rule: a line is a row if its
+/// supplier is in its customer's nation, a supplier that arrives, moves, or is deleted adds or
+/// removes the rows of its lines (which the stored `W` answers), and a customer that moves or an
+/// order that moves or leaves changes the rows of its lines.
+#[test]
+fn v5_is_populated_and_follows_suppliers_customers_and_orders() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V5"]["view"].as_array().unwrap().is_empty()),
+            "V5 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V5", "delta");
+    let lines = |rows: &[Value]| -> Vec<(i64, i64, i64)> {
+        let mut lines: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row[0]["order_key"].as_i64().unwrap(),
+                    row[0]["line_number"].as_i64().unwrap(),
+                    row[1].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        lines
+    };
+
+    // Only the line whose supplier is in the customer's nation is a row; the other joins later.
+    assert!(delta("q5-customers-arrive").is_empty());
+    assert_eq!(lines(delta("q5-order-arrives")), [(400, 1, 1)]);
+    assert_eq!(lines(delta("q5-line-supplier-changes")), [(400, 2, 1)]);
+    assert!(delta("q5-line-of-an-unknown-supplier").is_empty());
+    // The supplier arrives, and is deleted while its line stays.
+    assert_eq!(lines(delta("q5-supplier-arrives")), [(400, 3, 1)]);
+    assert_eq!(
+        lines(delta("q5-supplier-deleted-while-referenced")),
+        [(400, 3, -1)]
+    );
+    // Supplier 7706's move takes its rows out of nation 15 and puts the lines of nation 16's
+    // customers in; the move back reverses it exactly.
+    let moved = delta("q5-supplier-nation-changes");
+    assert!(moved.iter().any(|row| row[1] == -1) && moved.iter().any(|row| row[1] == 1));
+    let restored = delta("q5-supplier-nation-restored");
+    assert_eq!(restored.len(), moved.len());
+    assert!(moved.iter().all(|row| {
+        restored
+            .iter()
+            .any(|other| other[0] == row[0] && other[1] == -row[1].as_i64().unwrap())
+    }));
+    assert_eq!(
+        lines(delta("q5-supplier-and-line-arrive-together")),
+        [(401, 1, 1)]
+    );
+    // The order moves to a customer in another nation, and the customer moves after it.
+    assert_eq!(lines(delta("q5-order-moves")), [(400, 1, -1), (400, 2, -1)]);
+    assert_eq!(
+        lines(delta("q5-customer-nation-changes")),
+        [(400, 1, 1), (400, 2, 1), (401, 1, -1)]
+    );
+    assert_eq!(
+        lines(delta("q5-order-deleted-lines-kept")),
+        [(400, 1, -1), (400, 2, -1)]
+    );
+    assert_eq!(
+        lines(delta("q5-order-arrives-for-its-lines")),
+        [(400, 1, 1), (400, 2, 1)]
+    );
+    assert!(delta("q5-orphan-line").is_empty());
+    assert_eq!(lines(delta("q5-orphan-order-arrives")), [(450, 1, 1)]);
+    // A supplier and customer of region 1.
+    let other = delta("q5-other-region");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0][0]["region_name"], "AMERICA");
+    assert_eq!(other[0][0]["nation_name"], "PERU");
+    // Only V5 reads the supplier, so no other view sees a supplier's change.
+    for name in [
+        "q5-supplier-arrives",
+        "q5-supplier-nation-changes",
+        "q5-supplier-deleted-while-referenced",
+    ] {
+        for view in ["V3", "V12", "V4", "V10"] {
+            assert!(
+                transcript_rows(&transcript, name, view, "delta").is_empty(),
+                "{name}: {view}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `line` with the return flag `R`, which Q10's predicate keeps.
 fn returned(order_key: i64, number: i32) -> Line {
     Line {
@@ -1689,6 +2028,8 @@ fn general_fixtures() -> Vec<Fixture> {
             "customers",
             Change {
                 nations: nations(),
+                regions: regions(),
+                suppliers: suppliers(),
                 customers: vec![
                     (customer(2, "BUILDING"), true),
                     (customer(3, "AUTOMOBILE"), true),
@@ -2069,6 +2410,186 @@ fn general_fixtures() -> Vec<Fixture> {
                 ..Change::default()
             },
             false,
+        ),
+        // Q5's rule: a line is in `V5` if its supplier is in its customer's nation. The fixtures
+        // load suppliers 7706 (nation 15), 7707 (nation 16) and 7708 (nation 17); regions 0
+        // (nations 15 and 16) and 1 (nation 17). New customers 5 and 6 are in nation 15 and 16.
+        (
+            "q5-customers-arrive",
+            Change {
+                customers: vec![(customer_in(5, 15), true), (customer_in(6, 16), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Order 400 of customer 5 arrives with a line of supplier 7706, in the customer's nation,
+        // and one of 7707, in another: only the first is a row of `V5`.
+        (
+            "q5-order-arrives",
+            Change {
+                orders: vec![(order(400, 5), true)],
+                lines: vec![
+                    (supplied(400, 1, 7706), true),
+                    (supplied(400, 2, 7707), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The second line changes supplier to 7706: it enters.
+        (
+            "q5-line-supplier-changes",
+            Change {
+                lines: vec![
+                    (supplied(400, 2, 7707), false),
+                    (supplied(400, 2, 7706), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line of a supplier that does not exist yet joins nothing.
+        (
+            "q5-line-of-an-unknown-supplier",
+            Change {
+                lines: vec![(supplied(400, 3, 7709), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The supplier arrives, in the customer's nation: the line enters. Only the stored `W`
+        // knows the line.
+        (
+            "q5-supplier-arrives",
+            Change {
+                suppliers: vec![(supplier(7709, 15), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Supplier 7706 moves to nation 16: the lines of nation 15's customers leave, and those of
+        // nation 16's enter.
+        (
+            "q5-supplier-nation-changes",
+            Change {
+                suppliers: vec![(supplier(7706, 15), false), (supplier(7706, 16), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // And back.
+        (
+            "q5-supplier-nation-restored",
+            Change {
+                suppliers: vec![(supplier(7706, 16), false), (supplier(7706, 15), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Supplier 7709 is deleted while a line still references it: its row leaves, the line
+        // stays.
+        (
+            "q5-supplier-deleted-while-referenced",
+            Change {
+                suppliers: vec![(supplier(7709, 15), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A supplier and the first line that references it arrive in one transaction.
+        (
+            "q5-supplier-and-line-arrive-together",
+            Change {
+                suppliers: vec![(supplier(7710, 16), true)],
+                orders: vec![(order(401, 6), true)],
+                lines: vec![(supplied(401, 1, 7710), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Order 400 moves to customer 6, in another nation: its rows leave.
+        (
+            "q5-order-moves",
+            Change {
+                orders: vec![(order(400, 5), false), (order(400, 6), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Customer 6 moves to nation 15: the rows of order 400 return, and order 401's leave.
+        (
+            "q5-customer-nation-changes",
+            Change {
+                customers: vec![(customer_in(6, 16), false), (customer_in(6, 15), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order is deleted and its lines stay: its rows leave. It arrives again at customer 5,
+        // for its lines: they return.
+        (
+            "q5-order-deleted-lines-kept",
+            Change {
+                orders: vec![(order(400, 6), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q5-order-arrives-for-its-lines",
+            Change {
+                orders: vec![(order(400, 5), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line with no order joins nothing, until the order arrives.
+        (
+            "q5-orphan-line",
+            Change {
+                lines: vec![(supplied(450, 1, 7706), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q5-orphan-order-arrives",
+            Change {
+                orders: vec![(order(450, 6), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer, supplier and nation of region 1.
+        (
+            "q5-other-region",
+            Change {
+                orders: vec![(order(460, 4), true)],
+                lines: vec![(supplied(460, 1, 7708), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A supplier moves into its customer's nation while a line is added and a customer is
+        // replaced, in one transaction of several steps.
+        (
+            "q5-mixed",
+            Change {
+                suppliers: vec![(supplier(7710, 16), false), (supplier(7710, 15), true)],
+                customers: vec![
+                    (customer_in(6, 15), false),
+                    (
+                        Customer {
+                            name: "renamed".into(),
+                            ..customer_in(6, 15)
+                        },
+                        true,
+                    ),
+                ],
+                lines: vec![(supplied(401, 2, 7706), true)],
+                ..Change::default()
+            },
+            true,
         ),
     ]
 }

@@ -2,9 +2,8 @@
 //!
 //! The program maintains a chosen subset of `q3.sql`'s views, fixed when it is built and the same
 //! in both modes, so that one view's cost is the full set against the set without it. The Cargo
-//! features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (the first four are on by
-//! default) select the set. Native's
-//! circuit is generated from the same subset (`generate.sh --views`, which records it as
+//! features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (all on by default) select
+//! the set. Native's circuit is generated from the same subset (`generate.sh --views`, which records it as
 //! `q3_view_circuit::VIEWS`), and the reconstructed circuit and the COL scan are built from the
 //! same features, so a build whose parts disagree does not compile. Everything else, from the
 //! reference checks to the transcripts and the report, follows [`built`].
@@ -35,8 +34,6 @@ pub(crate) enum View {
     V12,
     V4,
     V10,
-    // V5: wired in step 3/4. Enabling `view-v5` selects the view's name and set; the driver does
-    // not yet load, check, or report it.
     V5,
 }
 

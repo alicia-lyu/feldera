@@ -7,7 +7,8 @@ use crate::{cents, integer, string};
 /// columns of the eleven queries COL serves; user decision of 2026-12-03), so both modes store
 /// the same columns with real values; `base.sql` lists the same columns. Money is a count of
 /// hundredths. The view circuit reads only the columns that `view_json` lists: those of Q3, Q12,
-/// Q4, and Q10. [`Nation`] lies outside COL: its table is `base.sql`'s alone.
+/// Q4, Q10, and Q5. [`Nation`], [`Supplier`] and [`Region`] lie outside COL: their tables are
+/// `base.sql`'s alone.
 #[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
 pub struct Customer {
     pub key: i64,
@@ -20,14 +21,37 @@ pub struct Customer {
     pub comment: String,
 }
 
-/// A row of Nation, the table that Q10's view joins outside the merged index. It is assumed
-/// unchanging (TPC-H fixes it at 25 rows): it loads in the first load transaction, and a later
-/// change is refused (`Pipeline::nation_open`).
+/// A row of Nation, the table that Q10's and Q5's views join outside the merged index. It is
+/// assumed unchanging (TPC-H fixes it at 25 rows): it loads in the first load transaction, and a
+/// later change is refused (`Pipeline::unchanging_tables_open`).
 #[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
 pub struct Nation {
     pub key: i64,
     pub name: String,
     pub region_key: i64,
+    pub comment: String,
+}
+
+/// A row of Supplier, which Q5's view joins outside the merged index. Unlike Nation and Region it
+/// may change at any time: the circuit's stored `W` supplies the other delta term.
+#[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
+pub struct Supplier {
+    pub key: i64,
+    pub name: String,
+    pub address: String,
+    pub nation_key: i64,
+    pub phone: String,
+    pub balance_cents: i64,
+    pub comment: String,
+}
+
+/// A row of Region, which Q5's view joins outside the merged index. Like Nation it is assumed
+/// unchanging (TPC-H fixes it at five rows): it loads in the first load transaction with Nation,
+/// and a later change is refused (`Pipeline::unchanging_tables_open`).
+#[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
+pub struct Region {
+    pub key: i64,
+    pub name: String,
     pub comment: String,
 }
 
@@ -223,6 +247,76 @@ impl Nation {
     }
 }
 
+impl Supplier {
+    pub fn parse(row: &str) -> Result<Self> {
+        let f = fields(row, 7)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            address: f[2].to_owned(),
+            nation_key: f[3].parse()?,
+            phone: f[4].to_owned(),
+            balance_cents: decimal_hundredths(f[5], false)?,
+            comment: f[6].to_owned(),
+        })
+    }
+
+    /// The row of the base circuit's `Supplier` table (`base.sql`).
+    pub fn json(&self) -> Value {
+        json!({"s_suppkey": self.key, "s_name": self.name, "s_address": self.address,
+            "s_nationkey": self.nation_key, "s_phone": self.phone,
+            "s_acctbal": decimal_string(self.balance_cents), "s_comment": self.comment})
+    }
+
+    /// The row of the view circuit's `Supplier` table (`q3.sql`), which has the columns of Q5.
+    pub fn view_json(&self) -> Value {
+        json!({"s_suppkey": self.key, "s_nationkey": self.nation_key})
+    }
+
+    /// Reads a row of the base circuit's `Supplier` table, as `json` writes it.
+    pub fn from_json(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "s_suppkey")?,
+            name: string(row, "s_name")?,
+            address: string(row, "s_address")?,
+            nation_key: integer(row, "s_nationkey")?,
+            phone: string(row, "s_phone")?,
+            balance_cents: cents(row, "s_acctbal")?,
+            comment: string(row, "s_comment")?,
+        })
+    }
+}
+
+impl Region {
+    pub fn parse(row: &str) -> Result<Self> {
+        let f = fields(row, 3)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            comment: f[2].to_owned(),
+        })
+    }
+
+    /// The row of the base circuit's `Region` table (`base.sql`).
+    pub fn json(&self) -> Value {
+        json!({"r_regionkey": self.key, "r_name": self.name, "r_comment": self.comment})
+    }
+
+    /// The row of the view circuit's `Region` table (`q3.sql`), which has the columns of Q5.
+    pub fn view_json(&self) -> Value {
+        json!({"r_regionkey": self.key, "r_name": self.name})
+    }
+
+    /// Reads a row of the base circuit's `Region` table, as `json` writes it.
+    pub fn from_json(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "r_regionkey")?,
+            name: string(row, "r_name")?,
+            comment: string(row, "r_comment")?,
+        })
+    }
+}
+
 impl Order {
     pub fn parse(row: &str) -> Result<Self> {
         let f = fields(row, 9)?;
@@ -364,6 +458,34 @@ impl Nation {
 }
 
 #[cfg(test)]
+impl Supplier {
+    /// Supplier 7706, which `Line::sample` belongs to, in nation 15 (`Customer::sample`'s).
+    pub fn sample() -> Self {
+        Self {
+            key: 7_706,
+            name: "Supplier#000007706".to_owned(),
+            address: "N8L6YhIKKSs".to_owned(),
+            nation_key: 15,
+            phone: "25-989-741-2988".to_owned(),
+            balance_cents: 71_156,
+            comment: "the quick".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Region {
+    /// Region 0, which `Nation::sample` belongs to.
+    pub fn sample() -> Self {
+        Self {
+            key: 0,
+            name: "AFRICA".to_owned(),
+            comment: "lar deposits".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
 impl Order {
     pub fn sample() -> Self {
         Self {
@@ -476,6 +598,16 @@ mod tests {
         assert_eq!(nation, Nation::sample());
         assert!(Nation::parse("15|MOROCCO|").is_err());
         assert!(Nation::parse("x|MOROCCO|0|c|").is_err());
+        let supplier = Supplier::parse(
+            "7706|Supplier#000007706|N8L6YhIKKSs|15|25-989-741-2988|711.56|the quick|",
+        )
+        .unwrap();
+        assert_eq!(supplier, Supplier::sample());
+        assert!(Supplier::parse("7706|x|").is_err());
+        assert!(Supplier::parse("x|n|a|15|p|1.00|c|").is_err());
+        let region = Region::parse("0|AFRICA|lar deposits|").unwrap();
+        assert_eq!(region, Region::sample());
+        assert!(Region::parse("0|AFRICA|").is_err());
         assert_eq!(delete_order_key("7|").unwrap(), 7);
         assert!(Line::parse("1|2|").is_err());
         assert!(Customer::parse("1|2|").is_err());
@@ -498,6 +630,10 @@ mod tests {
         assert_eq!(Line::from_json(&line.json()).unwrap(), line);
         let nation = Nation::sample();
         assert_eq!(Nation::from_json(&nation.json()).unwrap(), nation);
+        let supplier = Supplier::sample();
+        assert_eq!(Supplier::from_json(&supplier.json()).unwrap(), supplier);
+        let region = Region::sample();
+        assert_eq!(Region::from_json(&region.json()).unwrap(), region);
     }
 
     #[test]
@@ -523,6 +659,14 @@ mod tests {
         assert_eq!(
             names(Nation::sample().view_json()),
             ["n_name", "n_nationkey", "n_regionkey"]
+        );
+        assert_eq!(
+            names(Supplier::sample().view_json()),
+            ["s_nationkey", "s_suppkey"]
+        );
+        assert_eq!(
+            names(Region::sample().view_json()),
+            ["r_name", "r_regionkey"]
         );
         assert_eq!(
             names(Order::sample().view_json()),
@@ -609,6 +753,8 @@ mod tests {
             ("Orders", Order::sample().json()),
             ("Lineitem", Line::sample().json()),
             ("Nation", Nation::sample().json()),
+            ("Supplier", Supplier::sample().json()),
+            ("Region", Region::sample().json()),
         ];
         for ((table, columns), (name, row)) in base.iter().zip(written) {
             assert_eq!(table, name);

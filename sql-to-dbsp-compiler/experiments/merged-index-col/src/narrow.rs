@@ -64,6 +64,9 @@ pub type Q5Line = Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, i64>;
 pub type Q5CustomerVector = OrdIndexedZSet<Tup1<i64>, Q5Customer>;
 pub type Q5OrdersVector = OrdIndexedZSet<Tup1<i64>, Tup2<i64, Date>>;
 pub type Q5LineVector = OrdIndexedZSet<Tup2<i64, i64>, Q5Line>;
+/// A row of `J = O ⋈ C` as Q5 reads it: `(c_nationkey, o_orderdate)`.
+pub type Q5Joined = Tup2<i64, Date>;
+pub type Q5JoinedVector = OrdIndexedZSet<Tup2<i64, i64>, Q5Joined>;
 
 /// The rows of `batch` with nonzero weights.
 pub fn rows<K: DBData, V: DBData>(
@@ -323,6 +326,18 @@ pub fn q10_line(line: &crate::col_deltas::LineRow) -> Q10Line {
     Tup4(line.0, line.1, line.2, line.7.clone())
 }
 
+pub fn q5_customer(customer: &crate::col_deltas::CustomerColumns) -> Q5Customer {
+    Tup1(customer.3)
+}
+
+pub fn q5_joined(joined: &crate::q3::ChainJoined) -> Q5Joined {
+    Tup2(joined.0 .3, joined.1 .0)
+}
+
+pub fn q5_line(line: &crate::col_deltas::LineRow) -> Q5Line {
+    Tup4(line.0, line.1, line.2, line.8)
+}
+
 /// The chain's partner reads as V3 reads them, with V3's own columns.
 pub trait NarrowQ3 {
     fn customers_after<V: DBData>(
@@ -440,6 +455,68 @@ impl NarrowQ10 for ColViews {
         let lines = self.lines_before(delta)?;
         Ok(narrow_at(&lines, delta, |key, value| {
             (*key, q10_line(value))
+        }))
+    }
+}
+
+/// The chain's partner reads as V5 reads them, with V5's own columns.
+pub trait NarrowQ5 {
+    fn q5_customers_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5CustomerVector>, String>;
+    fn q5_orders_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5OrdersVector>, String>;
+    fn q5_joined_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5JoinedVector>, String>;
+    fn q5_lineitems_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5LineVector>, String>;
+}
+
+impl NarrowQ5 for ColViews {
+    fn q5_customers_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5CustomerVector>, String> {
+        let after = self.chain_customers_after(delta)?;
+        Ok(narrow_at(&after, delta, |key, value| {
+            (*key, q5_customer(value))
+        }))
+    }
+
+    fn q5_orders_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5OrdersVector>, String> {
+        let orders = self.chain_orders_before(delta)?;
+        Ok(narrow_at(&orders, delta, |key, value| {
+            (*key, Tup2(value.0, value.1))
+        }))
+    }
+
+    fn q5_joined_orders_after<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5JoinedVector>, String> {
+        let joined = self.chain_joined_orders_after(delta)?;
+        Ok(narrow_at(&joined, delta, |key, value| {
+            (*key, q5_joined(value))
+        }))
+    }
+
+    fn q5_lineitems_before<V: DBData>(
+        &self,
+        delta: &SpineSnapshot<OrdIndexedZSet<Tup2<i64, i64>, V>>,
+    ) -> Result<SpineSnapshot<Q5LineVector>, String> {
+        let lines = self.lines_before(delta)?;
+        Ok(narrow_at(&lines, delta, |key, value| {
+            (*key, q5_line(value))
         }))
     }
 }

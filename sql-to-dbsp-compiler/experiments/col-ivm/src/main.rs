@@ -8,6 +8,8 @@ mod q10_reference;
 mod q12_reference;
 #[cfg(test)]
 mod q4_reference;
+#[cfg(test)]
+mod q5_reference;
 #[cfg(feature = "merged-index")]
 mod reconstruction;
 mod run_counts;
@@ -28,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use data::{Customer, Line, Nation, Order};
+use data::{Customer, Line, Nation, Order, Region, Supplier};
 #[cfg(feature = "merged-index")]
 use dbsp::circuit::checkpointer::Checkpointer;
 use dbsp::circuit::compaction_jobs::{CompactionJobStats, DEFAULT_COMPACTION_JOBS};
@@ -274,9 +276,54 @@ impl Q10Row {
     }
 }
 
+/// A row of `V5`, Q5's view: the eight columns of the workbook's `q05_view.sql`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q5Row {
+    customer_key: i64,
+    order_key: i64,
+    order_date: String,
+    line_number: i32,
+    price_cents: i64,
+    discount_hundredths: i64,
+    nation_name: String,
+    region_name: String,
+}
+
+impl ViewRow for Q5Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            customer_key: integer(row, "c_custkey")?,
+            order_key: integer(row, "o_orderkey")?,
+            order_date: string(row, "o_orderdate")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            price_cents: cents(row, "l_extendedprice")?,
+            discount_hundredths: cents(row, "l_discount")?,
+            nation_name: string(row, "n_name")?,
+            region_name: string(row, "r_name")?,
+        })
+    }
+}
+
+impl Q5Row {
+    fn new(c: &Customer, o: &Order, l: &Line, n: &Nation, r: &Region) -> Self {
+        Self {
+            customer_key: c.key,
+            order_key: o.key,
+            order_date: o.date.clone(),
+            line_number: l.number,
+            price_cents: l.price_cents,
+            discount_hundredths: l.discount_hundredths,
+            nation_name: n.name.clone(),
+            region_name: r.name.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     nations: HashMap<i64, Nation>,
+    suppliers: HashMap<i64, Supplier>,
+    regions: HashMap<i64, Region>,
     customers: HashMap<i64, Customer>,
     orders: HashMap<i64, Order>,
     lines: HashMap<(i64, i32), Line>,
@@ -350,13 +397,48 @@ impl Reference {
         }
         result
     }
+
+    /// `V5`: every line joined with its order and customer, and with the supplier named by
+    /// `l_suppkey` if that supplier is in the customer's nation, then with that nation and its
+    /// region. A six-table join, brute force over the lines.
+    fn evaluate_q5(&self) -> BTreeMap<Q5Row, i64> {
+        let mut result = BTreeMap::new();
+        for line in self.lines.values() {
+            let Some(order) = self.orders.get(&line.order_key) else {
+                continue;
+            };
+            let Some(customer) = self.customers.get(&order.customer_key) else {
+                continue;
+            };
+            let Some(supplier) = self.suppliers.get(&line.supplier_key) else {
+                continue;
+            };
+            if supplier.nation_key != customer.nation_key {
+                continue;
+            }
+            let Some(nation) = self.nations.get(&supplier.nation_key) else {
+                continue;
+            };
+            let Some(region) = self.regions.get(&nation.region_key) else {
+                continue;
+            };
+            *result
+                .entry(Q5Row::new(customer, order, line, nation, region))
+                .or_default() += 1;
+        }
+        result
+    }
 }
 
 #[derive(Clone, Default)]
 struct Change {
-    /// Nation lies outside COL and is assumed unchanging: it loads before any order or line, and
-    /// a later change is refused ([`Pipeline::nation_open`]).
+    /// Nation and Region lie outside COL and are assumed unchanging: they load before any order or
+    /// line, and a later change is refused ([`Pipeline::unchanging_tables_open`]).
     nations: Vec<(Nation, bool)>,
+    regions: Vec<(Region, bool)>,
+    /// Supplier lies outside COL too, but it may change at any time: `V5`'s stored `W` answers a
+    /// change to it.
+    suppliers: Vec<(Supplier, bool)>,
     customers: Vec<(Customer, bool)>,
     orders: Vec<(Order, bool)>,
     lines: Vec<(Line, bool)>,
@@ -364,7 +446,12 @@ struct Change {
 
 impl Change {
     fn len(&self) -> usize {
-        self.nations.len() + self.customers.len() + self.orders.len() + self.lines.len()
+        self.nations.len()
+            + self.regions.len()
+            + self.suppliers.len()
+            + self.customers.len()
+            + self.orders.len()
+            + self.lines.len()
     }
 
     fn apply_optional(self, mut state: Option<&mut Reference>, input: &mut Inputs) -> Result<()> {
@@ -375,6 +462,26 @@ impl Change {
                     state.nations.insert(row.key, row);
                 } else {
                     state.nations.remove(&row.key);
+                }
+            }
+        }
+        for (row, insert) in self.regions {
+            input.region(&row, insert)?;
+            if let Some(state) = state.as_deref_mut() {
+                if insert {
+                    state.regions.insert(row.key, row);
+                } else {
+                    state.regions.remove(&row.key);
+                }
+            }
+        }
+        for (row, insert) in self.suppliers {
+            input.supplier(&row, insert)?;
+            if let Some(state) = state.as_deref_mut() {
+                if insert {
+                    state.suppliers.insert(row.key, row);
+                } else {
+                    state.suppliers.remove(&row.key);
                 }
             }
         }
@@ -428,9 +535,12 @@ enum DeleteStyle {
 
 /// The JSON input streams of one circuit's tables.
 struct Inputs {
-    /// `None` in a native view circuit that has no `V10` (a build without it): the compiler drops
-    /// a table that no view uses, so that circuit has no Nation input.
+    /// `None` in a native view circuit that has no `V10` or `V5` (a build without them): the
+    /// compiler drops a table that no view uses, so that circuit has no Nation input.
     nations: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
+    /// `None` in a native view circuit that has no `V5`, which alone joins Supplier and Region.
+    suppliers: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
+    regions: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
     /// `None` in a native view circuit whose views read no customer (a build without `V3`): the
     /// compiler drops a table that no view uses, so that circuit has no Customer input.
     customers: Option<Box<dyn dbsp_adapters::DeCollectionStream>>,
@@ -460,6 +570,14 @@ impl Inputs {
             nations: match deletes {
                 DeleteStyle::ByKey => Some(input("NATION")?),
                 DeleteStyle::WholeRow => optional_input("NATION")?,
+            },
+            suppliers: match deletes {
+                DeleteStyle::ByKey => Some(input("SUPPLIER")?),
+                DeleteStyle::WholeRow => optional_input("SUPPLIER")?,
+            },
+            regions: match deletes {
+                DeleteStyle::ByKey => Some(input("REGION")?),
+                DeleteStyle::WholeRow => optional_input("REGION")?,
             },
             customers: match deletes {
                 DeleteStyle::ByKey => Some(input("CUSTOMER")?),
@@ -500,6 +618,28 @@ impl Inputs {
             None => Ok(()),
         }
     }
+    fn supplier(&mut self, row: &Supplier, insert: bool) -> Result<()> {
+        let json = match (self.whole_row(insert), self.deletes) {
+            (false, _) => json!({"s_suppkey": row.key}),
+            (true, DeleteStyle::ByKey) => row.json(),
+            (true, DeleteStyle::WholeRow) => row.view_json(),
+        };
+        match self.suppliers.as_deref_mut() {
+            Some(suppliers) => Self::submit(suppliers, json, insert),
+            None => Ok(()),
+        }
+    }
+    fn region(&mut self, row: &Region, insert: bool) -> Result<()> {
+        let json = match (self.whole_row(insert), self.deletes) {
+            (false, _) => json!({"r_regionkey": row.key}),
+            (true, DeleteStyle::ByKey) => row.json(),
+            (true, DeleteStyle::WholeRow) => row.view_json(),
+        };
+        match self.regions.as_deref_mut() {
+            Some(regions) => Self::submit(regions, json, insert),
+            None => Ok(()),
+        }
+    }
     fn customer(&mut self, row: &Customer, insert: bool) -> Result<()> {
         let json = match (self.whole_row(insert), self.deletes) {
             (false, _) => json!({"c_custkey": row.key}),
@@ -530,6 +670,12 @@ impl Inputs {
     fn flush(&mut self) {
         if let Some(nations) = self.nations.as_deref_mut() {
             nations.flush();
+        }
+        if let Some(suppliers) = self.suppliers.as_deref_mut() {
+            suppliers.flush();
+        }
+        if let Some(regions) = self.regions.as_deref_mut() {
+            regions.flush();
         }
         if let Some(customers) = self.customers.as_deref_mut() {
             customers.flush();
@@ -603,13 +749,15 @@ struct Pipeline {
     evict_base: bool,
     /// The base snapshot that the last transaction's eviction took; see `take_base_state`.
     evicted_base: Option<workload::BaseState>,
-    /// Whether Nation may still change. Nation is assumed unchanging (user decisions of
-    /// 2026-12-09 and 2026-12-14): `V10`'s join of the pipeline's output with Nation keeps no
-    /// integral of the pipeline side, so a change to Nation after a row of `W` exists would leave
-    /// the view silently wrong. Nation loads before any order or line; the first transaction that
-    /// holds a Nation row, an order or a line closes it, and `transact_inner` refuses a later
-    /// Nation change in both modes. A reopened image is closed: it was loaded already.
-    nation_open: bool,
+    /// Whether Nation and Region may still change. Both are assumed unchanging (user decisions of
+    /// 2026-12-09 and 2026-12-14, and of 2026-12-15 for Region): `V10`'s and `V5`'s joins of the
+    /// pipeline's output with them keep no integral of the pipeline side, so a change to either
+    /// after a row of `W` exists would leave the views silently wrong. They load before any order
+    /// or line; the first transaction that holds a Nation or Region row, an order or a line closes
+    /// the guard, and `transact_inner` refuses a later Nation or Region change in both modes. A
+    /// reopened image is closed: it was loaded already. Supplier is not guarded: `V5`'s stored `W`
+    /// answers its changes.
+    unchanging_tables_open: bool,
     #[cfg(feature = "merged-index")]
     index: ManualIndex,
     /// Line items whose order is absent, beside the index (base maintenance).
@@ -707,7 +855,7 @@ impl Pipeline {
             profile_cpu: false,
             evict_base: false,
             evicted_base: None,
-            nation_open: true,
+            unchanging_tables_open: true,
             #[cfg(feature = "merged-index")]
             index,
             #[cfg(feature = "merged-index")]
@@ -759,7 +907,7 @@ impl Pipeline {
             .init_checkpoint = Some(image.uuid);
         #[cfg_attr(not(feature = "merged-index"), allow(unused_mut))]
         let mut pipeline = Self::new(config, index_prefix_filter)?;
-        pipeline.nation_open = false;
+        pipeline.unchanging_tables_open = false;
         #[cfg(feature = "merged-index")]
         {
             let directory = Checkpointer::checkpoint_dir(image.uuid);
@@ -778,7 +926,7 @@ impl Pipeline {
     }
 
     /// Takes the transaction's base snapshot, evicts every block of the base tables' current
-    /// files (CUSTOMER, ORDERS, LINEITEM, NATION) from the runtime's buffer cache in one pass, and keeps
+    /// files (CUSTOMER, ORDERS, LINEITEM, NATION, SUPPLIER, REGION) from the runtime's buffer cache in one pass, and keeps
     /// the snapshot for the caller's next `BaseState`. Returns the cache cost freed. Both
     /// circuits and the merged index share that cache.
     fn evict_base_blocks(&mut self) -> Result<usize> {
@@ -830,38 +978,72 @@ impl Pipeline {
 
     /// Hands the prepared transaction delta to the view circuit: the part of `delta_ms` after
     /// the collection (phase A's part is in the `Collection` that `collect_groups` returned). The
-    /// driving deltas of the views, which the collection moved out of `ColViews`, and Nation's
-    /// change, which never reaches the index, go to the circuit's input handles.
+    /// driving deltas of the views, which the collection moved out of `ColViews`, and the changes
+    /// to the tables outside the index, which never reach it, go to the circuit's input handles.
     fn build_view_delta(
         &self,
         collection: Collection,
-        nation: q3_trie_view_circuit::NationVector,
+        off_trie: q3_trie_view_circuit::OffTrieDeltas,
     ) -> Result<()> {
-        self.view_inputs.set(collection, nation);
+        self.view_inputs.set(collection, off_trie);
         Ok(())
     }
 }
 
-/// The transaction's change to Nation, as the view circuit's input handle takes it: indexed by
-/// `n_nationkey`, `+1` for an insertion and `-1` for a deletion. Nation never reaches the index.
+/// The transaction's changes to the tables outside the index, as the view circuit's input
+/// handles take them: Nation by `n_nationkey` with `(n_name, n_regionkey)`, Supplier by `s_suppkey`
+/// with `(s_nationkey)`, and Region by `r_regionkey` with `(r_name)`; `+1` for an insertion and
+/// `-1` for a deletion. None of them reaches the index.
 #[cfg(feature = "merged-index")]
-fn nation_delta(change: &Change) -> q3_trie_view_circuit::NationVector {
-    q3_trie_view_circuit::NationVector::from_tuples(
-        (),
-        change
-            .nations
-            .iter()
-            .map(|(row, insert)| {
-                Tup2(
+fn off_trie_deltas(change: &Change) -> q3_trie_view_circuit::OffTrieDeltas {
+    let weight = |insert: &bool| if *insert { 1 } else { -1 };
+    q3_trie_view_circuit::OffTrieDeltas {
+        nation: q3_trie_view_circuit::NationVector::from_tuples(
+            (),
+            change
+                .nations
+                .iter()
+                .map(|(row, insert)| {
                     Tup2(
-                        Tup1(row.key),
-                        Tup1(feldera_sqllib::SqlString::from(row.name.as_str())),
-                    ),
-                    if *insert { 1 } else { -1 },
-                )
-            })
-            .collect(),
-    )
+                        Tup2(
+                            Tup1(row.key),
+                            Tup2(
+                                feldera_sqllib::SqlString::from(row.name.as_str()),
+                                row.region_key,
+                            ),
+                        ),
+                        weight(insert),
+                    )
+                })
+                .collect(),
+        ),
+        supplier: q3_trie_view_circuit::SupplierVector::from_tuples(
+            (),
+            change
+                .suppliers
+                .iter()
+                .map(|(row, insert)| {
+                    Tup2(Tup2(Tup1(row.key), Tup1(row.nation_key)), weight(insert))
+                })
+                .collect(),
+        ),
+        region: q3_trie_view_circuit::RegionVector::from_tuples(
+            (),
+            change
+                .regions
+                .iter()
+                .map(|(row, insert)| {
+                    Tup2(
+                        Tup2(
+                            Tup1(row.key),
+                            Tup1(feldera_sqllib::SqlString::from(row.name.as_str())),
+                        ),
+                        weight(insert),
+                    )
+                })
+                .collect(),
+        ),
+    }
 }
 
 /// Completes the net delta into the rows of the index's `Dlt` (see `reconstruction::prepare`).
@@ -975,7 +1157,7 @@ struct Measurements {
     /// is a part of `base_ms`.
     index: Duration,
     /// The view circuit's transaction, for the views of the build: delta accumulation, the joins,
-    /// the aggregate, `V3`, `V12`, `V4`, and `V10`. In reconstructed mode it starts with the scan session's
+    /// the aggregate, `V3`, `V12`, `V4`, `V10`, and `V5`. In reconstructed mode it starts with the scan session's
     /// one collection of the touched groups. The transaction delta's preparation (`delta`) is
     /// not in it. The views run in one transaction, so their time cannot be split.
     view_circuit: Duration,
@@ -1001,6 +1183,10 @@ struct Measurements {
     v10_delta_positive: Option<i64>,
     v10_delta_negative: Option<i64>,
     v10_view_rows: Option<i64>,
+    /// The same three, for `V5`.
+    v5_delta_positive: Option<i64>,
+    v5_delta_negative: Option<i64>,
+    v5_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions: one row per reader, keyed by the
     /// views it serves and its name (reconstructed mode; measurement versions 27 and 30).
     #[cfg(feature = "merged-index")]
@@ -1064,16 +1250,19 @@ fn transact_inner(
     check: Option<(&workload::BaseState, bool)>,
     stats: &mut Measurements,
 ) -> Result<()> {
-    // Nation is assumed unchanging: it is refused once anything has been loaded after it, before
-    // either circuit sees the change (both modes, so their transcripts stay comparable).
-    if !change.nations.is_empty() && !pipeline.nation_open {
+    // Nation and Region are assumed unchanging: they are refused once anything has been loaded
+    // after them, before either circuit sees the change (both modes, so their transcripts stay
+    // comparable). Supplier is not guarded.
+    let changes_unchanging_tables = !change.nations.is_empty() || !change.regions.is_empty();
+    if changes_unchanging_tables && !pipeline.unchanging_tables_open {
         bail!(
-            "Nation changed after Nation, an order or a line had been loaded: Nation is assumed \
-             unchanging, and V10 keeps no integral of its pipeline side to answer a change to it"
+            "Nation or Region changed after Nation, Region, an order or a line had been loaded: \
+             they are assumed unchanging, and V10 and V5 keep no integral of their pipeline side \
+             to answer a change to them"
         );
     }
-    if !change.nations.is_empty() || !change.orders.is_empty() || !change.lines.is_empty() {
-        pipeline.nation_open = false;
+    if changes_unchanging_tables || !change.orders.is_empty() || !change.lines.is_empty() {
+        pipeline.unchanging_tables_open = false;
     }
     let verification_started = Instant::now();
     let before = state
@@ -1091,6 +1280,10 @@ fn transact_inner(
     let before_q10 = state
         .as_ref()
         .map(|state| views::evaluate_built(View::V10, state, Reference::evaluate_q10))
+        .unwrap_or_default();
+    let before_q5 = state
+        .as_ref()
+        .map(|state| views::evaluate_built(View::V5, state, Reference::evaluate_q5))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -1198,9 +1391,9 @@ fn transact_inner(
         let collection = view_started.elapsed().saturating_sub(delta_preparation);
         delta += delta_preparation;
         let delta_started = Instant::now();
-        let nation = nation_delta(&net_delta);
-        let delta_result =
-            collection_result.and_then(|collection| pipeline.build_view_delta(collection, nation));
+        let off_trie = off_trie_deltas(&net_delta);
+        let delta_result = collection_result
+            .and_then(|collection| pipeline.build_view_delta(collection, off_trie));
         delta += delta_started.elapsed();
         let transaction_started = Instant::now();
         let transaction_result = delta_result.and_then(|()| {
@@ -1310,6 +1503,14 @@ fn transact_inner(
             *stats.v10_delta_negative.get_or_insert(0) += negative;
             stats.v10_view_rows = Some(after_q10.values().sum());
         }
+        if View::V5.is_built() {
+            let after_q5 = state.evaluate_q5();
+            let (positive, negative) =
+                check_view(pipeline, View::V5.name(), &before_q5, &after_q5)?;
+            *stats.v5_delta_positive.get_or_insert(0) += positive;
+            *stats.v5_delta_negative.get_or_insert(0) += negative;
+            stats.v5_view_rows = Some(after_q5.values().sum());
+        }
     } else {
         let cleanup_started = Instant::now();
         for name in views::names() {
@@ -1377,6 +1578,20 @@ fn update_reference(state: &mut Reference, change: Change) {
             state.nations.remove(&row.key);
         }
     }
+    for (row, insert) in change.regions {
+        if insert {
+            state.regions.insert(row.key, row);
+        } else {
+            state.regions.remove(&row.key);
+        }
+    }
+    for (row, insert) in change.suppliers {
+        if insert {
+            state.suppliers.insert(row.key, row);
+        } else {
+            state.suppliers.remove(&row.key);
+        }
+    }
     for (row, insert) in change.customers {
         if insert {
             state.customers.insert(row.key, row);
@@ -1412,14 +1627,16 @@ fn transact(
     transact_inner(pipeline, verify.then_some(state), change, None, stats)
 }
 
-/// Splits a change into the three steps of a multi-step transaction: nations, customers and
-/// orders, then each half of the lines.
+/// Splits a change into the three steps of a multi-step transaction: nations, regions, suppliers,
+/// customers and orders, then each half of the lines.
 #[cfg(test)]
 fn steps_of(change: &Change) -> [Change; 3] {
     let middle = change.lines.len() / 2;
     [
         Change {
             nations: change.nations.clone(),
+            regions: change.regions.clone(),
+            suppliers: change.suppliers.clone(),
             customers: change.customers.clone(),
             orders: change.orders.clone(),
             ..Change::default()
@@ -1484,10 +1701,10 @@ fn publish_net_delta(
 fn run_view(pipeline: &mut Pipeline, net_delta: Change, stepped: bool) -> Result<()> {
     #[cfg(feature = "merged-index")]
     {
-        let nation = nation_delta(&net_delta);
+        let off_trie = off_trie_deltas(&net_delta);
         drop(net_delta);
         let collection = pipeline.collect_groups()?;
-        pipeline.build_view_delta(collection, nation)?;
+        pipeline.build_view_delta(collection, off_trie)?;
         if stepped {
             pipeline.view.circuit.start_transaction()?;
             for _ in 0..3 {
@@ -1633,8 +1850,13 @@ fn milliseconds(elapsed: Duration) -> f64 {
 #[derive(Default)]
 struct Config {
     customer: Option<PathBuf>,
-    /// The Nation file (`--nation`): `V10` joins it, so a build with `V10` needs it to load.
+    /// The Nation file (`--nation`): `V10` and `V5` join it, so a build with either needs it to
+    /// load.
     nation: Option<PathBuf>,
+    /// The Supplier and Region files (`--supplier`, `--region`): `V5` joins them, so a build with
+    /// it needs both to load.
+    supplier: Option<PathBuf>,
+    region: Option<PathBuf>,
     orders: Option<PathBuf>,
     lineitem: Option<PathBuf>,
     rf1_orders: Option<PathBuf>,
@@ -1729,6 +1951,12 @@ impl Config {
                 }
                 "--nation" => {
                     config.nation = Some(args.next().context("--nation needs path")?.into())
+                }
+                "--supplier" => {
+                    config.supplier = Some(args.next().context("--supplier needs path")?.into())
+                }
+                "--region" => {
+                    config.region = Some(args.next().context("--region needs path")?.into())
                 }
                 "--orders" => {
                     config.orders = Some(args.next().context("--orders needs path")?.into())
@@ -1917,6 +2145,8 @@ impl Config {
                 || config.storage_path.is_some()
                 || config.customer.is_some()
                 || config.nation.is_some()
+                || config.supplier.is_some()
+                || config.region.is_some()
                 || config.orders.is_some()
                 || config.lineitem.is_some()
                 || config.verify)
@@ -2470,13 +2700,19 @@ struct TracesByRegion {
     /// Traces and integrals inside the pipeline region: a stock operator that kept its own
     /// state where the index should supply it. The guard refuses any.
     inside: Vec<String>,
-    /// The state of stock operators outside the region, above a sort boundary: operator traces,
-    /// and plain `integrate` clusters (`V10`'s integral of Nation, the only state above the
-    /// boundary). They keep ordinary state by design. The integral that each materialized output
-    /// view keeps (a `shard_accumulate_integrate_trace` the catalog adds, in both modes) is not
-    /// listed: it is no operator's state.
+    /// The state of stock operators outside the region, above a sort boundary, each as `"<id>
+    /// <class>"`: operator traces (`shard_accumulate_trace`: `V5`'s join keeps Supplier's), plain
+    /// `integrate` clusters (Nation's and Region's integrals), and the integral inside the stored
+    /// `W` region, which is the class `stored_w` (`V5`'s one stored `W`). They keep ordinary state
+    /// by design. The integral that each materialized output view keeps (a
+    /// `shard_accumulate_integrate_trace` the catalog adds, in both modes) is not listed: it is
+    /// no operator's state.
     outside: Vec<String>,
 }
+
+/// The class under which [`traces_by_region`] lists the integral inside the stored `W` region.
+#[cfg(feature = "merged-index")]
+const STORED_W_CLASS: &str = "stored_w";
 
 /// The clusters of a trace that a join or an aggregate reads, the ones the guard has always
 /// looked for (`runtime_cluster_style` classes them as other state).
@@ -2501,19 +2737,33 @@ fn is_integral(name: &str) -> bool {
 }
 
 /// Lists the retained traces of a worker's graph profile (`Graph::to_json`) as `"<id> <name>"`,
-/// by whether they lie inside the cluster named `pipeline_region` ([`TracesByRegion`]). Errors if the graph has no
-/// such cluster, so that a renamed or dropped region cannot make the guard pass vacuously.
+/// by whether they lie inside the cluster named `pipeline_region` ([`TracesByRegion`]), and lists
+/// the integral inside the cluster named `stored_w_region` as `"<id> stored_w"`. Errors if the
+/// graph has no `pipeline_region`, so that a renamed or dropped region cannot make the guard pass
+/// vacuously.
 #[cfg(feature = "merged-index")]
-fn traces_by_region(graph_json: &str, pipeline_region: &str) -> Result<TracesByRegion> {
+fn traces_by_region(
+    graph_json: &str,
+    pipeline_region: &str,
+    stored_w_region: &str,
+) -> Result<TracesByRegion> {
     fn cluster_name(label: &str) -> &str {
         let name = label.split("\\l").next().unwrap_or(label);
         name.split(" @ ").next().unwrap_or(name)
     }
 
+    /// Where a cluster lies: inside the trie pipeline, inside the stored `W` region, or in neither.
+    #[derive(Clone, Copy)]
+    struct Around<'a> {
+        pipeline_region: &'a str,
+        stored_w_region: &'a str,
+        inside_pipeline: bool,
+        inside_stored_w: bool,
+    }
+
     fn visit_cluster(
         cluster: &Value,
-        pipeline_region: &str,
-        inside_pipeline: bool,
+        around: Around,
         found: &mut bool,
         traces: &mut TracesByRegion,
     ) -> Result<()> {
@@ -2526,13 +2776,19 @@ fn traces_by_region(graph_json: &str, pipeline_region: &str) -> Result<TracesByR
             .and_then(Value::as_str)
             .context("cluster has no label")?;
         let name = cluster_name(label);
-        let is_pipeline = name == pipeline_region;
+        let is_pipeline = name == around.pipeline_region;
         *found |= is_pipeline;
-        let inside_pipeline = inside_pipeline || is_pipeline;
-        if inside_pipeline
+        let around = Around {
+            inside_pipeline: around.inside_pipeline || is_pipeline,
+            inside_stored_w: around.inside_stored_w || name == around.stored_w_region,
+            ..around
+        };
+        if around.inside_pipeline
             && (is_operator_trace(name) || is_integral(name) || is_stock_integral(name))
         {
             traces.inside.push(format!("{id} {name}"));
+        } else if around.inside_stored_w && is_integral(name) {
+            traces.outside.push(format!("{id} {STORED_W_CLASS}"));
         } else if is_operator_trace(name) || is_stock_integral(name) {
             traces.outside.push(format!("{id} {name}"));
         }
@@ -2542,7 +2798,7 @@ fn traces_by_region(graph_json: &str, pipeline_region: &str) -> Result<TracesByR
             .context("graph cluster has no nodes array")?;
         for node in nodes {
             if let Some(child) = node.get("Cluster") {
-                visit_cluster(child, pipeline_region, inside_pipeline, found, traces)?;
+                visit_cluster(child, around, found, traces)?;
             } else if node.get("Simple").is_none() {
                 bail!("unexpected graph node: {node}");
             }
@@ -2554,7 +2810,13 @@ fn traces_by_region(graph_json: &str, pipeline_region: &str) -> Result<TracesByR
     let root = graph.get("nodes").context("graph has no root cluster")?;
     let mut found = false;
     let mut traces = TracesByRegion::default();
-    visit_cluster(root, pipeline_region, false, &mut found, &mut traces)?;
+    let around = Around {
+        pipeline_region,
+        stored_w_region,
+        inside_pipeline: false,
+        inside_stored_w: false,
+    };
+    visit_cluster(root, around, &mut found, &mut traces)?;
     if !found {
         bail!("graph has no region named {pipeline_region}");
     }
@@ -3067,13 +3329,21 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
         .map(measurement::StorageSampler::start)
         .transpose()?;
     let mut stats = Measurements::default();
-    // V10 joins Nation: a load without it would leave V10 silently empty.
-    if View::V10.is_built() && config.nation.is_none() {
-        bail!("--nation is required: this build maintains V10, which joins Nation");
+    // V10 and V5 join Nation, and V5 joins Supplier and Region: a load without them would leave
+    // the views silently empty.
+    if (View::V10.is_built() || View::V5.is_built()) && config.nation.is_none() {
+        bail!("--nation is required: this build maintains V10 or V5, which join Nation");
+    }
+    if View::V5.is_built() && (config.supplier.is_none() || config.region.is_none()) {
+        bail!("--supplier and --region are required: this build maintains V5, which joins them");
     }
     let load = workload::load_batches(
         config.customer.as_deref().context("--customer required")?,
-        config.nation.as_deref(),
+        workload::OffTrieFiles {
+            nation: config.nation.as_deref(),
+            supplier: config.supplier.as_deref(),
+            region: config.region.as_deref(),
+        },
         config.orders.as_deref().context("--orders required")?,
         config.lineitem.as_deref().context("--lineitem required")?,
         config.batch,
@@ -3102,7 +3372,12 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
         .transpose()?;
     let load_peak_storage_bytes = sampler.map(measurement::StorageSampler::stop).transpose()?;
     let load_elapsed = started.elapsed();
-    let load_rows = load.nation_rows + load.customer_rows + load.order_rows + load.line_rows;
+    let load_rows = load.nation_rows
+        + load.region_rows
+        + load.supplier_rows
+        + load.customer_rows
+        + load.order_rows
+        + load.line_rows;
     println!("run={run_number} phase=load rows={load_rows} transactions={} verified={} base_ms={:.3} forward_ms={:.3} delta_ms={:.3} views_ms={:.3} prep_ms={:.3} background_merge_wait_ms={:.3} end_to_end_ms={:.3} driver_reference_bytes={} driver_max_load_retained_rows={} peak_process_rss_bytes={} {}",
         stats.transactions, config.verify, milliseconds(stats.base_phase()), milliseconds(stats.forward),
         milliseconds(stats.delta), milliseconds(stats.view_circuit), milliseconds(stats.preparation),
@@ -3125,6 +3400,8 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
             inputs: [
                 ("customer", &config.customer),
                 ("nation", &config.nation),
+                ("supplier", &config.supplier),
+                ("region", &config.region),
                 ("orders", &config.orders),
                 ("lineitem", &config.lineitem),
             ]
@@ -3188,6 +3465,8 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     let input_paths: Vec<PathBuf> = [
         &config.customer,
         &config.nation,
+        &config.supplier,
+        &config.region,
         &config.orders,
         &config.lineitem,
     ]
@@ -3450,13 +3729,18 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     let q3_profile = pipeline.view.circuit.retrieve_profile()?;
     let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
     let q3_graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
-    // The state of stock operators above the trie pipeline's sort boundary (`V10`'s integral of
-    // Nation): view state, which the report lists beside native's traces.
+    // The state of stock operators above the trie pipeline's sort boundary (`V5`'s stored `W`
+    // and Supplier's trace, and Nation's and Region's integrals): view state, which the report
+    // lists beside native's traces.
     #[cfg(feature = "merged-index")]
     let state_above_pipeline = {
         // The index supplies every read of the trie pipeline, so no retained trace may lie in
         // its region. Stock operators above a sort boundary may keep state; list it.
-        let traces = traces_by_region(&q3_graph, q3_trie_view_circuit::TRIE_PIPELINE_REGION)?;
+        let traces = traces_by_region(
+            &q3_graph,
+            q3_trie_view_circuit::TRIE_PIPELINE_REGION,
+            q3_trie_view_circuit::STORED_W_REGION,
+        )?;
         if !traces.inside.is_empty() {
             bail!(
                 "retained traces remain inside the trie pipeline of the reconstructed circuit: {:?}",
@@ -3502,7 +3786,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 30,
+        "measurement_version": 31,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -3639,6 +3923,8 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
                 "storage_path": config.storage_path,
                 "customer": config.customer,
                 "nation": config.nation,
+                "supplier": config.supplier,
+                "region": config.region,
                 "orders": config.orders,
                 "lineitem": config.lineitem,
                 "rf1_orders": config.rf1_orders,
@@ -4167,7 +4453,10 @@ mod general_delta_tests {
                     ..Change::default()
                 },
             ));
-            assert!(message.contains("Nation changed after"), "{message}");
+            assert!(
+                message.contains("Nation or Region changed after"),
+                "{message}"
+            );
         }
         // The refusals changed nothing: the next change is checked against the unchanged state.
         step(
@@ -4238,7 +4527,7 @@ mod general_delta_tests {
         let error = transact(&mut pipeline, &mut state, load_nations(), true, &mut stats)
             .expect_err("Nation after an order");
         assert!(
-            format!("{error:#}").contains("Nation changed after"),
+            format!("{error:#}").contains("Nation or Region changed after"),
             "{error:#}"
         );
         // After Nation itself: a second load of Nation is refused as well.
@@ -4257,7 +4546,7 @@ mod general_delta_tests {
         )
         .expect_err("a second Nation load");
         assert!(
-            format!("{error:#}").contains("Nation changed after"),
+            format!("{error:#}").contains("Nation or Region changed after"),
             "{error:#}"
         );
         Ok(())
@@ -5234,7 +5523,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 30);
+        assert_eq!(output["measurement_version"], 31);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -5405,7 +5694,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 30);
+        assert_eq!(output["measurement_version"], 31);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -6476,8 +6765,8 @@ mod session_worked_transaction_tests {
 
                 // The view circuit takes the same readers' driving deltas, and `V3` must be the
                 // independent join of the new state.
-                let nation = nation_delta(&net_delta);
-                pipeline.build_view_delta(collection, nation)?;
+                let off_trie = off_trie_deltas(&net_delta);
+                pipeline.build_view_delta(collection, off_trie)?;
                 pipeline.view.circuit.transaction()?;
                 let session = pipeline.q3_state.finish().map_err(anyhow::Error::msg)?;
                 let output = pipeline

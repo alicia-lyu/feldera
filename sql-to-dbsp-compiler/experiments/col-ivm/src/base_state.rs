@@ -15,7 +15,7 @@ use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
 #[cfg(test)]
-use crate::data::{Customer, Nation};
+use crate::data::{Customer, Nation, Region, Supplier};
 use crate::data::{Line, Order};
 #[cfg(test)]
 use crate::workload::weighted_rows;
@@ -28,6 +28,8 @@ pub(crate) struct BaseState {
     orders: Arc<dyn SerBatchReader>,
     lines: Arc<dyn SerBatchReader>,
     nations: Arc<dyn SerBatchReader>,
+    suppliers: Arc<dyn SerBatchReader>,
+    regions: Arc<dyn SerBatchReader>,
 }
 
 impl BaseState {
@@ -47,17 +49,26 @@ impl BaseState {
             orders: snapshot("ORDERS")?,
             lines: snapshot("LINEITEM")?,
             nations: snapshot("NATION")?,
+            suppliers: snapshot("SUPPLIER")?,
+            regions: snapshot("REGION")?,
         })
     }
 
     /// The files of the base tables' file runs in this snapshot.
     pub(crate) fn file_ids(&self) -> HashSet<dbsp::storage::backend::FileId> {
-        [&self.customers, &self.orders, &self.lines, &self.nations]
-            .into_iter()
-            .flat_map(|reader| reader.batches())
-            .filter_map(|batch| batch.file_reader())
-            .map(|file| file.file_id())
-            .collect()
+        [
+            &self.customers,
+            &self.orders,
+            &self.lines,
+            &self.nations,
+            &self.suppliers,
+            &self.regions,
+        ]
+        .into_iter()
+        .flat_map(|reader| reader.batches())
+        .filter_map(|batch| batch.file_reader())
+        .map(|file| file.file_id())
+        .collect()
     }
 
     pub(crate) fn storage_evidence(&self) -> serde_json::Map<String, Value> {
@@ -66,6 +77,8 @@ impl BaseState {
             ("ORDERS", &self.orders),
             ("LINEITEM", &self.lines),
             ("NATION", &self.nations),
+            ("SUPPLIER", &self.suppliers),
+            ("REGION", &self.regions),
         ]
         .into_iter()
         .map(|(name, reader)| (name.to_owned(), batch_storage_evidence(&**reader)))
@@ -95,13 +108,19 @@ impl BaseState {
         lines.sort_by_key(|row| (row.order_key, row.number));
         let mut nations: Vec<_> = reference.nations.values().cloned().collect();
         nations.sort_by_key(|row| row.key);
+        let mut suppliers: Vec<_> = reference.suppliers.values().cloned().collect();
+        suppliers.sort_by_key(|row| row.key);
+        let mut regions: Vec<_> = reference.regions.values().cloned().collect();
+        regions.sort_by_key(|row| row.key);
         Ok(
             rows(&*self.customers, Customer::from_json, |row| (row.key, 0))? == customers
                 && rows(&*self.orders, Order::from_json, |row| (row.key, 0))? == orders
                 && rows(&*self.lines, Line::from_json, |row| {
                     (row.order_key, row.number)
                 })? == lines
-                && rows(&*self.nations, Nation::from_json, |row| (row.key, 0))? == nations,
+                && rows(&*self.nations, Nation::from_json, |row| (row.key, 0))? == nations
+                && rows(&*self.suppliers, Supplier::from_json, |row| (row.key, 0))? == suppliers
+                && rows(&*self.regions, Region::from_json, |row| (row.key, 0))? == regions,
         )
     }
 
@@ -126,6 +145,10 @@ impl BaseState {
 
     pub(crate) fn nation_exists(&self, key: i64) -> Result<bool> {
         Ok(Self::keyed_row(&*self.nations, Tup1(key).erase())?.is_some())
+    }
+
+    pub(crate) fn region_exists(&self, key: i64) -> Result<bool> {
+        Ok(Self::keyed_row(&*self.regions, Tup1(key).erase())?.is_some())
     }
 
     pub(crate) fn customer_exists(&self, key: i64) -> Result<bool> {
@@ -171,6 +194,8 @@ impl BaseState {
     pub(crate) fn validate_discovered(&self, change: &Change) -> Result<()> {
         if !change.customers.is_empty()
             || !change.nations.is_empty()
+            || !change.regions.is_empty()
+            || !change.suppliers.is_empty()
             || change.orders.iter().any(|(_, insert)| *insert)
             || change.lines.iter().any(|(_, insert)| *insert)
         {
@@ -181,6 +206,7 @@ impl BaseState {
 
     fn validate_inner(&self, change: &Change, discovered_deletions: bool) -> Result<()> {
         let mut nations = HashSet::new();
+        let mut regions = HashSet::new();
         let mut customers = HashSet::new();
         let mut orders = HashMap::new();
         // Nation is assumed unchanging: its rows are inserted once, before any order or line.
@@ -192,6 +218,17 @@ impl BaseState {
                 || self.nation_exists(row.key)?
             {
                 bail!("only initial, distinct Nation inserts are supported, before any order");
+            }
+        }
+        // Region is assumed unchanging, like Nation.
+        for (row, insert) in &change.regions {
+            if !insert
+                || !self.orders.is_empty()
+                || !self.lines.is_empty()
+                || !regions.insert(row.key)
+                || self.region_exists(row.key)?
+            {
+                bail!("only initial, distinct Region inserts are supported, before any order");
             }
         }
         let mut lines = HashMap::<i64, HashMap<i32, &Line>>::new();
