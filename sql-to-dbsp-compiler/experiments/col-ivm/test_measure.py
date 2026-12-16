@@ -932,6 +932,14 @@ class MeasureTest(unittest.TestCase):
         report["refreshes"][0]["view_run_reads"]["partner_trace"]["seeks"] = 1
         self.assertIn("view_run_reads.partner_trace.seeks is 1, expected 0 in a reconstructed",
                       measure.view_read_problems(report)[0])
+        # V5's stock joins above the sort boundary read traces, so a run that builds it may.
+        report["configuration"] = {"views": ["V3", "V5"]}
+        self.assertFalse([problem for problem in measure.view_read_problems(report)
+                          if "expected 0 in a reconstructed" in problem])
+        report["configuration"] = {"views": ["V3", "V10"]}
+        self.assertIn("view_run_reads.partner_trace.seeks is 1, expected 0 in a reconstructed",
+                      measure.view_read_problems(report)[0])
+        del report["configuration"]
 
         missing = {"mode": "native", "sequence": {}, "refreshes": [{"refresh": 1}]}
         self.assertIn("view_run_reads.query.seeks is None",
