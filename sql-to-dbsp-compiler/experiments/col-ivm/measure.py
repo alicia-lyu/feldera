@@ -45,6 +45,10 @@ ALL_VIEWS = view_set.view_names(view_set.Q3_SQL.read_text())
 # mode) are read owners only, so no write is ever counted under them.
 WRITE_OWNERS = ("query", "base_relation", "merged_index", "requested_slice", "partner_trace")
 READ_ONLY_OWNERS = ("requested_slice", "partner_trace")
+# Views whose stock joins above the trie pipeline's sort boundary keep traces in reconstructed
+# mode: V5 joins its stored `W` with Supplier's integral, and those joins read under
+# `partner_trace` (measurement version 31).
+VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE = frozenset({"V5"})
 # The merged index's readers, and the run counts reported for each (measurement version 8). The
 # view phase reads the index only through its scan session, so there is one reader. The decodes
 # are file runs'; the memory reads are in-memory runs', kept apart from them.
@@ -613,13 +617,18 @@ def view_read_problems(report: dict[str, Any]) -> list[str]:
     readers' requested slices are under `requested_slice` (measurement version 11): a
     reconstructed run must report some over the sequence, and a native run none. The joins'
     reads of their traces are under `partner_trace`: a native run must report some over the
-    sequence, and a reconstructed run none. A report that names neither mode is not
-    checked here.
+    sequence, and a reconstructed run none unless it builds a view whose stock joins above the
+    sort boundary keep traces (`VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE`: V5's join of the stored `W`
+    with Supplier), whose reads are then `partner_trace`'s. A report that names neither mode is
+    not checked here.
     """
     mode = report.get("mode")
     if mode not in ("native", "reconstructed"):
         return []
     problems: list[str] = []
+    built = report.get("configuration", {}).get("views") or []
+    traces_above_the_pipeline = any(view in VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE
+                                    for view in built)
 
     def counts(place: str, reads: Any) -> dict[tuple[str, str], int] | None:
         found = {}
@@ -650,7 +659,7 @@ def view_read_problems(report: dict[str, Any]) -> list[str]:
                 problems.append(f"{place}: view_run_reads.requested_slice.{field} is "
                                 f"{slice_part}, expected 0 in a native run")
             trace_part = found[("partner_trace", field)]
-            if mode == "reconstructed" and trace_part != 0:
+            if mode == "reconstructed" and not traces_above_the_pipeline and trace_part != 0:
                 problems.append(f"{place}: view_run_reads.partner_trace.{field} is "
                                 f"{trace_part}, expected 0 in a reconstructed run")
     summed = counts("sequence", report.get("sequence", {}).get("view_run_reads"))
