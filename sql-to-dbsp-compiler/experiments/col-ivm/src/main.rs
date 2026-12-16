@@ -4817,6 +4817,9 @@ mod reconstructed_tests {
                 {"Cluster":{"id":"above", "label":"shard_accumulate_trace @ trace.rs:1:1", "nodes": []}},
                 {"Cluster":{"id":"output", "label":"shard_accumulate_integrate_trace", "nodes": []}},
                 {"Cluster":{"id":"nations", "label":"integrate @ integrate.rs:1:1", "nodes": []}},
+                {"Cluster":{"id":"stored", "label":"stored_w @ lib.rs:3:3", "nodes": [
+                    {"Cluster":{"id":"kept", "label":"shard_accumulate_integrate_trace", "nodes": []}}
+                ]}},
                 {"Cluster":{"id":"pipeline", "label":"trie_pipeline @ lib.rs:2:2", "nodes": [
                     {"Simple":{"id":"n1", "label":"JoinTrace @ join.rs:2:1"}},
                     {"Cluster":{"id":"join", "label":"join_with_snapshot_readers", "nodes": [
@@ -4829,7 +4832,7 @@ mod reconstructed_tests {
             "edges": []
         })
         .to_string();
-        let traces = traces_by_region(&graph, "trie_pipeline")?;
+        let traces = traces_by_region(&graph, "trie_pipeline", "stored_w")?;
         // A stock `integrate` inside the pipeline is refused like a trace there: its integral of
         // the pipeline side would be a stored `W`.
         assert_eq!(
@@ -4840,15 +4843,20 @@ mod reconstructed_tests {
                 "sum integrate"
             ]
         );
-        // Above the boundary, an operator trace and an `integrate` are listed (`V10`'s integral
-        // of Nation), and the materialized output's integral is not.
+        // Above the boundary, an operator trace and an `integrate` are listed (Nation's integral),
+        // and so is the integral in the stored `W` region, as its own class; the materialized
+        // output's integral is not.
         assert_eq!(
             traces.outside,
-            ["above shard_accumulate_trace", "nations integrate"]
+            [
+                "above shard_accumulate_trace",
+                "nations integrate",
+                "kept stored_w"
+            ]
         );
-        // A graph without the region is refused, not passed.
-        assert!(traces_by_region(&graph, "other_region").is_err());
-        assert!(traces_by_region("not JSON", "trie_pipeline").is_err());
+        // A graph without the pipeline region is refused, not passed.
+        assert!(traces_by_region(&graph, "other_region", "stored_w").is_err());
+        assert!(traces_by_region("not JSON", "trie_pipeline", "stored_w").is_err());
         Ok(())
     }
 
@@ -4906,19 +4914,37 @@ mod reconstructed_tests {
         assert_eq!(stats.v10_view_rows, Some(1));
         assert_eq!(stats.transactions, 5);
         // The trie pipeline has no historical join traces (the check covers every view's joins,
-        // which are in the same graph) and no aggregate traces. The only state above it is the
-        // stock integral of Nation, `V10`'s index nested-loop join (decided 2026-12-14): no trace
-        // of `W`, and no other integral. The base circuit has no joins.
+        // which are in the same graph) and no aggregate traces. The state above it is the stock integrals of Nation and Region (the index nested-loop joins
+        // of `V10` and `V5`, decided 2026-12-14), Supplier's trace for `V5`'s join, and the one
+        // stored `W` that join reuses (`V5`'s `w_s`, the class `stored_w`). The base circuit has
+        // no joins.
         let graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
-        let traces = traces_by_region(&graph, q3_trie_view_circuit::TRIE_PIPELINE_REGION)?;
+        let traces = traces_by_region(
+            &graph,
+            q3_trie_view_circuit::TRIE_PIPELINE_REGION,
+            q3_trie_view_circuit::STORED_W_REGION,
+        )?;
         assert!(traces.inside.is_empty(), "{:?}", traces.inside);
-        assert_eq!(traces.outside.len(), 1, "{:?}", traces.outside);
-        assert!(
-            traces.outside[0].ends_with(" integrate"),
+        let class_counts = traces
+            .outside
+            .iter()
+            .fold(BTreeMap::new(), |mut counts, item| {
+                *counts
+                    .entry(item.split_once(' ').unwrap().1.to_owned())
+                    .or_insert(0_usize) += 1;
+                counts
+            });
+        assert_eq!(
+            class_counts,
+            BTreeMap::from([
+                ("integrate".to_owned(), 2),
+                ("shard_accumulate_trace".to_owned(), 1),
+                ("stored_w".to_owned(), 1),
+            ]),
             "{:?}",
             traces.outside
         );
-        assert!(!graph.contains("shard_accumulate_trace"));
+        assert_eq!(graph.matches("shard_accumulate_trace").count(), 1);
         assert!(graph.contains("JoinTrace"));
         // The four joins read their partners from readers: the chain's two, which `V3` and `V10`
         // share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, and `V4`'s; `V4`'s aggregate reads its
@@ -5322,6 +5348,13 @@ mod measurement_tests {
         // Nation 1 is every test customer's nation, so `V10` has rows when a line is returned.
         let nations = directory.join("nation.tbl");
         std::fs::write(&nations, "1|ARGENTINA|1|comment|\n")?;
+        let regions = directory.join("region.tbl");
+        std::fs::write(&regions, "1|AMERICA|comment|\n")?;
+        let suppliers = directory.join("supplier.tbl");
+        std::fs::write(
+            &suppliers,
+            "7706|Supplier#000007706|address|1|25-989-741-2988|711.56|comment|\n",
+        )?;
         let orders = directory.join("orders.tbl");
         let lines = directory.join("lineitem.tbl");
         std::fs::write(
@@ -5375,6 +5408,8 @@ mod measurement_tests {
             &Config {
                 customer: Some(customers),
                 nation: Some(nations),
+                supplier: Some(suppliers),
+                region: Some(regions),
                 orders: Some(orders),
                 lineitem: Some(lines),
                 refresh_list: Some(list),
@@ -5422,6 +5457,13 @@ mod measurement_tests {
         // Nation 1 is every test customer's nation, so `V10` has rows when a line is returned.
         let nations = directory.join("nation.tbl");
         std::fs::write(&nations, "1|ARGENTINA|1|comment|\n")?;
+        let regions = directory.join("region.tbl");
+        std::fs::write(&regions, "1|AMERICA|comment|\n")?;
+        let suppliers = directory.join("supplier.tbl");
+        std::fs::write(
+            &suppliers,
+            "7706|Supplier#000007706|address|1|25-989-741-2988|711.56|comment|\n",
+        )?;
         let orders = directory.join("orders.tbl");
         let lines = directory.join("lineitem.tbl");
         std::fs::write(&customers, "1|n|a|1|p|1.00|BUILDING|comment|\n")?;
@@ -5477,6 +5519,8 @@ mod measurement_tests {
             &Config {
                 customer: Some(customers.clone()),
                 nation: Some(nations.clone()),
+                supplier: Some(suppliers.clone()),
+                region: Some(regions.clone()),
                 orders: Some(orders.clone()),
                 lineitem: Some(lines.clone()),
                 refresh_list: Some(list.clone()),
@@ -5493,6 +5537,8 @@ mod measurement_tests {
             &Config {
                 customer: Some(customers),
                 nation: Some(nations),
+                supplier: Some(suppliers),
+                region: Some(regions),
                 orders: Some(orders),
                 lineitem: Some(lines),
                 write_image: Some(image.clone()),
@@ -5502,8 +5548,8 @@ mod measurement_tests {
         )?;
         let manifest = ImageManifest::read(&image)?;
         assert_eq!(manifest.settings.mode, mode_name());
-        // One Nation row, one Customer, 40 Orders, and 40 Lineitems.
-        assert_eq!(manifest.load["rows"], 82);
+        // One Nation row, one Region, one Supplier, one Customer, 40 Orders, and 40 Lineitems.
+        assert_eq!(manifest.load["rows"], 84);
         let copy = directory.join("image-copy");
         let copied = Command::new("cp")
             .arg("-a")
@@ -5581,6 +5627,13 @@ mod measurement_tests {
         // Nation 1 is every test customer's nation, so `V10` has rows when a line is returned.
         let nations = directory.join("nation.tbl");
         std::fs::write(&nations, "1|ARGENTINA|1|comment|\n")?;
+        let regions = directory.join("region.tbl");
+        std::fs::write(&regions, "1|AMERICA|comment|\n")?;
+        let suppliers = directory.join("supplier.tbl");
+        std::fs::write(
+            &suppliers,
+            "7706|Supplier#000007706|address|1|25-989-741-2988|711.56|comment|\n",
+        )?;
         let orders = directory.join("orders.tbl");
         let lines = directory.join("lineitem.tbl");
         let inserted_orders = directory.join("insert-orders.tbl");
@@ -5626,6 +5679,8 @@ mod measurement_tests {
         let config = Config {
             customer: Some(customers),
             nation: Some(nations),
+            supplier: Some(suppliers),
+            region: Some(regions),
             orders: Some(orders),
             lineitem: Some(lines),
             refresh_list: Some(list),
@@ -5796,13 +5851,13 @@ mod measurement_tests {
                 assert!(view[owner]["seeks"].is_u64(), "{refresh}");
             }
             assert_eq!(owner_total(view, "merged_index"), 0, "{refresh}");
-            // The partner side is the trace's in native mode and the slice's in reconstructed.
-            let absent = if cfg!(feature = "merged-index") {
-                "partner_trace"
-            } else {
-                "requested_slice"
-            };
-            assert_eq!(owner_total(view, absent), 0, "{refresh}");
+            // The partner side is the trace's in native mode and the slice's in reconstructed. The
+            // reconstructed circuit still reads the traces of its stock operators above the sort
+            // boundary (`V5`'s stored `W` and Supplier's trace), which count as `partner_trace`
+            // reads, so only native's other owner is empty.
+            if !cfg!(feature = "merged-index") {
+                assert_eq!(owner_total(view, "requested_slice"), 0, "{refresh}");
+            }
         }
         // A refresh that changes nothing reads no partner, so each mode is checked as a whole.
         let partner_owner = if cfg!(feature = "merged-index") {
@@ -6535,7 +6590,11 @@ mod native_worked_transaction_tests {
     /// reads that the totals gained when `V10` joined the circuit (the same transaction: its lines
     /// are not returned, so no join of `V10` probes a trace for them, and the customer's change
     /// is read through `NC = N ⋈ C`), not itemized by operator.
-    const OPERATOR_TALLY: [OperatorReads; 8] = [
+    ///
+    /// The view circuit also maintains `V5` since measurement version 31. The last row is the
+    /// reads that the totals gained when `V5` joined the circuit (the same transaction), not
+    /// itemized by operator.
+    const OPERATOR_TALLY: [OperatorReads; 9] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -6583,6 +6642,12 @@ mod native_worked_transaction_tests {
             keys: 4,
             values: 3,
             weights: 3,
+        },
+        OperatorReads {
+            probes: 3,
+            keys: 11,
+            values: 22,
+            weights: 19,
         },
     ];
 
@@ -6638,17 +6703,17 @@ mod native_worked_transaction_tests {
         assert_eq!(
             tally_totals(),
             Totals {
-                probes: 11,
-                keys: 29,
-                values: 54,
-                weights: 51
+                probes: 14,
+                keys: 40,
+                values: 76,
+                weights: 70
             }
         );
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
-    /// memory reads and nothing is decoded. The eleven probes are seeks; the tally's sums are 11
-    /// seeks and 29 key, 54 value, and 51 weight reads.
+    /// memory reads and nothing is decoded. The fourteen probes are seeks; the tally's sums are 14
+    /// seeks and 40 key, 76 value, and 70 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -6656,10 +6721,10 @@ mod native_worked_transaction_tests {
         assert_eq!(
             reads,
             RunReads {
-                seeks: 11,
-                memory_key_reads: 29,
-                memory_value_reads: 54,
-                memory_weight_reads: 51,
+                seeks: 14,
+                memory_key_reads: 40,
+                memory_value_reads: 76,
+                memory_weight_reads: 70,
                 ..RunReads::default()
             }
         );
@@ -6670,8 +6735,8 @@ mod native_worked_transaction_tests {
     /// default arm, because the cursors make the same probes and passes. What differs is where
     /// the reads go, which the test prints and does not force: the runtime's pressure puts the
     /// runs wherever it does. When every run is in a file, the reads are decodes, and four of
-    /// the eleven probes are answered by a run's filter, which counts a filtered probe and no
-    /// seek (7 seeks and 4 filtered probes); the test pins that split only then. One filtered
+    /// the fourteen probes are answered by a run's filter, which counts a filtered probe and no
+    /// seek (10 seeks and 4 filtered probes); the test pins that split only then. One filtered
     /// probe is ΔL's o5 into J's old run, which has no entry of o5; the other three came with
     /// `V4`'s operators (the run counts the split, not which operator's probe a filter answered).
     #[test]
@@ -6687,11 +6752,11 @@ mod native_worked_transaction_tests {
             assert_eq!(
                 reads,
                 RunReads {
-                    seeks: 7,
+                    seeks: 10,
                     filtered_probes: 4,
-                    key_decodes: 29,
-                    value_decodes: 54,
-                    weight_decodes: 51,
+                    key_decodes: 40,
+                    value_decodes: 76,
+                    weight_decodes: 70,
                     ..RunReads::default()
                 }
             );
