@@ -866,7 +866,7 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             "Δ{relation} has no rows in the worked transaction"
         );
     }
-    for mask in 1u8..16 {
+    for mask in 1u8..1 << ColView::ALL.len() {
         let views = ColView::ALL
             .iter()
             .enumerate()
@@ -875,9 +875,11 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             });
         let (rows, counts) = collect_worked(views);
         for ((relation, rows), (_, whole_rows)) in rows.iter().zip(&whole) {
-            // Only the chain's views, `V3` and `V10`, read customers.
-            let read =
-                *relation != "C" || views.contains(ColView::V3) || views.contains(ColView::V10);
+            // Only the chain's views, `V3`, `V10`, and `V5`, read customers.
+            let read = *relation != "C"
+                || [ColView::V3, ColView::V10, ColView::V5]
+                    .into_iter()
+                    .any(|view| views.contains(view));
             if read {
                 assert_eq!(rows, whole_rows, "{views:?}: Δ{relation}");
             } else {
@@ -886,20 +888,20 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
         }
         // Each reader is reported once, under the built views that use it.
         use crate::col_scan::consumers;
-        let chain = [ColView::V3, ColView::V10];
+        let chain = [ColView::V3, ColView::V10, ColView::V5];
         let mut expected: Vec<(&str, &str)> = Vec::new();
-        if views.contains(ColView::V3) || views.contains(ColView::V10) {
+        if chain.into_iter().any(|view| views.contains(view)) {
             let label = consumers(views, &chain);
             expected.extend(["C+", "O-", "J+"].map(|reader| (label, reader)));
         }
         if views.contains(ColView::V12) || views.contains(ColView::V4) {
             expected.push((consumers(views, &[ColView::V12, ColView::V4]), "O+"));
         }
-        if views.contains(ColView::V12)
-            || views.contains(ColView::V3)
-            || views.contains(ColView::V10)
-        {
-            let label = consumers(views, &[ColView::V3, ColView::V10, ColView::V12]);
+        if views.contains(ColView::V12) || chain.into_iter().any(|view| views.contains(view)) {
+            let label = consumers(
+                views,
+                &[ColView::V3, ColView::V10, ColView::V5, ColView::V12],
+            );
             expected.push((label, "L-"));
         }
         if views.contains(ColView::V4) {
@@ -923,7 +925,7 @@ fn a_shared_reader_reports_each_consumers_requests_apart() {
     // `(reader, consumer label)` to the requests of that source, from the first state to report it.
     let mut own: HashMap<(&str, &str), u64> = HashMap::new();
     let mut some_source_asked = false;
-    for mask in 1u8..16 {
+    for mask in 1u8..1 << ColView::ALL.len() {
         let views = ColView::ALL
             .iter()
             .enumerate()
@@ -973,7 +975,7 @@ fn view_sets_name_their_views() {
         .with(ColView::V4, false);
     assert!(set.contains(ColView::V12) && !set.contains(ColView::V4));
     assert!(set.contains_name("V12"));
-    for absent in ["V3", "V4", "V10", "v12", ""] {
+    for absent in ["V3", "V4", "V10", "V5", "v12", ""] {
         assert!(!set.contains_name(absent), "{absent:?}");
     }
     assert_eq!(set.iter().collect::<Vec<_>>(), vec![ColView::V12]);

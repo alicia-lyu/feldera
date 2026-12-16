@@ -1195,7 +1195,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_views_flag_takes_the_canonical_order_and_refuses_mistakes(self) -> None:
         self.assertEqual(measure.parse_args(self.args).views, measure.ALL_VIEWS)
-        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10"])
+        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10", "V5"])
         self.assertEqual(measure.parse_args([*self.args, "--views", "V4,V3"]).views,
                          ["V3", "V4"])
         for bad in ("", "V3,V9", "V3,V3", "v3"):

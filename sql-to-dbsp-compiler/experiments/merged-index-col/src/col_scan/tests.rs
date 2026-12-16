@@ -489,3 +489,28 @@ fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
         state.finish().unwrap();
     }
 }
+
+/// The label of every subset of views is its built views' names in `ColView::ALL`'s order, joined
+/// with `+`: the table of `consumers` is written by hand, so this keeps it honest.
+#[test]
+fn a_consumer_label_names_the_built_views_in_order() {
+    for mask in 0..1u8 << ColView::ALL.len() {
+        let built: Vec<ColView> = ColView::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(position, _)| mask >> position & 1 == 1)
+            .map(|(_, view)| view)
+            .collect();
+        let views = built
+            .iter()
+            .fold(ViewSet::NONE, |set, view| set.with(*view, true));
+        let expected: Vec<&str> = built.iter().map(|view| view.name()).collect();
+        assert_eq!(consumers(views, &ColView::ALL), expected.join("+"));
+        // A view that is built but not among the consumers is left out.
+        let without_first: Vec<&str> = expected.iter().skip(1).copied().collect();
+        assert_eq!(
+            consumers(views, &built.iter().skip(1).copied().collect::<Vec<_>>()),
+            without_first.join("+")
+        );
+    }
+}

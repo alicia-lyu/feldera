@@ -206,9 +206,10 @@ impl Nation {
             "n_comment": self.comment})
     }
 
-    /// The row of the view circuit's `Nation` table (`q3.sql`), which has the columns of Q10.
+    /// The row of the view circuit's `Nation` table (`q3.sql`), which has the columns of Q10 and
+    /// Q5.
     pub fn view_json(&self) -> Value {
-        json!({"n_nationkey": self.key, "n_name": self.name})
+        json!({"n_nationkey": self.key, "n_name": self.name, "n_regionkey": self.region_key})
     }
 
     /// Reads a row of the base circuit's `Nation` table, as `json` writes it.
@@ -300,9 +301,10 @@ impl Line {
     }
 
     /// The row of the view circuit's `Lineitem` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, Q4, and Q10.
+    /// Q12, Q4, Q10, and Q5.
     pub fn view_json(&self) -> Value {
         json!({"l_orderkey": self.order_key, "l_linenumber": self.number,
+            "l_suppkey": self.supplier_key,
             "l_extendedprice": decimal_string(self.price_cents),
             "l_discount": decimal_string(self.discount_hundredths),
             "l_shipdate": self.ship_date, "l_commitdate": self.commit_date,
@@ -499,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn view_json_has_only_the_columns_of_q3_q12_q4_and_q10() {
+    fn view_json_has_only_the_columns_of_q3_q12_q4_q10_and_q5() {
         let names = |value: Value| -> Vec<String> {
             let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
             names.sort();
@@ -520,7 +522,7 @@ mod tests {
         );
         assert_eq!(
             names(Nation::sample().view_json()),
-            ["n_name", "n_nationkey"]
+            ["n_name", "n_nationkey", "n_regionkey"]
         );
         assert_eq!(
             names(Order::sample().view_json()),
@@ -543,7 +545,8 @@ mod tests {
                 "l_receiptdate",
                 "l_returnflag",
                 "l_shipdate",
-                "l_shipmode"
+                "l_shipmode",
+                "l_suppkey"
             ]
         );
     }
@@ -580,18 +583,20 @@ mod tests {
     /// `base.sql` and COL's `schema.sql` list the same three tables and columns, with the same
     /// types and keys (user decision of 2026-12-03: both modes store COL's columns). `schema.sql`
     /// is the source of truth, so a column added there fails this test until `base.sql` follows.
-    /// `base.sql` also has Nation, which lies outside COL and so is not in `schema.sql`.
+    /// `base.sql` also has Nation, Supplier and Region, which lie outside COL and so are not in
+    /// `schema.sql`.
     #[test]
     fn base_tables_are_cols_schema() {
         let base = table_columns(include_str!("../base.sql"));
         let col = table_columns(include_str!("../../merged-index-col/schema.sql"));
         assert_eq!(
             base.len(),
-            4,
-            "base.sql defines COL's three tables and Nation"
+            6,
+            "base.sql defines COL's three tables, then Nation, Supplier and Region"
         );
         assert_eq!(base[..3], col);
-        assert_eq!(base[3].0, "Nation");
+        let outside_col: Vec<&str> = base[3..].iter().map(|(table, _)| table.as_str()).collect();
+        assert_eq!(outside_col, ["Nation", "Supplier", "Region"]);
     }
 
     /// Every column `json` writes is a column of `base.sql`, and every column of `base.sql` is

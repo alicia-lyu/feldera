@@ -56,11 +56,18 @@ pub enum ColView {
     V12,
     V4,
     V10,
+    V5,
 }
 
 impl ColView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [ColView; 4] = [ColView::V3, ColView::V12, ColView::V4, ColView::V10];
+    pub const ALL: [ColView; 5] = [
+        ColView::V3,
+        ColView::V12,
+        ColView::V4,
+        ColView::V10,
+        ColView::V5,
+    ];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
     pub const fn name(self) -> &'static str {
@@ -69,6 +76,7 @@ impl ColView {
             ColView::V12 => "V12",
             ColView::V4 => "V4",
             ColView::V10 => "V10",
+            ColView::V5 => "V5",
         }
     }
 
@@ -169,8 +177,8 @@ pub struct Collection {
 /// is reported once; its work is shared by its consumers, so it is never divided among them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedReaderCounts {
-    /// The built views the reader serves: `"V12"`, `"V12+V4"`, or `"V3+V10"` for the chain that
-    /// V3 and V10 share. The label names only the views of the state's [`ViewSet`].
+    /// The built views the reader serves: `"V12"`, `"V12+V4"`, or `"V3+V10+V5"` for the chain that
+    /// V3, V10, and V5 share. The label names only the views of the state's [`ViewSet`].
     pub consumers: &'static str,
     /// The reader's name in the delta rules, such as `"C+"` or `"L-"`.
     pub reader: &'static str,
@@ -178,8 +186,9 @@ pub struct NamedReaderCounts {
     /// the sources), `keys_kept`, and `values_taken`.
     pub counts: ReaderCounts,
     /// What each consumer's own source asked for, counted before the union: `(label, requests)`
-    /// per enabled source. The label is a built view, or the chain's `"V3+V10"`, which is one
-    /// consumer. A source of a view outside the set is left out.
+    /// per enabled source. The label is a built view, the views that share a source (`J⁺`'s
+    /// every-line source of `"V3+V5"`), or the chain's `"V3+V10+V5"`, which is one consumer. A
+    /// source of a view outside the set is left out.
     pub requests_by_view: Vec<(&'static str, u64)>,
 }
 

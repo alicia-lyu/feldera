@@ -13,7 +13,7 @@
 //!
 //! The chain differs between queries only in the columns it projects, so a query supplies one
 //! [`ChainColumns`]. The views that run the chain share one instance with the union of their
-//! columns ([`crate::q3::ChainColumnsCol`]: V3 and V10, [view-sharing.md](
+//! columns ([`crate::q3::ChainColumnsCol`]: V3, V10, and V5, [view-sharing.md](
 //! ../../../docs/design/merged-index/view-sharing.md)).
 //!
 //! The line predicates are not the chain's but its consumers'. `J⁺` is a [`SharedReader`] with one

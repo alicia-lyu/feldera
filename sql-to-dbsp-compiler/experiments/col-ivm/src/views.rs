@@ -2,7 +2,8 @@
 //!
 //! The program maintains a chosen subset of `q3.sql`'s views, fixed when it is built and the same
 //! in both modes, so that one view's cost is the full set against the set without it. The Cargo
-//! features `view-v3`, `view-v12`, `view-v4` and `view-v10` (all on by default) select the set. Native's
+//! features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (the first four are on by
+//! default) select the set. Native's
 //! circuit is generated from the same subset (`generate.sh --views`, which records it as
 //! `q3_view_circuit::VIEWS`), and the reconstructed circuit and the COL scan are built from the
 //! same features, so a build whose parts disagree does not compile. Everything else, from the
@@ -19,10 +20,12 @@ use super::Reference;
     feature = "view-v3",
     feature = "view-v12",
     feature = "view-v4",
-    feature = "view-v10"
+    feature = "view-v10",
+    feature = "view-v5"
 )))]
 compile_error!(
-    "the program maintains at least one view: enable `view-v3`, `view-v12`, `view-v4` or `view-v10`"
+    "the program maintains at least one view: enable `view-v3`, `view-v12`, `view-v4`, `view-v10` \
+     or `view-v5`"
 );
 
 /// A view of `q3.sql`.
@@ -32,12 +35,15 @@ pub(crate) enum View {
     V12,
     V4,
     V10,
+    // V5: wired in step 3/4. Enabling `view-v5` selects the view's name and set; the driver does
+    // not yet load, check, or report it.
+    V5,
 }
 
 impl View {
     /// Every view, in the order of `q3.sql`, which is the order of the report and the
     /// transcripts.
-    pub(crate) const ALL: [View; 4] = [View::V3, View::V12, View::V4, View::V10];
+    pub(crate) const ALL: [View; 5] = [View::V3, View::V12, View::V4, View::V10, View::V5];
 
     /// The view's name in `q3.sql` and in the catalog.
     pub(crate) const fn name(self) -> &'static str {
@@ -46,6 +52,7 @@ impl View {
             View::V12 => "V12",
             View::V4 => "V4",
             View::V10 => "V10",
+            View::V5 => "V5",
         }
     }
 
@@ -56,6 +63,7 @@ impl View {
             View::V12 => cfg!(feature = "view-v12"),
             View::V4 => cfg!(feature = "view-v4"),
             View::V10 => cfg!(feature = "view-v10"),
+            View::V5 => cfg!(feature = "view-v5"),
         }
     }
 }
@@ -178,6 +186,7 @@ mod tests {
             (cfg!(feature = "view-v12"), "V12"),
             (cfg!(feature = "view-v4"), "V4"),
             (cfg!(feature = "view-v10"), "V10"),
+            (cfg!(feature = "view-v5"), "V5"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -207,7 +216,7 @@ mod tests {
             assert!(!names_are_the_built_set(&other), "{other:?}");
         }
         assert!(!names_are_the_built_set(&[]));
-        assert!(!names_are_the_built_set(&["V3", "V12", "V4", "V10", "V5"]));
+        assert!(!names_are_the_built_set(&["V3", "V12", "V4", "V10", "V99"]));
         let repeated: Vec<&str> = built.iter().copied().chain(built.iter().copied()).collect();
         assert!(!names_are_the_built_set(&repeated));
     }
@@ -251,9 +260,9 @@ mod tests {
                 .views
                 .iter()
                 .cloned()
-                .chain(["V5".to_owned()])
+                .chain(["V99".to_owned()])
                 .collect(),
-            vec!["V5".to_owned()],
+            vec!["V99".to_owned()],
         ];
         for views in other_sets {
             let image = crate::ImageSettings {

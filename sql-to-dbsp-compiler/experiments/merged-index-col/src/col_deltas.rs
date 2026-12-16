@@ -9,9 +9,9 @@
 //!
 //! | Delta | Key | Value: the columns of the views that read them |
 //! | --- | --- | --- |
-//! | `ΔC` | `(custkey)` | `c_mktsegment` (V3); `c_name`, `c_address`, `c_nationkey`, `c_phone`, `c_acctbal`, `c_comment` (V10) |
+//! | `ΔC` | `(custkey)` | `c_mktsegment` (V3); `c_name`, `c_address`, `c_phone`, `c_acctbal`, `c_comment` (V10); `c_nationkey` (V10, V5) |
 //! | `ΔO` | `(custkey, orderkey)` | `o_orderdate` (V3, V4, V10); `o_shippriority` (V3); `o_orderpriority` (V12, V4) |
-//! | `ΔL` | `(custkey, orderkey, linenumber)` | `l_extendedprice`, `l_discount` (V3, V10); `l_shipdate` (V3, V12); `l_commitdate`, `l_receiptdate` (V12, V4); `l_shipmode` (V12); `l_returnflag` (V10) |
+//! | `ΔL` | `(custkey, orderkey, linenumber)` | `l_extendedprice`, `l_discount` (V3, V10, V5); `l_shipdate` (V3, V12); `l_commitdate`, `l_receiptdate` (V12, V4); `l_shipmode` (V12); `l_returnflag` (V10); `l_suppkey` (V5) |
 //!
 //! The union is static: it does not narrow for a subset of the views, as native's view tables in
 //! `q3.sql` do not.
@@ -23,7 +23,7 @@
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup2, Tup3, Tup7, Tup8},
+    utils::{Tup1, Tup2, Tup3, Tup7, Tup8, Tup9},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -44,14 +44,15 @@ pub type CustomerColumns =
 pub type OrderColumns = Tup3<Date, i32, SqlString>;
 
 /// The columns of a line item below its keys that some view reads: `(l_extendedprice,
-/// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag)`.
+/// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag, l_suppkey)`.
+/// A column a further view adds goes last, so the positions of the others stay.
 pub type LineColumns =
-    Tup7<SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date, Date, Date, SqlString, SqlString>;
+    Tup8<SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date, Date, Date, SqlString, SqlString, i64>;
 
 /// A line item as the readers of the node `(custkey, orderkey)` hold it: its number first, since
 /// the rows of one node must stay strictly ascending, then [`LineColumns`].
 pub type LineRow =
-    Tup8<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date, Date, Date, SqlString, SqlString>;
+    Tup9<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date, Date, Date, SqlString, SqlString, i64>;
 
 /// `ΔC`, indexed by `custkey`.
 pub type CustomerDeltaVector = OrdIndexedZSet<Tup1<i64>, CustomerColumns>;
@@ -62,7 +63,7 @@ pub type LineDeltaVector = OrdIndexedZSet<Tup3<i64, i64, i32>, LineColumns>;
 
 /// The line item as [`LineRow`] from the key's line number and the columns of `ΔL`.
 pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
-    Tup8(
+    Tup9(
         linenumber,
         columns.0,
         columns.1,
@@ -71,6 +72,7 @@ pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
         columns.4,
         columns.5.clone(),
         columns.6.clone(),
+        columns.7,
     )
 }
 
@@ -89,7 +91,7 @@ pub fn customer_columns(payload: &CustomerByCustkeyPayload) -> CustomerColumns {
 
 /// The [`LineColumns`] of a line item's payload.
 pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> LineColumns {
-    Tup7(
+    Tup8(
         payload.l_extendedprice,
         payload.l_discount,
         payload.l_shipdate,
@@ -97,6 +99,7 @@ pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> Lin
         payload.l_receiptdate,
         payload.l_shipmode.clone(),
         payload.l_returnflag.clone(),
+        payload.l_suppkey,
     )
 }
 

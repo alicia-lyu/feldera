@@ -57,6 +57,14 @@ pub type Q10OrdersVector = OrdIndexedZSet<Tup1<i64>, Tup2<i64, Date>>;
 pub type Q10JoinedVector = OrdIndexedZSet<Tup2<i64, i64>, Q10Joined>;
 pub type Q10LineVector = OrdIndexedZSet<Tup2<i64, i64>, Q10Line>;
 
+/// A customer's column of Q5: `(c_nationkey)`.
+pub type Q5Customer = Tup1<i64>;
+/// A line's columns of Q5: `(l_linenumber, l_extendedprice, l_discount, l_suppkey)`.
+pub type Q5Line = Tup4<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, i64>;
+pub type Q5CustomerVector = OrdIndexedZSet<Tup1<i64>, Q5Customer>;
+pub type Q5OrdersVector = OrdIndexedZSet<Tup1<i64>, Tup2<i64, Date>>;
+pub type Q5LineVector = OrdIndexedZSet<Tup2<i64, i64>, Q5Line>;
+
 /// The rows of `batch` with nonzero weights.
 pub fn rows<K: DBData, V: DBData>(
     batch: &impl BatchReader<Key = K, Val = V, DynR = DynZWeight, Time = ()>,
@@ -111,6 +119,13 @@ pub struct Q10DrivingDeltas {
     pub lines: Q10LineVector,
 }
 
+/// Q5's driving deltas.
+pub struct Q5DrivingDeltas {
+    pub customers: Q5CustomerVector,
+    pub orders: Q5OrdersVector,
+    pub lines: Q5LineVector,
+}
+
 /// Q12's driving deltas: the order's `o_orderpriority` and the line's `Q12LineValue`.
 pub struct Q12DrivingDeltas {
     pub orders: OrderPriorityByNodeVector,
@@ -130,6 +145,7 @@ pub struct Q4DrivingDeltas {
 pub trait NarrowDeltas {
     fn q3(&self) -> DrivingDeltas;
     fn q10(&self) -> Q10DrivingDeltas;
+    fn q5(&self) -> Q5DrivingDeltas;
     fn q12(&self) -> Q12DrivingDeltas;
     fn q4(&self) -> Q4DrivingDeltas;
 }
@@ -173,6 +189,22 @@ impl NarrowDeltas for Collection {
                 (
                     Tup2(key.0, key.1),
                     Tup4(key.2, value.0, value.1, value.6.clone()) as Q10Line,
+                )
+            }),
+        }
+    }
+
+    fn q5(&self) -> Q5DrivingDeltas {
+        let driving = &self.driving;
+        Q5DrivingDeltas {
+            customers: project(&driving.customers, |key, value| (*key, Tup1(value.3))),
+            orders: project(&driving.orders, |key, value| {
+                (Tup1(key.0), Tup2(key.1, value.0))
+            }),
+            lines: project(&driving.lines, |key, value| {
+                (
+                    Tup2(key.0, key.1),
+                    Tup4(key.2, value.0, value.1, value.7) as Q5Line,
                 )
             }),
         }

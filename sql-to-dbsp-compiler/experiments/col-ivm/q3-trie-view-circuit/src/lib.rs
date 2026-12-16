@@ -58,9 +58,9 @@
 //! join with Nation's integral, are built outside the region, above the sort boundary.
 //!
 //! The circuit maintains a build-time set of these views ([`VIEWS`], user decision of 2026-12-14),
-//! selected by the Cargo features `view-v3`, `view-v12`, `view-v4` and `view-v10` (all on by
-//! default). A view outside the set has no input handle, no join and no catalog entry, and the state the circuit
-//! is built with ([`ColViews`]) must scan the same set. All the code compiles under every set; the
+//! selected by the Cargo features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (the
+//! first four are on by default). A view outside the set has no input handle, no join and no
+//! catalog entry, and the state the circuit is built with ([`ColViews`]) must scan the same set. All the code compiles under every set; the
 //! features decide only which views [`view`] builds.
 //!
 //! There is no `ERROR_VIEW`.
@@ -89,10 +89,12 @@ use merged_index_col::{
     feature = "view-v3",
     feature = "view-v12",
     feature = "view-v4",
-    feature = "view-v10"
+    feature = "view-v10",
+    feature = "view-v5"
 )))]
 compile_error!(
-    "the circuit maintains at least one view: enable `view-v3`, `view-v12`, `view-v4` or `view-v10`"
+    "the circuit maintains at least one view: enable `view-v3`, `view-v12`, `view-v4`, `view-v10` \
+     or `view-v5`"
 );
 
 // The row of `V10` and of the pipeline's output has twelve columns, past the tuples that DBSP
@@ -108,7 +110,9 @@ pub const VIEWS: ViewSet = ViewSet::NONE
     .with(ColView::V3, cfg!(feature = "view-v3"))
     .with(ColView::V12, cfg!(feature = "view-v12"))
     .with(ColView::V4, cfg!(feature = "view-v4"))
-    .with(ColView::V10, cfg!(feature = "view-v10"));
+    .with(ColView::V10, cfg!(feature = "view-v10"))
+    // V5: wired in step 3/4 (the feature is off by default until then).
+    .with(ColView::V5, cfg!(feature = "view-v5"));
 
 /// The name of the circuit region that holds the trie pipeline, the operators that read the index
 /// through the scan session. It is the `label` of one cluster in the graph profile.
@@ -213,7 +217,10 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
         VIEWS,
         "the circuit and the COL state maintain different sets of views"
     );
-    let chain_built = VIEWS.contains(ColView::V3) || VIEWS.contains(ColView::V10);
+    // V5: its joins are wired in step 3/4; it already builds the chain it will read.
+    let chain_built = [ColView::V3, ColView::V10, ColView::V5]
+        .into_iter()
+        .any(|view| VIEWS.contains(view));
     let (orders_delta, orders) = circuit.add_input_stream::<OrderDeltaVector>();
     let (lines_delta, lines) = circuit.add_input_stream::<LineDeltaVector>();
     let customers = chain_built.then(|| circuit.add_input_stream::<CustomerDeltaVector>());
@@ -234,7 +241,7 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
         let orders_by_node: Stream<_, OrdersByNodeVector> = orders_delta
             .map_index(|(key, columns)| (*key, Tup2::new(columns.0, columns.2.clone())));
 
-        // The chain, shared by `V3` and `V10`: `J = O ⋈ C`, then `ΔW = L ⋈ J`, with `ΔO` by
+        // The chain, shared by `V3`, `V10`, and `V5`: `J = O ⋈ C`, then `ΔW = L ⋈ J`, with `ΔO` by
         // `custkey` and every column of the union.
         let chain: Option<Stream<RootCircuit, OrdZSet<ChainRow>>> =
             customers.as_ref().map(|(customers_delta, _)| {

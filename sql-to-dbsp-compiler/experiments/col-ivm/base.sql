@@ -46,7 +46,7 @@ CREATE TABLE Lineitem (
 );
 
 -- Nation lies outside COL, so it is not in schema.sql, and `base_tables_are_cols_schema` covers
--- only the three tables above. Q10 joins it (and Q5, Q7, Q8 and Q21 will); it is assumed
+-- only the three tables above. Q10 and Q5 join it (and Q7, Q8 and Q21 will); it is assumed
 -- unchanging, so the driver loads it in the first load transaction and refuses a later change.
 -- It carries every dbgen column.
 CREATE TABLE Nation (
@@ -54,4 +54,23 @@ CREATE TABLE Nation (
     n_name VARCHAR NOT NULL,
     n_regionkey BIGINT NOT NULL,
     n_comment VARCHAR NOT NULL
+);
+
+-- Supplier and Region lie outside COL as well, and Q5 joins them (Q7, Q8 and Q21 will join
+-- Supplier). Region is assumed unchanging like Nation; Supplier may change. Both carry every dbgen
+-- column.
+CREATE TABLE Supplier (
+    s_suppkey BIGINT NOT NULL PRIMARY KEY,
+    s_name VARCHAR NOT NULL,
+    s_address VARCHAR NOT NULL,
+    s_nationkey BIGINT NOT NULL,
+    s_phone VARCHAR NOT NULL,
+    s_acctbal DECIMAL(15, 2) NOT NULL,
+    s_comment VARCHAR NOT NULL
+);
+
+CREATE TABLE Region (
+    r_regionkey BIGINT NOT NULL PRIMARY KEY,
+    r_name VARCHAR NOT NULL,
+    r_comment VARCHAR NOT NULL
 );

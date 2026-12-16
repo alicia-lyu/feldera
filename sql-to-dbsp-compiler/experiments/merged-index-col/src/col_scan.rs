@@ -190,18 +190,18 @@ impl CollectedReaders {
         })
     }
 
-    /// The chain's readers, if V3 or V10 is built.
+    /// The chain's readers, if V3, V10, or V5 is built.
     #[cfg(test)]
     pub(crate) fn chain_readers(&self) -> Option<&ChainReaders> {
         self.chain.as_ref()
     }
 
     /// The chain's readers. The circuit is built for the same view set as the collection, so a
-    /// join reads them only if V3 or V10 is built; anything else is a bug.
+    /// join reads them only if V3, V10, or V5 is built; anything else is a bug.
     pub(crate) fn chain(&self) -> &ChainReaders {
         self.chain
             .as_ref()
-            .expect("the chain's readers exist only if V3 or V10 is built")
+            .expect("the chain's readers exist only if V3, V10, or V5 is built")
     }
 
     /// Q4's readers. As [`chain`](Self::chain), they exist only if V4 is built.
@@ -222,9 +222,9 @@ impl CollectedReaders {
     /// What each reader did, under the views that use it: a shared reader's work is shared, so
     /// it is reported once under the names of its consumers, not split by view. Only
     /// `requests_by_view` is split: each built consumer's own requests, before the union. The
-    /// chain is one consumer of `L⁻`, labeled `V3+V10`.
+    /// chain is one consumer of `L⁻`, labeled by its built views (`V3+V10+V5`).
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
-        let chain_label = consumers(views, &[ColView::V3, ColView::V10]);
+        let chain_label = consumers(views, &[ColView::V3, ColView::V10, ColView::V5]);
         let mut counts = Vec::new();
         if let Some(chain) = &self.chain {
             counts.extend(chain.counts(chain_label));
@@ -265,7 +265,10 @@ impl CollectedReaders {
         }
         if !lines_by_view.is_empty() {
             counts.push(NamedReaderCounts::new(
-                consumers(views, &[ColView::V3, ColView::V10, ColView::V12]),
+                consumers(
+                    views,
+                    &[ColView::V3, ColView::V10, ColView::V5, ColView::V12],
+                ),
                 "L-",
                 self.lines_before.counts(),
                 lines_by_view,
@@ -281,7 +284,7 @@ impl CollectedReaders {
 /// The names of the built views among `among`, joined with `+`: `"V12+V4"`. A shared reader is
 /// reported under them.
 pub(crate) fn consumers(views: ViewSet, among: &[ColView]) -> &'static str {
-    const LABELS: [&str; 16] = [
+    const LABELS: [&str; 32] = [
         "",
         "V3",
         "V12",
@@ -298,6 +301,22 @@ pub(crate) fn consumers(views: ViewSet, among: &[ColView]) -> &'static str {
         "V3+V4+V10",
         "V12+V4+V10",
         "V3+V12+V4+V10",
+        "V5",
+        "V3+V5",
+        "V12+V5",
+        "V3+V12+V5",
+        "V4+V5",
+        "V3+V4+V5",
+        "V12+V4+V5",
+        "V3+V12+V4+V5",
+        "V10+V5",
+        "V3+V10+V5",
+        "V12+V10+V5",
+        "V3+V12+V10+V5",
+        "V4+V10+V5",
+        "V3+V4+V10+V5",
+        "V12+V4+V10+V5",
+        "V3+V12+V4+V10+V5",
     ];
     let mask = ColView::ALL
         .iter()

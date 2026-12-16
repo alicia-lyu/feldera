@@ -29,7 +29,7 @@
 //! order's lines, which follow it. A request therefore never has to reach a reader at the
 //! position that made it, so the order among the queries' steps does not matter either.
 //!
-//! The chain (V3 and V10), Q12, and Q4 are the queries so far ([`crate::q3`], [`crate::q12`],
+//! The chain (V3, V10, and V5), Q12, and Q4 are the queries so far ([`crate::q3`], [`crate::q12`],
 //! [`crate::q4`]).
 
 use std::time::{Duration, Instant};

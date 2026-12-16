@@ -1,7 +1,7 @@
 -- View circuit: the same tables without keys, so they compile to Z-set inputs, and the
--- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, and Q10. The
--- tables carry the union of the columns of the views over them (Q3's, Q12's, Q4's, and Q10's), not
--- all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
+-- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, Q10, and Q5.
+-- The tables carry the union of the columns of the views over them (Q3's, Q12's, Q4's, Q10's, and
+-- Q5's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
 -- for deletions.
 CREATE TABLE Customer (
     c_custkey BIGINT NOT NULL,
@@ -25,6 +25,7 @@ CREATE TABLE Orders (
 CREATE TABLE Lineitem (
     l_orderkey BIGINT NOT NULL,
     l_linenumber INTEGER NOT NULL,
+    l_suppkey BIGINT NOT NULL,
     l_extendedprice DECIMAL(15, 2) NOT NULL,
     l_discount DECIMAL(4, 2) NOT NULL,
     l_shipdate DATE NOT NULL,
@@ -34,11 +35,25 @@ CREATE TABLE Lineitem (
     l_returnflag VARCHAR NOT NULL
 );
 
--- Nation lies outside the merged index. Only Q10's view reads it. It is assumed unchanging (TPC-H
--- fixes it at 25 rows): the driver loads it before any order or line and refuses a later change.
+-- Nation lies outside the merged index. The views of Q10 and Q5 read it. It is assumed unchanging
+-- (TPC-H fixes it at 25 rows): the driver loads it before any order or line and refuses a later
+-- change.
 CREATE TABLE Nation (
     n_nationkey BIGINT NOT NULL,
-    n_name VARCHAR NOT NULL
+    n_name VARCHAR NOT NULL,
+    n_regionkey BIGINT NOT NULL
+);
+
+-- Supplier and Region lie outside the merged index too, and only Q5's view reads them. Region is
+-- assumed unchanging like Nation (TPC-H fixes it at 5 rows). Supplier may change.
+CREATE TABLE Supplier (
+    s_suppkey BIGINT NOT NULL,
+    s_nationkey BIGINT NOT NULL
+);
+
+CREATE TABLE Region (
+    r_regionkey BIGINT NOT NULL,
+    r_name VARCHAR NOT NULL
 );
 
 -- Q3 without its predicates (all of them use substitution parameters).
@@ -83,3 +98,19 @@ JOIN Orders AS o ON c.c_custkey = o.o_custkey
 JOIN Lineitem AS l ON l.l_orderkey = o.o_orderkey
 JOIN Nation AS n ON c.c_nationkey = n.n_nationkey
 WHERE l.l_returnflag = 'R';
+
+-- Q5 without its predicates (`r_name` and the `o_orderdate` range use substitution parameters, and
+-- go to the residual query with the grouping on `n_name`): the six-table join of the workbook's
+-- Q5 view. A line joins its supplier on `l_suppkey`, and the supplier must be in the customer's
+-- nation, which joins Nation and Region. Calcite plans a bushy tree, (Orders JOIN Customer) JOIN
+-- ((Supplier JOIN Lineitem) JOIN (Region JOIN Nation)); the reconstructed circuit's plan is
+-- left-deep over the merged index, with Supplier, Nation, and Region joined above a sort boundary.
+CREATE MATERIALIZED VIEW V5 AS
+SELECT c.c_custkey, o.o_orderkey, o.o_orderdate, l.l_linenumber, l.l_extendedprice,
+       l.l_discount, n.n_name, r.r_name
+FROM Customer AS c
+JOIN Orders AS o ON c.c_custkey = o.o_custkey
+JOIN Lineitem AS l ON l.l_orderkey = o.o_orderkey
+JOIN Supplier AS s ON l.l_suppkey = s.s_suppkey AND c.c_nationkey = s.s_nationkey
+JOIN Nation AS n ON s.s_nationkey = n.n_nationkey
+JOIN Region AS r ON n.n_regionkey = r.r_regionkey;
