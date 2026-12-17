@@ -151,7 +151,7 @@
           "count": {"keys": "SELECT COUNT(*) FROM nation JOIN region ON n_regionkey = r_regionkey", "values": "SELECT COUNT(*) FROM nation JOIN region ON n_regionkey = r_regionkey"}
         },
         {
-          "name": "v5_j", "views": ["V5"], "role": "V5 J = Orders join Customer, by (c_nationkey, o_orderkey): V5's own copy of the join that V3 keeps, read by the SLRN delta (J+ from dSLRN)",
+          "name": "v5_j", "views": ["V5"], "role": "V5 J = Orders join Customer, by (c_nationkey, o_orderkey): V5's join of Orders and Customer, keyed for the SLRN join (V3's J is keyed by o_orderkey), read by the SLRN delta (J+ from dSLRN)",
           "found_by": {"circuit": 1, "descriptor": "Plus@join(orders[key=o_custkey; value=o_orderkey,o_orderdate,o_shippriority], customer[key=c_custkey; value=c_mktsegment,c_nationkey])", "occurrence": 2},
           "count": {"keys": "SELECT COUNT(*) FROM orders JOIN customer ON c_custkey = o_custkey", "values": "SELECT COUNT(*) FROM orders JOIN customer ON c_custkey = o_custkey"}
         },

@@ -450,9 +450,9 @@ Calcite plans a bushy tree, `J ⋈ ((S ⋈ L) ⋈ (R ⋈ N))`, with `J = O ⋈ C
 | `SLRN = SL ⋈ RN` | `s_nationkey` | `RN⁺ ← ΔSL`, `SL⁻ ← ΔRN` |
 | `V5 = J ⋈ SLRN` | `(c_nationkey, o_orderkey)` | `SLRN⁺ ← ΔJ`, `J⁻ ← ΔSLRN` |
 
-- **`O ⋈ C` is written twice.** V3's and V5's statements are identical, so the plan holds a second join `J` for V5 (keyed by `(c_nationkey, o_orderkey)`), but the input traces of `O` and `C` by custkey are shared with V3. `trace_inventory.py` tells the two joins apart by `occurrence` in `found_by`.
+- **V5 keeps its own `J` trace.** V5's join with `SLRN` includes the nation equality, so its `J` is keyed by `(c_nationkey, o_orderkey)` and holds V5's columns, while V3's `J` is keyed by `o_orderkey` and holds V3's. They are two traces, not one stored twice, and no index sharing could merge them under this plan. The join operator that computes `O ⋈ C` is emitted twice, but it has no state of its own: its input traces, `O` and `C` by custkey, are shared with V3. The two traces are described alike in `found_by` (the descriptor names the join's inputs, not its key), so `trace_inventory.py` tells them apart by `occurrence`.
 - **Three traces answer only a Nation or Region change** and are left out of size comparisons ([MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)): `R` by `r_regionkey`, `N` by `n_regionkey`, and `SL` by `s_nationkey`; `expected_traces.json` names the term that reads each. Native is compared as if Feldera could declare Nation and Region unchanging.
-- **Shared with V3:** Customer by `c_custkey` (V3's and V5's columns) and Orders by `o_custkey`, the inputs of the two identical `O ⋈ C` joins.
+- **Shared with V3:** Customer by `c_custkey` (V3's and V5's columns) and Orders by `o_custkey`, the inputs of both `O ⋈ C` joins.
 
 ### V5, reconstructed
 
