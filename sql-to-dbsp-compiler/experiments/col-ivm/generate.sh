@@ -112,9 +112,10 @@ generate_circuit() {
   fi
   # The compiler emits redundant conversions, dereferences, and closures in generated Rust
   # (`init(move || Tup0::new())` for V4's unit value), a borrow of `sourceMap` that is dereferenced
-  # again, and an `unwrap` of a literal `Some` (V18's decimal casts).
+  # again, an `unwrap` of a literal `Some` (V18's decimal casts), and a doubled pair of
+  # parentheses (V18's aggregate output).
   # Keep their Clippy allowances scoped to this file so handwritten code remains strict.
-  perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity, clippy::redundant_closure, clippy::needless_borrow, clippy::unnecessary_literal_unwrap)]\n}' "${scratch}/lib.rs"
+  perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity, clippy::redundant_closure, clippy::needless_borrow, clippy::unnecessary_literal_unwrap, clippy::double_parens)]\n}' "${scratch}/lib.rs"
   remember "${crate}/src/lib.rs"
   remember "${crate}/src/stubs.rs"
   mv -- "${scratch}/lib.rs" "${crate}/src/lib.rs"
