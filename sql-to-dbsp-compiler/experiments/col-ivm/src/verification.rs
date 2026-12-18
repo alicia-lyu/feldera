@@ -8,11 +8,12 @@ use std::collections::BTreeSet;
 
 #[cfg(feature = "merged-index")]
 use dbsp::{
-    dynamic::DowncastTrait,
+    algebra::MulByRef,
+    dynamic::{DowncastTrait, DynWeight},
     trace::{BatchReader as DynamicBatchReader, Cursor, WithSnapshot},
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
     utils::{Tup1, Tup2, Tup3, Tup4, Tup5, Tup6, Tup7},
-    DBData, OrdIndexedZSet,
+    DBData, DBWeight, OrdIndexedZSet, OrdWSet, ZWeight,
 };
 #[cfg(feature = "merged-index")]
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -155,6 +156,7 @@ struct ViewStates {
     v4: BTreeMap<Q4Row, i64>,
     v10: BTreeMap<Q10Row, i64>,
     v5: BTreeMap<Q5Row, i64>,
+    v18: BTreeMap<Q18Row, i64>,
 }
 
 impl ViewStates {
@@ -165,6 +167,7 @@ impl ViewStates {
             v4: views::evaluate_built(View::V4, reference, Reference::evaluate_q4),
             v10: views::evaluate_built(View::V10, reference, Reference::evaluate_q10),
             v5: views::evaluate_built(View::V5, reference, Reference::evaluate_q5),
+            v18: views::evaluate_built(View::V18, reference, Reference::evaluate_q18),
         }
     }
 }
@@ -225,6 +228,41 @@ fn snapshot<K: DBData, V: DBData>(rows: Vec<(K, V, i64)>) -> SpineSnapshot<OrdIn
             .collect(),
     );
     TypedBatch::new(batch.into_inner().into_ro_snapshot())
+}
+
+/// A snapshot of a key-only batch weighed by `A` (an aggregate's input integral), with the given
+/// weights.
+#[cfg(feature = "merged-index")]
+fn weighed_keys<K: DBData, A: DBWeight + MulByRef<ZWeight, Output = A>>(
+    rows: Vec<(K, A)>,
+) -> SpineSnapshot<OrdWSet<K, A, DynWeight>> {
+    let batch = OrdWSet::<K, A, DynWeight>::from_keys(
+        (),
+        rows.into_iter()
+            .map(|(key, weight)| Tup2(key, weight))
+            .collect(),
+    );
+    TypedBatch::new(batch.into_inner().into_ro_snapshot())
+}
+
+/// The keys of a key-only batch with their weights, as `weighed_keys` builds it.
+#[cfg(feature = "merged-index")]
+fn weighed_key_tuples<K: DBData, A: DBWeight>(
+    snapshot: &SpineSnapshot<OrdWSet<K, A, DynWeight>>,
+) -> Vec<(K, A)> {
+    let mut cursor = snapshot.inner().cursor();
+    let mut rows = Vec::new();
+    while cursor.key_valid() {
+        while cursor.val_valid() {
+            rows.push((
+                cursor.key().downcast_checked::<K>().clone(),
+                cursor.weight().downcast_checked::<A>().clone(),
+            ));
+            cursor.step_val();
+        }
+        cursor.step_key();
+    }
+    rows
 }
 
 #[cfg(feature = "merged-index")]
@@ -378,6 +416,9 @@ fn check_collected_readers(
     }
     if View::V5.is_built() {
         check_q5_readers(q3, &old, &new)?;
+    }
+    if View::V18.is_built() {
+        check_q18_readers(q3, &old, &new)?;
     }
     Ok(())
 }
@@ -658,6 +699,12 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
     };
     let (late_before, late_after) = (late_counts(old), late_counts(new));
 
+    let late_counts_delta = weighed_keys(
+        late_delta_nodes
+            .iter()
+            .map(|(c, o)| (Tup2(*c, *o), 1))
+            .collect(),
+    );
     let late_delta = snapshot(
         late_delta_nodes
             .iter()
@@ -683,12 +730,12 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
         .filter_map(|node| {
             late_after
                 .get(node)
-                .map(|count| (Tup2(node.0, node.1), (), *count))
+                .map(|count| (Tup2(node.0, node.1), *count))
         })
         .collect();
     assert_eq!(
-        tuples(
-            &q3.q4_late_line_counts_after(&late_delta)
+        weighed_key_tuples(
+            &q3.q4_late_line_counts_after(&late_counts_delta)
                 .map_err(anyhow::Error::msg)?
         ),
         expected_counts
@@ -723,6 +770,120 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
     assert_eq!(
         tuples(
             &q3.q4_late_orders_before(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_before
+    );
+    Ok(())
+}
+
+/// Q18's two readers against brute force over the two index states. `S⁺` is read at the nodes of
+/// the lines of `ΔL` (every line takes part), and `Q⁻` at the nodes of `ΔL` and of `ΔJ`, the
+/// orders whose row of `J = O ⋈ C` differs in any column the chain carries.
+#[cfg(feature = "merged-index")]
+fn check_q18_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    let quantity_sum = |hundredths: i64| -> Result<SqlDecimal<38, 2>> {
+        SqlDecimal::new(i128::from(hundredths), 2).context("invalid quantity sum")
+    };
+    let nodes_of_delta_lines = differing_nodes(&old.lines, &new.lines, |(c, o, _)| (*c, *o));
+    // `J`'s row of each order, in every column of the chain's union: the customer's, then the
+    // order's.
+    let joined_rows = |state: &IndexState| -> BTreeMap<(i64, i64), _> {
+        state
+            .orders
+            .iter()
+            .filter_map(|((c, o), order)| {
+                state.customers.get(c).map(|customer| {
+                    (
+                        (*c, *o),
+                        (
+                            customer.clone(),
+                            order.date.clone(),
+                            order.ship_priority,
+                            order.total_price_cents,
+                        ),
+                    )
+                })
+            })
+            .collect()
+    };
+    let nodes_of_delta_joined = differing_nodes(&joined_rows(old), &joined_rows(new), |node| *node);
+    let nodes_read_before: BTreeSet<(i64, i64)> = nodes_of_delta_lines
+        .union(&nodes_of_delta_joined)
+        .copied()
+        .collect();
+    // The lines of each order: their count and the sum of their quantities.
+    let totals = |state: &IndexState| {
+        let mut totals: BTreeMap<(i64, i64), (i64, i64)> = BTreeMap::new();
+        for ((c, o, _), line) in &state.lines {
+            let total = totals.entry((*c, *o)).or_default();
+            total.0 += line.quantity_hundredths;
+            total.1 += 1;
+        }
+        totals
+    };
+    let (totals_before, totals_after) = (totals(old), totals(new));
+
+    let lines_delta = weighed_keys(
+        nodes_of_delta_lines
+            .iter()
+            .map(|(c, o)| (Tup2(*c, *o), Tup3(quantity_sum(0).unwrap(), 1, 1)))
+            .collect(),
+    );
+    let joined_delta = snapshot(
+        nodes_read_before
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    Tup2(
+                        Tup7(
+                            SqlString::from(""),
+                            SqlString::from(""),
+                            SqlString::from(""),
+                            0_i64,
+                            SqlString::from(""),
+                            decimal(0).unwrap(),
+                            SqlString::from(""),
+                        ),
+                        Tup3(Date::from_days(0), 0, decimal(0).unwrap()),
+                    ),
+                    1,
+                )
+            })
+            .collect(),
+    );
+
+    // S⁺: each order's total after the change, at the nodes of `ΔL`: its sum and its line count
+    // twice, native's weight for a linear sum.
+    let mut expected_after = Vec::new();
+    for node in &nodes_of_delta_lines {
+        if let Some((hundredths, count)) = totals_after.get(node) {
+            expected_after.push((
+                Tup2(node.0, node.1),
+                Tup3(quantity_sum(*hundredths)?, *count, *count),
+            ));
+        }
+    }
+    assert_eq!(
+        weighed_key_tuples(
+            &q3.q18_sums_after(&lines_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_after
+    );
+
+    // Q⁻: the sums before the change of the orders that had a line, at the nodes of both
+    // requests.
+    let mut expected_before = Vec::new();
+    for node in &nodes_read_before {
+        if let Some((hundredths, _)) = totals_before.get(node) {
+            expected_before.push((Tup2(node.0, node.1), quantity_sum(*hundredths)?, 1));
+        }
+    }
+    assert_eq!(
+        tuples(
+            &q3.q18_sums_before(&joined_delta)
                 .map_err(anyhow::Error::msg)?
         ),
         expected_before
@@ -1180,6 +1341,12 @@ fn verify_output(
             verify_view(catalog, "V5", &before.v5, &after.v5, name)?,
         );
     }
+    if View::V18.is_built() {
+        entry.insert(
+            "V18".into(),
+            verify_view(catalog, "V18", &before.v18, &after.v18, name)?,
+        );
+    }
     Ok(Value::Object(entry))
 }
 
@@ -1347,6 +1514,7 @@ fn replay_with_image(
         assert_eq!(reached.v4, after_view.v4, "{name}: fixture state of V4");
         assert_eq!(reached.v10, after_view.v10, "{name}: fixture state of V10");
         assert_eq!(reached.v5, after_view.v5, "{name}: fixture state of V5");
+        assert_eq!(reached.v18, after_view.v18, "{name}: fixture state of V18");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1666,7 +1834,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 51);
+    assert_eq!(transcript.len(), 64);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -1992,6 +2160,79 @@ fn v5_is_populated_and_follows_suppliers_customers_and_orders() -> Result<()> {
     Ok(())
 }
 
+/// `V18` is not empty, in either set of fixtures, and follows Q18's rule: an order is one row with
+/// the sum of its lines' quantities, which a line that arrives, goes, or changes quantity replaces
+/// (and a sum-preserving change leaves alone), and a changed customer name, total price or owner
+/// replaces too.
+#[test]
+fn v18_is_populated_and_follows_the_sum_of_each_orders_quantities() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V18"]["view"].as_array().unwrap().is_empty()),
+            "V18 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V18", "delta");
+    // The delta's rows of order 500 or 501 as `(customer, order, sum, weight)`.
+    let rows = |name| -> Vec<(i64, i64, i64, i64)> {
+        let mut rows: Vec<_> = delta(name)
+            .iter()
+            .map(|row| {
+                (
+                    row[0]["customer_key"].as_i64().unwrap(),
+                    row[0]["order_key"].as_i64().unwrap(),
+                    row[0]["sum_quantity_hundredths"].as_i64().unwrap(),
+                    row[1].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+
+    assert!(delta("q18-customers-arrive").is_empty());
+    assert_eq!(rows("q18-order-arrives"), [(7, 500, 800, 1)]);
+    assert_eq!(
+        rows("q18-line-arrives"),
+        [(7, 500, 800, -1), (7, 500, 1_050, 1)]
+    );
+    assert_eq!(
+        rows("q18-line-quantity-changes"),
+        [(7, 500, 1_050, -1), (7, 500, 1_450, 1)]
+    );
+    assert!(delta("q18-sum-preserving-change").is_empty());
+    assert_eq!(
+        rows("q18-line-deleted"),
+        [(7, 500, 1_200, 1), (7, 500, 1_450, -1)]
+    );
+    assert_eq!(
+        rows("q18-total-price-changes"),
+        [(7, 500, 1_200, -1), (7, 500, 1_200, 1)]
+    );
+    // The same sum in a new row: the customer's name and the order's price are columns of V18.
+    for name in ["q18-total-price-changes", "q18-customer-renamed"] {
+        let delta = delta(name);
+        assert_eq!(delta.len(), 2, "{name}");
+        assert_ne!(delta[0][0], delta[1][0], "{name}");
+    }
+    assert_eq!(
+        rows("q18-order-moves"),
+        [(7, 500, 1_200, -1), (8, 500, 1_200, 1)]
+    );
+    // An order with no line is no row: it appears with its first line and leaves with its last.
+    assert_eq!(rows("q18-single-line-order-arrives"), [(8, 501, 700, 1)]);
+    assert_eq!(rows("q18-last-line-removed"), [(8, 501, 700, -1)]);
+    assert_eq!(
+        rows("q18-order-deleted-with-its-lines"),
+        [(8, 500, 1_200, -1)]
+    );
+    Ok(())
+}
+
 /// `line` with the return flag `R`, which Q10's predicate keeps.
 fn returned(order_key: i64, number: i32) -> Line {
     Line {
@@ -2014,6 +2255,14 @@ fn renamed_customer(key: i64, segment: &str) -> Customer {
         name: "renamed".into(),
         address: "elsewhere".into(),
         ..customer(key, segment)
+    }
+}
+
+/// `line` of another quantity (in hundredths), which only Q18 reads.
+fn with_quantity(order_key: i64, number: i32, quantity_hundredths: i64) -> Line {
+    Line {
+        quantity_hundredths,
+        ..line(order_key, number)
     }
 }
 
@@ -2587,6 +2836,194 @@ fn general_fixtures() -> Vec<Fixture> {
                     ),
                 ],
                 lines: vec![(supplied(401, 2, 7706), true)],
+                ..Change::default()
+            },
+            true,
+        ),
+        // Q18's rule, on a new order 500 of customer 7: a row for each order that has a line,
+        // with the sum of its quantities. Customers 7 and 8 arrive.
+        (
+            "q18-customers-arrive",
+            Change {
+                customers: vec![
+                    (customer(7, "BUILDING"), true),
+                    (customer(8, "BUILDING"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order arrives with two lines: one row, with their sum (800).
+        (
+            "q18-order-arrives",
+            Change {
+                orders: vec![(order(500, 7), true)],
+                lines: vec![
+                    (with_quantity(500, 1, 300), true),
+                    (with_quantity(500, 2, 500), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line arrives: the row's sum changes (1050).
+        (
+            "q18-line-arrives",
+            Change {
+                lines: vec![(with_quantity(500, 3, 250), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line changes its quantity: the sum changes (1450).
+        (
+            "q18-line-quantity-changes",
+            Change {
+                lines: vec![
+                    (with_quantity(500, 2, 500), false),
+                    (with_quantity(500, 2, 900), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Two lines change quantity and the sum stays (1450): the view does not change.
+        (
+            "q18-sum-preserving-change",
+            Change {
+                lines: vec![
+                    (with_quantity(500, 1, 300), false),
+                    (with_quantity(500, 1, 400), true),
+                    (with_quantity(500, 2, 900), false),
+                    (with_quantity(500, 2, 800), true),
+                ],
+                ..Change::default()
+            },
+            true,
+        ),
+        // A line goes: the sum changes (1200).
+        (
+            "q18-line-deleted",
+            Change {
+                lines: vec![(with_quantity(500, 3, 250), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order's total price changes, with its lines unchanged.
+        (
+            "q18-total-price-changes",
+            Change {
+                orders: vec![
+                    (order(500, 7), false),
+                    (
+                        Order {
+                            total_price_cents: 99_900,
+                            ..order(500, 7)
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The customer's name changes: the order's row is replaced.
+        (
+            "q18-customer-renamed",
+            Change {
+                customers: vec![
+                    (customer(7, "BUILDING"), false),
+                    (renamed_customer(7, "BUILDING"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order moves to customer 8, with its lines in place.
+        (
+            "q18-order-moves",
+            Change {
+                orders: vec![
+                    (
+                        Order {
+                            total_price_cents: 99_900,
+                            ..order(500, 7)
+                        },
+                        false,
+                    ),
+                    (
+                        Order {
+                            total_price_cents: 99_900,
+                            ..order(500, 8)
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // An order of one line, then its last line goes: the row leaves with it.
+        (
+            "q18-single-line-order-arrives",
+            Change {
+                orders: vec![(order(501, 8), true)],
+                lines: vec![(with_quantity(501, 1, 700), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q18-last-line-removed",
+            Change {
+                lines: vec![(with_quantity(501, 1, 700), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order is deleted with its lines.
+        (
+            "q18-order-deleted-with-its-lines",
+            Change {
+                orders: vec![(
+                    Order {
+                        total_price_cents: 99_900,
+                        ..order(500, 8)
+                    },
+                    false,
+                )],
+                lines: vec![
+                    (with_quantity(500, 1, 400), false),
+                    (with_quantity(500, 2, 800), false),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Several changes in one transaction of several steps: a line arrives for the order of
+        // one line, and its customer is renamed and its price changes.
+        (
+            "q18-mixed",
+            Change {
+                orders: vec![
+                    (order(501, 8), false),
+                    (
+                        Order {
+                            total_price_cents: 5_500,
+                            ..order(501, 8)
+                        },
+                        true,
+                    ),
+                ],
+                customers: vec![
+                    (customer(8, "BUILDING"), false),
+                    (renamed_customer(8, "BUILDING"), true),
+                ],
+                lines: vec![
+                    (with_quantity(501, 1, 100), true),
+                    (with_quantity(501, 2, 200), true),
+                ],
                 ..Change::default()
             },
             true,

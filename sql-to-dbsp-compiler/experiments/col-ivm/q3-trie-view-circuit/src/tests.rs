@@ -1,7 +1,7 @@
 //! The circuit against a brute-force join, over transactions that the generated circuit's
 //! RF1/RF2-only readers could not take: a customer replaced, an order moved to another
 //! customer with its lines, and lines added to and removed from existing orders. Each
-//! transaction checks `V3`, `V12`, `V4`, `V10` and `V5`: a line passes Q12's predicate, and is
+//! transaction checks `V3`, `V12`, `V4`, `V10`, `V5` and `V18`: a line passes Q12's predicate, and is
 //! late for Q4, if its line number is odd. `V10` is checked in the tests that give lines a return
 //! flag and customers a nation, and `V5` in the tests that also load suppliers and regions (the
 //! others leave those at their placeholders, so the two views stay empty there).
@@ -17,7 +17,7 @@ use dbsp::{
         SpineSnapshot,
     },
     typed_batch::BatchReader,
-    utils::{Tup1, Tup2, Tup3, Tup5, Tup8, Tup9},
+    utils::{Tup1, Tup2, Tup3, Tup5, Tup7, Tup8, Tup9},
     DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -29,7 +29,8 @@ use merged_index_col::{
 
 use super::{
     view, NationVector, OffTrieDeltas, RegionVector, SupplierVector, TrieInputs, Tup12, ViewTuple,
-    ViewTuple10, ViewTuple12, ViewTuple4, ViewTuple5, STORED_W_REGION, TRIE_PIPELINE_REGION,
+    ViewTuple10, ViewTuple12, ViewTuple18, ViewTuple4, ViewTuple5, STORED_W_REGION,
+    TRIE_PIPELINE_REGION,
 };
 
 type Row = (Key, Payload, i64);
@@ -89,6 +90,51 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
             l_extendedprice: SqlDecimal::new(price, 2).unwrap(),
             l_discount: SqlDecimal::new(4, 2).unwrap(),
             ..merged_index_col::placeholder::lineitem()
+        }),
+        weight,
+    )
+}
+
+/// A customer of `V18`'s tests: with a name.
+fn named_customer(custkey: i64, name: &str, weight: i64) -> Row {
+    customer_in(custkey, name, 0, weight)
+}
+
+/// A decimal in hundredths. It prints without trailing zeros (`8` or `2.5`).
+fn hundredths_of(decimal: &SqlDecimal<15, 2>) -> i128 {
+    let text = decimal.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let fraction = format!("{fraction:0<2}");
+    whole.parse::<i128>().unwrap() * 100 + fraction.parse::<i128>().unwrap()
+}
+
+/// An order of `V18`'s tests: `order`, with a total price (in hundredths).
+fn priced_order(custkey: i64, orderkey: i64, total_price: i128, weight: i64) -> Row {
+    let (key, payload, weight) = order(custkey, orderkey, 5, weight);
+    let Payload::OrdersByCustkeyOrderkey(payload) = payload else {
+        unreachable!("`order` builds an order")
+    };
+    (
+        key,
+        Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
+            o_totalprice: SqlDecimal::new(total_price, 2).unwrap(),
+            ..payload
+        }),
+        weight,
+    )
+}
+
+/// A line of `V18`'s tests: `line`, with a quantity (in hundredths).
+fn quantified(custkey: i64, orderkey: i64, linenumber: i32, quantity: i128, weight: i64) -> Row {
+    let (key, payload, weight) = line(custkey, orderkey, linenumber, 100, weight);
+    let Payload::LineitemByCustkeyOrderkeyLinenumber(payload) = payload else {
+        unreachable!("`line` builds a line")
+    };
+    (
+        key,
+        Payload::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberPayload {
+            l_quantity: SqlDecimal::new(quantity, 2).unwrap(),
+            ..payload
         }),
         weight,
     )
@@ -394,6 +440,62 @@ impl Model {
 }
 
 impl Model {
+    /// `V18`: each order that has a customer and a line, by `(custkey, name, orderkey, orderdate,
+    /// totalprice, sum, sum)`, where the sum is the order's quantity. Weights multiply, as the
+    /// native plan's join does: each line adds its quantity to the order's sum.
+    fn view18(&self) -> BTreeMap<ViewTuple18, i64> {
+        let mut sums: BTreeMap<(i64, i64), (i128, i64)> = BTreeMap::new();
+        for ((key, payload), weight) in &self.index {
+            if let (
+                Key::LineitemByCustkeyOrderkeyLinenumber(l),
+                Payload::LineitemByCustkeyOrderkeyLinenumber(lp),
+            ) = (key, payload)
+            {
+                let sum = sums.entry((l.custkey, l.orderkey)).or_default();
+                let hundredths = hundredths_of(&lp.l_quantity);
+                sum.0 += i128::from(*weight) * hundredths;
+                sum.1 += weight;
+            }
+        }
+        let mut customers = BTreeMap::new();
+        for ((key, payload), weight) in &self.index {
+            if let (Key::CustomerByCustkey(c), Payload::CustomerByCustkey(cp)) = (key, payload) {
+                customers.insert(c.custkey, (cp.c_name.clone(), *weight));
+            }
+        }
+        let mut result = BTreeMap::new();
+        for ((key, payload), weight) in &self.index {
+            let (Key::OrdersByCustkeyOrderkey(o), Payload::OrdersByCustkeyOrderkey(op)) =
+                (key, payload)
+            else {
+                continue;
+            };
+            let (Some((name, customer_weight)), Some((sum, count))) = (
+                customers.get(&o.custkey),
+                sums.get(&(o.custkey, o.orderkey)),
+            ) else {
+                continue;
+            };
+            if *count == 0 {
+                continue;
+            }
+            let sum = SqlDecimal::new(*sum, 2).unwrap();
+            *result
+                .entry(Tup7::new(
+                    o.custkey,
+                    name.clone(),
+                    o.orderkey,
+                    op.o_orderdate,
+                    op.o_totalprice,
+                    sum,
+                    sum,
+                ))
+                .or_default() += weight * customer_weight;
+        }
+        result.retain(|_, weight| *weight != 0);
+        result
+    }
+
     /// `V4`: each order that has a late line, by `(orderkey, orderdate, priority)`. A line is
     /// late if it was committed before it was received: the odd lines.
     fn view4(&self) -> BTreeMap<ViewTuple4, i64> {
@@ -554,7 +656,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
     state.enable_contract_check();
     let build_state = state.clone();
     #[allow(clippy::type_complexity)]
-    let (mut circuit, (inputs, output, output12, output4, output10, output5)): (
+    let (mut circuit, (inputs, output, output12, output4, output10, output5, output18)): (
         _,
         (
             TrieInputs,
@@ -563,6 +665,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             OutputHandle<OrdZSet<ViewTuple4>>,
             OutputHandle<OrdZSet<ViewTuple10>>,
             OutputHandle<OrdZSet<ViewTuple5>>,
+            OutputHandle<OrdZSet<ViewTuple18>>,
         ),
     ) = Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
         let (inputs, views) = view(circuit, build_state.clone());
@@ -573,6 +676,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             views.v4.expect("the tests build every view").output(),
             views.v10.expect("the tests build every view").output(),
             views.v5.expect("the tests build every view").output(),
+            views.v18.expect("the tests build every view").output(),
         ))
     })
     .unwrap();
@@ -585,21 +689,23 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
     let mut runs: Vec<Arc<MergedIndexBatch>> = Vec::new();
     let mut model = Model::default();
     for (number, (rows, off_trie)) in transactions.into_iter().enumerate() {
-        let (before, before12, before4, before10, before5) = (
+        let (before, before12, before4, before10, before5, before18) = (
             model.view(),
             model.view12(),
             model.view4(),
             model.view10(),
             model.view5(),
+            model.view18(),
         );
         model.apply(&rows);
         model.apply_off_trie(&off_trie);
-        let (after, after12, after4, after10, after5) = (
+        let (after, after12, after4, after10, after5, after18) = (
             model.view(),
             model.view12(),
             model.view4(),
             model.view10(),
             model.view5(),
+            model.view18(),
         );
 
         let old = SpineSnapshot::with_batches(&factories, runs.clone());
@@ -635,6 +741,11 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             rows_of(&output5.consolidate()),
             difference(&before5, &after5),
             "transaction {number}: V5"
+        );
+        assert_eq!(
+            rows_of(&output18.consolidate()),
+            difference(&before18, &after18),
+            "transaction {number}: V18"
         );
     }
 }
@@ -746,6 +857,81 @@ fn v4_follows_the_first_and_the_last_late_line() {
     assert_eq!(model.view4().len(), 1, "one late line is left");
     model.apply(&transactions[4]);
     assert!(model.view4().is_empty(), "the last late line is gone");
+}
+
+/// `V18` has a row for each order with a line, whose sum follows the lines' quantities, and whose
+/// other columns follow the customer's name and the order's total price; a sum-preserving change
+/// leaves the view alone.
+#[test]
+fn v18_follows_quantities_prices_names_and_owners() {
+    let transactions = vec![
+        // An order with no line is no row.
+        vec![
+            named_customer(1, "ann", 1),
+            named_customer(2, "bob", 1),
+            priced_order(1, 10, 5_000, 1),
+        ],
+        vec![quantified(1, 10, 1, 300, 1), quantified(1, 10, 2, 500, 1)],
+        // A line arrives, and one changes quantity.
+        vec![
+            quantified(1, 10, 3, 250, 1),
+            quantified(1, 10, 2, 500, -1),
+            quantified(1, 10, 2, 900, 1),
+        ],
+        // Two lines change and the sum stays.
+        vec![
+            quantified(1, 10, 1, 300, -1),
+            quantified(1, 10, 1, 400, 1),
+            quantified(1, 10, 2, 900, -1),
+            quantified(1, 10, 2, 800, 1),
+        ],
+        // The price changes, and the customer is renamed.
+        vec![
+            priced_order(1, 10, 5_000, -1),
+            priced_order(1, 10, 7_000, 1),
+        ],
+        vec![named_customer(1, "ann", -1), named_customer(1, "anne", 1)],
+        // The order moves to customer 2 with its lines.
+        vec![
+            priced_order(1, 10, 7_000, -1),
+            priced_order(2, 10, 7_000, 1),
+            quantified(1, 10, 1, 400, -1),
+            quantified(2, 10, 1, 400, 1),
+            quantified(1, 10, 2, 800, -1),
+            quantified(2, 10, 2, 800, 1),
+            quantified(1, 10, 3, 250, -1),
+            quantified(2, 10, 3, 250, 1),
+        ],
+        // The last line goes, then the order.
+        vec![
+            quantified(2, 10, 1, 400, -1),
+            quantified(2, 10, 2, 800, -1),
+            quantified(2, 10, 3, 250, -1),
+        ],
+        vec![priced_order(2, 10, 7_000, -1)],
+    ];
+    check(transactions.clone());
+    let mut model = Model::default();
+    model.apply(&transactions[0]);
+    assert!(model.view18().is_empty(), "an order with no line is no row");
+    model.apply(&transactions[1]);
+    assert_eq!(model.view18().len(), 1);
+    model.apply(&transactions[2]);
+    model.apply(&transactions[3]);
+    let sums: Vec<_> = model.view18().keys().map(|row| (row.5, row.6)).collect();
+    assert_eq!(
+        sums,
+        [(
+            SqlDecimal::new(1_450, 2).unwrap(),
+            SqlDecimal::new(1_450, 2).unwrap()
+        )]
+    );
+    for transaction in &transactions[4..7] {
+        model.apply(transaction);
+        assert_eq!(model.view18().len(), 1);
+    }
+    model.apply(&transactions[7]);
+    assert!(model.view18().is_empty(), "the last line is gone");
 }
 
 /// The transactions of the `V10` tests. Nation 5 is BRAZIL and nation 6 is PERU. Order 10 is
@@ -1097,6 +1283,6 @@ fn the_graph_holds_one_trace_of_w_s() {
     // Nation's and Region's integrals are stock `integrate`s above the boundary, and Nation's is
     // shared by `V10` and `V5`.
     assert_eq!(named("integrate").len(), 2);
-    // Four snapshot-reader joins are the pipeline's.
-    assert_eq!(graph.matches("join_with_snapshot_readers").count(), 4);
+    // Five snapshot-reader joins are the pipeline's: the chain's two, `V12`'s, `V4`'s and `V18`'s.
+    assert_eq!(graph.matches("join_with_snapshot_readers").count(), 5);
 }

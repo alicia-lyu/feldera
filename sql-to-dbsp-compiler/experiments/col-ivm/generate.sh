@@ -8,7 +8,7 @@
 # `--views LIST` (comma-separated, such as V3,V12) generates the view circuit with only those of
 # q3.sql's views (no flag: all). The program is built with a chosen set of views in both modes
 # (decision of 2026-12-14): this is the native side, and the driver's Cargo features `view-v3`,
-# `view-v12`, `view-v4`, `view-v10` and `view-v5` are the other. The generated crate records its set as
+# `view-v12`, `view-v4`, `view-v10`, `view-v5` and `view-v18` are the other. The generated crate records its set as
 # `pub const VIEWS`, which the driver checks at compile time. `views.py` does the filtering.
 set -euo pipefail
 

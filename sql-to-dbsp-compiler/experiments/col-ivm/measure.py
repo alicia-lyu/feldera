@@ -116,8 +116,15 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # and Region tables. Native's view circuit gains V5's plan (eight traces); the reconstructed
 # circuit gains the stored `W`, Supplier's trace, and Region's integral above its sort boundary,
 # and Nation's integral serves V10 and V5: both modes' images are invalid at 31 (the base
-# circuit's tables changed, so a checkpoint of version 30 does not restore).
-MEASUREMENT_VERSION = 31
+# circuit's tables changed, so a checkpoint of version 30 does not restore). 32 adds Q18's view
+# `V18` as the sixth view (decided 2026-12-18): one row per order with the customer's and the
+# order's columns and the sum of the order's quantities. `views_ms` covers six views, and
+# `reader_counts` gains V18's two readers (`S+`, `Q-`). Orders gains `o_totalprice` and Lineitem
+# `l_quantity` in the view circuits' tables, so both circuits' input records widen and the chain's
+# rows carry the two columns. Native's view circuit gains V18's plan (two aggregates over
+# Lineitem); the reconstructed circuit reads the aggregate's input from the index, as V4's does:
+# both modes' images are invalid at 32 (the tables changed, and the index crate's sources too).
+MEASUREMENT_VERSION = 32
 # The base files a load reads, in the driver's flag order. Nation, Supplier and Region lie outside
 # COL: a build with V10 needs Nation, one with V5 needs all three, and a build with neither may
 # omit them (`OFF_TRIE_INPUTS`).

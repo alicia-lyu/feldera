@@ -1,7 +1,7 @@
 -- View circuit: the same tables without keys, so they compile to Z-set inputs, and the
--- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, Q10, and Q5.
--- The tables carry the union of the columns of the views over them (Q3's, Q12's, Q4's, Q10's, and
--- Q5's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
+-- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, Q10, Q5, and
+-- Q18. The tables carry the union of the columns of the views over them (Q3's, Q12's, Q4's, Q10's,
+-- Q5's, and Q18's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
 -- for deletions.
 CREATE TABLE Customer (
     c_custkey BIGINT NOT NULL,
@@ -18,6 +18,7 @@ CREATE TABLE Orders (
     o_orderkey BIGINT NOT NULL,
     o_custkey BIGINT NOT NULL,
     o_orderdate DATE NOT NULL,
+    o_totalprice DECIMAL(15, 2) NOT NULL,
     o_orderpriority VARCHAR NOT NULL,
     o_shippriority INTEGER NOT NULL
 );
@@ -26,6 +27,7 @@ CREATE TABLE Lineitem (
     l_orderkey BIGINT NOT NULL,
     l_linenumber INTEGER NOT NULL,
     l_suppkey BIGINT NOT NULL,
+    l_quantity DECIMAL(15, 2) NOT NULL,
     l_extendedprice DECIMAL(15, 2) NOT NULL,
     l_discount DECIMAL(4, 2) NOT NULL,
     l_shipdate DATE NOT NULL,
@@ -114,3 +116,20 @@ JOIN Lineitem AS l ON l.l_orderkey = o.o_orderkey
 JOIN Supplier AS s ON l.l_suppkey = s.s_suppkey AND c.c_nationkey = s.s_nationkey
 JOIN Nation AS n ON s.s_nationkey = n.n_nationkey
 JOIN Region AS r ON n.n_regionkey = r.r_regionkey;
+
+-- Q18 without its predicate and its limit (`sum(l_quantity) > 300` has a substitution parameter,
+-- and the top 100 is the residual query's): the workbook's view, one row per order with the
+-- customer's and the order's columns and the sum of the order's quantities. Calcite plans two
+-- aggregates over `Lineitem`, one for the `IN` subquery's group and one for the `GROUP BY`, and
+-- joins Lineitem, Orders, Customer, and the first aggregate; the two sums are equal, and the
+-- reconstructed circuit computes one.
+CREATE MATERIALIZED VIEW V18 AS
+SELECT c_custkey, c_name, o_orderkey, o_orderdate, o_totalprice,
+       SUM(l_quantity) AS sum_quantity, order_quantity
+FROM Customer
+JOIN Orders ON c_custkey = o_custkey
+JOIN Lineitem ON o_orderkey = l_orderkey
+JOIN (SELECT l_orderkey AS q_orderkey, SUM(l_quantity) AS order_quantity
+      FROM Lineitem
+      GROUP BY l_orderkey) AS order_sum ON q_orderkey = o_orderkey
+GROUP BY c_custkey, c_name, o_orderkey, o_orderdate, o_totalprice, order_quantity;

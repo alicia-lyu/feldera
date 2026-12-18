@@ -341,10 +341,11 @@ impl Order {
     }
 
     /// The row of the view circuit's `Orders` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, Q4, and Q10.
+    /// Q12, Q4, Q10, and Q18.
     pub fn view_json(&self) -> Value {
         json!({"o_orderkey": self.key, "o_custkey": self.customer_key,
-            "o_orderdate": self.date, "o_orderpriority": self.priority,
+            "o_orderdate": self.date, "o_totalprice": decimal_string(self.total_price_cents),
+            "o_orderpriority": self.priority,
             "o_shippriority": self.ship_priority})
     }
 
@@ -395,10 +396,11 @@ impl Line {
     }
 
     /// The row of the view circuit's `Lineitem` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, Q4, Q10, and Q5.
+    /// Q12, Q4, Q10, Q5, and Q18.
     pub fn view_json(&self) -> Value {
         json!({"l_orderkey": self.order_key, "l_linenumber": self.number,
             "l_suppkey": self.supplier_key,
+            "l_quantity": decimal_string(self.quantity_hundredths),
             "l_extendedprice": decimal_string(self.price_cents),
             "l_discount": decimal_string(self.discount_hundredths),
             "l_shipdate": self.ship_date, "l_commitdate": self.commit_date,
@@ -675,7 +677,8 @@ mod tests {
                 "o_orderdate",
                 "o_orderkey",
                 "o_orderpriority",
-                "o_shippriority"
+                "o_shippriority",
+                "o_totalprice"
             ]
         );
         assert_eq!(
@@ -686,6 +689,7 @@ mod tests {
                 "l_extendedprice",
                 "l_linenumber",
                 "l_orderkey",
+                "l_quantity",
                 "l_receiptdate",
                 "l_returnflag",
                 "l_shipdate",

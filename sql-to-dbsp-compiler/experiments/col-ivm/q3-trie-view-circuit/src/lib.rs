@@ -72,9 +72,15 @@
 //! re-indexings and the joins with the tables outside the index, are built outside the region,
 //! above the sort boundary.
 //!
+//! The same circuit maintains Q18's view `V18 = Customer ⋈ Orders ⋈ Lineitem ⋈ (per-order sum of
+//! quantities)` (`merged_index_col::q18`): one sum per order, `ΔV18 = ΔQ ⋈ J⁺ + Q⁻ ⋈ ΔJ`, whose
+//! output projects the one sum into the two columns of the native plan's two equal sums. It reads
+//! the chain's `J = O ⋈ C` and no `W`. `V18`'s columns and JSON match the generated circuit's
+//! (`q3.sql`).
+//!
 //! The circuit maintains a build-time set of these views ([`VIEWS`], user decision of 2026-12-14),
-//! selected by the Cargo features `view-v3`, `view-v12`, `view-v4`, `view-v10` and `view-v5` (all
-//! on by default). A view outside the set has no input handle, no join and no catalog entry, and
+//! selected by the Cargo features `view-v3`, `view-v12`, `view-v4`, `view-v10`, `view-v5` and `view-v18`
+//! (all on by default). A view outside the set has no input handle, no join and no catalog entry, and
 //! the state the circuit is built with ([`ColViews`]) must scan the same set. All the code
 //! compiles under every set; the features decide only which views [`view`] builds.
 //!
@@ -82,7 +88,7 @@
 
 use dbsp::{
     circuit::{Circuit, RootCircuit},
-    utils::{Tup1, Tup2, Tup3, Tup5, Tup7, Tup8, Tup9},
+    utils::{Tup1, Tup2, Tup3, Tup4, Tup5, Tup7, Tup8, Tup9},
     Error, InputHandle, OrdIndexedZSet, OrdZSet, Stream,
 };
 use dbsp_adapters::Catalog;
@@ -93,7 +99,7 @@ use merged_index_col::{
     col_deltas::{line_row, CustomerDeltaVector, LineDeltaVector, OrderDeltaVector},
     col_scan::{LinesByNodeVector, OrdersByNodeVector},
     col_views::{ColView, ColViews, Collection, ViewSet},
-    q10, q12,
+    q10, q12, q18,
     q3::{
         join_lineitems_orders, join_orders_customers, line_gate, ChainRow, OrdersByCustkeyVector,
     },
@@ -105,11 +111,12 @@ use merged_index_col::{
     feature = "view-v12",
     feature = "view-v4",
     feature = "view-v10",
-    feature = "view-v5"
+    feature = "view-v5",
+    feature = "view-v18"
 )))]
 compile_error!(
-    "the circuit maintains at least one view: enable `view-v3`, `view-v12`, `view-v4`, `view-v10` \
-     or `view-v5`"
+    "the circuit maintains at least one view: enable `view-v3`, `view-v12`, `view-v4`, `view-v10`, \
+     `view-v5` or `view-v18`"
 );
 
 // The row of `V10` and of the pipeline's output has twelve columns, past the tuples that DBSP
@@ -126,7 +133,8 @@ pub const VIEWS: ViewSet = ViewSet::NONE
     .with(ColView::V12, cfg!(feature = "view-v12"))
     .with(ColView::V4, cfg!(feature = "view-v4"))
     .with(ColView::V10, cfg!(feature = "view-v10"))
-    .with(ColView::V5, cfg!(feature = "view-v5"));
+    .with(ColView::V5, cfg!(feature = "view-v5"))
+    .with(ColView::V18, cfg!(feature = "view-v18"));
 
 /// The name of the circuit region that holds the trie pipeline, the operators that read the index
 /// through the scan session. It is the `label` of one cluster in the graph profile.
@@ -149,6 +157,11 @@ pub type ViewTuple12 = Tup5<i64, i32, SqlString, SqlString, Date>;
 
 /// A row of `V4`: `(o_orderkey, o_orderdate, o_orderpriority)`.
 pub type ViewTuple4 = Tup3<i64, Date, SqlString>;
+
+/// A row of `V18`: `(c_custkey, c_name, o_orderkey, o_orderdate, o_totalprice, sum_quantity,
+/// order_quantity)`. The two sums are equal: the reconstructed circuit computes one.
+pub type ViewTuple18 =
+    Tup7<i64, SqlString, i64, Date, SqlDecimal<15, 2>, SqlDecimal<38, 2>, SqlDecimal<38, 2>>;
 
 /// A row of `V10`: `(c_custkey, c_name, c_acctbal, c_address, c_phone, c_comment, n_name,
 /// o_orderkey, o_orderdate, l_linenumber, l_extendedprice, l_discount)`.
@@ -275,6 +288,7 @@ pub struct Views {
     pub v4: Option<Stream<RootCircuit, OrdZSet<ViewTuple4>>>,
     pub v10: Option<Stream<RootCircuit, OrdZSet<ViewTuple10>>>,
     pub v5: Option<Stream<RootCircuit, OrdZSet<ViewTuple5>>>,
+    pub v18: Option<Stream<RootCircuit, OrdZSet<ViewTuple18>>>,
 }
 
 /// Builds the joins of the views in [`VIEWS`] in `circuit` and returns their input handles and
@@ -285,7 +299,12 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
         VIEWS,
         "the circuit and the COL state maintain different sets of views"
     );
-    let chain_built = [ColView::V3, ColView::V10, ColView::V5]
+    // `J = O ⋈ C` serves every consumer of the chain; `W = L ⋈ J` only the views that read the
+    // joined lines (V18 reads `J`, and `L` through its own aggregate).
+    let chain_built = [ColView::V3, ColView::V10, ColView::V5, ColView::V18]
+        .into_iter()
+        .any(|view| VIEWS.contains(view));
+    let w_built = [ColView::V3, ColView::V10, ColView::V5]
         .into_iter()
         .any(|view| VIEWS.contains(view));
     let (orders_delta, orders) = circuit.add_input_stream::<OrderDeltaVector>();
@@ -307,115 +326,139 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
     // pipeline from operators above a sort boundary, which keep their own ordinary traces.
     // The `map_index` re-keyings are stateless: they take each view's keys and columns out of
     // the shared driving deltas and keep no trace.
-    let (v3, v12, v4, pipeline10, supplied_lines) = circuit.region(TRIE_PIPELINE_REGION, || {
-        // `ΔL` and `ΔO` at their order's node `(custkey, orderkey)`, which every join reads
-        // them by: the line's number joins its columns, the order's date and priority are what
-        // `O⁺` holds.
-        let lines_by_node: Stream<_, LinesByNodeVector> = lines_delta
-            .map_index(|(key, columns)| (Tup2::new(key.0, key.1), line_row(key.2, columns)));
-        let orders_by_node: Stream<_, OrdersByNodeVector> = orders_delta
-            .map_index(|(key, columns)| (*key, Tup2::new(columns.0, columns.2.clone())));
+    let (v3, v12, v4, v18, pipeline10, supplied_lines) =
+        circuit.region(TRIE_PIPELINE_REGION, || {
+            // `ΔL` and `ΔO` at their order's node `(custkey, orderkey)`, which every join reads
+            // them by: the line's number joins its columns, the order's date and priority are what
+            // `O⁺` holds.
+            let lines_by_node: Stream<_, LinesByNodeVector> = lines_delta
+                .map_index(|(key, columns)| (Tup2::new(key.0, key.1), line_row(key.2, columns)));
+            let orders_by_node: Stream<_, OrdersByNodeVector> = orders_delta
+                .map_index(|(key, columns)| (*key, Tup2::new(columns.0, columns.2.clone())));
 
-        // The chain, shared by `V3`, `V10`, and `V5`: `J = O ⋈ C`, then `ΔW = L ⋈ J`, with `ΔO` by
-        // `custkey` and every column of the union.
-        let chain: Option<Stream<RootCircuit, OrdZSet<ChainRow>>> =
-            customers.as_ref().map(|(customers_delta, _)| {
+            // The chain, shared by `V3`, `V10`, and `V5`: `J = O ⋈ C`, then `ΔW = L ⋈ J`, with `ΔO` by
+            // `custkey` and every column of the union.
+            let joined = customers.as_ref().map(|(customers_delta, _)| {
                 let orders_by_custkey: Stream<_, OrdersByCustkeyVector> =
                     orders_delta.map_index(|(key, columns)| {
-                        (Tup1::new(key.0), Tup3::new(key.1, columns.0, columns.1))
+                        (
+                            Tup1::new(key.0),
+                            Tup4::new(key.1, columns.0, columns.1, columns.3),
+                        )
                     });
-                let joined =
-                    join_orders_customers(&orders_by_custkey, customers_delta, state.clone());
-                join_lineitems_orders(&lines_by_node, &joined, state.clone(), line_gate(VIEWS))
+                join_orders_customers(&orders_by_custkey, customers_delta, state.clone())
             });
-        let v3 = VIEWS
-            .contains(ColView::V3)
-            .then(|| chain.as_ref().expect("V3 reads the chain"))
-            .map(|chain| {
-                chain.map(|row| -> ViewTuple {
-                    let (node, joined, line) = (&row.0, &row.1, &row.2);
-                    Tup9::new(
-                        node.0,
-                        joined.0 .0.clone(),
-                        node.1,
-                        joined.1 .0,
-                        joined.1 .1,
-                        line.0,
-                        line.1,
-                        line.2,
-                        line.3,
-                    )
-                })
-            });
-        let v12 = VIEWS.contains(ColView::V12).then(|| {
-            q12::join_lineitems_orders(
-                &lines_by_node,
-                &orders_by_node,
-                state.clone(),
-                |node, line, order| -> ViewTuple12 {
-                    Tup5::new(node.1, line.0, order.1.clone(), line.6.clone(), line.5)
-                },
-            )
-        });
-        let v4 = VIEWS.contains(ColView::V4).then(|| {
-            q4::view_v4(
-                &lines_by_node,
-                &orders_by_node,
-                state.clone(),
-                |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
-            )
-        });
-        // `V10`'s pipeline: `σ(ΔW)` over the shared chain, whose output is the pipeline's
-        // `ΔW`. Nation is not read here.
-        let pipeline10 = VIEWS
-            .contains(ColView::V10)
-            .then(|| chain.as_ref().expect("V10 reads the chain"))
-            .map(|chain| {
-                chain
-                    .filter(|row| q10::passes_view_predicate(&row.2))
-                    .map(|row| -> PipelineRow10 {
+            let chain: Option<Stream<RootCircuit, OrdZSet<ChainRow>>> =
+                joined.as_ref().filter(|_| w_built).map(|joined| {
+                    join_lineitems_orders(&lines_by_node, joined, state.clone(), line_gate(VIEWS))
+                });
+            let v3 = VIEWS
+                .contains(ColView::V3)
+                .then(|| chain.as_ref().expect("V3 reads the chain"))
+                .map(|chain| {
+                    chain.map(|row| -> ViewTuple {
                         let (node, joined, line) = (&row.0, &row.1, &row.2);
-                        let customer = &joined.0;
-                        Tup12::new(
+                        Tup9::new(
                             node.0,
-                            customer.1.clone(),
-                            customer.2.clone(),
-                            customer.3,
-                            customer.4.clone(),
-                            customer.5,
-                            customer.6.clone(),
+                            joined.0 .0.clone(),
                             node.1,
                             joined.1 .0,
+                            joined.1 .1,
                             line.0,
                             line.1,
                             line.2,
+                            line.3,
                         )
                     })
+                });
+            let v12 = VIEWS.contains(ColView::V12).then(|| {
+                q12::join_lineitems_orders(
+                    &lines_by_node,
+                    &orders_by_node,
+                    state.clone(),
+                    |node, line, order| -> ViewTuple12 {
+                        Tup5::new(node.1, line.0, order.1.clone(), line.6.clone(), line.5)
+                    },
+                )
             });
-        // `V5` takes its columns out of the shared `ΔW` and re-indexes it by `l_suppkey`, the key
-        // of its first join above the boundary. Stateless, like the other re-keyings.
-        let supplied_lines = VIEWS
-            .contains(ColView::V5)
-            .then(|| chain.as_ref().expect("V5 reads the chain"))
-            .map(|chain| {
-                chain.map_index(|row| -> (Tup1<i64>, SuppliedLine) {
-                    let (node, joined, line) = (&row.0, &row.1, &row.2);
-                    (
-                        Tup1::new(line.8),
+            let v4 = VIEWS.contains(ColView::V4).then(|| {
+                q4::view_v4(
+                    &lines_by_node,
+                    &orders_by_node,
+                    state.clone(),
+                    |node, order| -> ViewTuple4 { Tup3::new(node.1, order.0, order.1.clone()) },
+                )
+            });
+            // `V18` reads `J = O ⋈ C` and the per-order sum of `ΔL`; it reads no `W`.
+            let v18 = VIEWS.contains(ColView::V18).then(|| {
+                q18::view_v18(
+                    &lines_by_node,
+                    joined.as_ref().expect("V18 reads the chain's join"),
+                    state.clone(),
+                    |node, joined, sum| -> ViewTuple18 {
                         Tup7::new(
                             node.0,
+                            joined.0 .1.clone(),
                             node.1,
                             joined.1 .0,
-                            line.0,
-                            line.1,
-                            line.2,
-                            joined.0 .3,
-                        ),
-                    )
-                })
+                            joined.1 .2,
+                            *sum,
+                            *sum,
+                        )
+                    },
+                )
             });
-        (v3, v12, v4, pipeline10, supplied_lines)
-    });
+            // `V10`'s pipeline: `σ(ΔW)` over the shared chain, whose output is the pipeline's
+            // `ΔW`. Nation is not read here.
+            let pipeline10 = VIEWS
+                .contains(ColView::V10)
+                .then(|| chain.as_ref().expect("V10 reads the chain"))
+                .map(|chain| {
+                    chain.filter(|row| q10::passes_view_predicate(&row.2)).map(
+                        |row| -> PipelineRow10 {
+                            let (node, joined, line) = (&row.0, &row.1, &row.2);
+                            let customer = &joined.0;
+                            Tup12::new(
+                                node.0,
+                                customer.1.clone(),
+                                customer.2.clone(),
+                                customer.3,
+                                customer.4.clone(),
+                                customer.5,
+                                customer.6.clone(),
+                                node.1,
+                                joined.1 .0,
+                                line.0,
+                                line.1,
+                                line.2,
+                            )
+                        },
+                    )
+                });
+            // `V5` takes its columns out of the shared `ΔW` and re-indexes it by `l_suppkey`, the key
+            // of its first join above the boundary. Stateless, like the other re-keyings.
+            let supplied_lines = VIEWS
+                .contains(ColView::V5)
+                .then(|| chain.as_ref().expect("V5 reads the chain"))
+                .map(|chain| {
+                    chain.map_index(|row| -> (Tup1<i64>, SuppliedLine) {
+                        let (node, joined, line) = (&row.0, &row.1, &row.2);
+                        (
+                            Tup1::new(line.8),
+                            Tup7::new(
+                                node.0,
+                                node.1,
+                                joined.1 .0,
+                                line.0,
+                                line.1,
+                                line.2,
+                                joined.0 .3,
+                            ),
+                        )
+                    })
+                });
+            (v3, v12, v4, v18, pipeline10, supplied_lines)
+        });
 
     // Nation's integral serves every view above the boundary that joins Nation. Nation never
     // changes once `W` has rows (the driver refuses such a change), so no term `W⁻ ⋈ ΔN` exists
@@ -475,6 +518,7 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
             v4,
             v10,
             v5,
+            v18,
         },
     )
 }
@@ -815,6 +859,61 @@ serialize_table_record!(ViewRecord5[8]{
 
 const VIEW_SCHEMA_5: &str = r#"{"name":"v5","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"n_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"r_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false}],"materialized":true}"#;
 
+/// `V18` as the catalog registers it: the same record and relation as the generated circuit's.
+#[derive(Clone, Debug, Eq, PartialEq, Default, PartialOrd, Ord)]
+pub struct ViewRecord18 {
+    field0: i64,
+    field1: SqlString,
+    field2: i64,
+    field3: Date,
+    field4: SqlDecimal<15, 2>,
+    field5: SqlDecimal<38, 2>,
+    field6: SqlDecimal<38, 2>,
+}
+
+impl From<ViewRecord18> for ViewTuple18 {
+    fn from(t: ViewRecord18) -> Self {
+        Tup7::new(
+            t.field0, t.field1, t.field2, t.field3, t.field4, t.field5, t.field6,
+        )
+    }
+}
+
+impl From<ViewTuple18> for ViewRecord18 {
+    fn from(t: ViewTuple18) -> Self {
+        Self {
+            field0: t.0,
+            field1: t.1,
+            field2: t.2,
+            field3: t.3,
+            field4: t.4,
+            field5: t.5,
+            field6: t.6,
+        }
+    }
+}
+
+deserialize_table_record!(ViewRecord18["v18", Variant, 7] {
+    (field0, "c_custkey", false, i64, |_| None),
+    (field1, "c_name", false, SqlString, |_| None),
+    (field2, "o_orderkey", false, i64, |_| None),
+    (field3, "o_orderdate", false, Date, |_| None),
+    (field4, "o_totalprice", false, SqlDecimal<15, 2>, |_| None),
+    (field5, "sum_quantity", false, SqlDecimal<38, 2>, |_| None),
+    (field6, "order_quantity", false, SqlDecimal<38, 2>, |_| None)
+});
+serialize_table_record!(ViewRecord18[7]{
+    field0["c_custkey"]: i64,
+    field1["c_name"]: SqlString,
+    field2["o_orderkey"]: i64,
+    field3["o_orderdate"]: Date,
+    field4["o_totalprice"]: SqlDecimal<15, 2>,
+    field5["sum_quantity"]: SqlDecimal<38, 2>,
+    field6["order_quantity"]: SqlDecimal<38, 2>
+});
+
+const VIEW_SCHEMA_18: &str = r#"{"name":"v18","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"c_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"o_totalprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"sum_quantity","case_sensitive":false,"columntype":{"nullable":false,"precision":38,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"order_quantity","case_sensitive":false,"columntype":{"nullable":false,"precision":38,"scale":2,"type":"DECIMAL"},"unused":false}],"materialized":true}"#;
+
 /// Builds the circuit and registers the views of [`VIEWS`] as materialized outputs, as the
 /// generated circuit does. Returns the catalog, which holds those views, and the input handles.
 pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, TrieInputs), Error> {
@@ -853,6 +952,13 @@ pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, Tri
             Some("q3-trie-view-circuit/v5"),
             v5,
             VIEW_SCHEMA_5,
+        );
+    }
+    if let Some(v18) = views.v18 {
+        catalog.register_materialized_output_zset_persistent::<_, ViewRecord18>(
+            Some("q3-trie-view-circuit/v18"),
+            v18,
+            VIEW_SCHEMA_18,
         );
     }
     Ok((catalog, inputs))

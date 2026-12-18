@@ -17,6 +17,8 @@ reader's shared counters and `requests_by_view`, each consumer's own requests be
   and `V5`, labeled `V3+V5`, filters nothing), and `N+` when `V4` is built;
 - every row's `requests` lies between its largest source and the sum of its sources, and each
   source is a built view (or the chain);
+- `V18`'s `S+` and `Q-` filter nothing and take requests, and `Q-` requests at least as many as
+  `S+` (it serves the orders of `ΔJ` too);
 - `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests are
   equal (and when `V4` alone feeds `O+`, so are their `entries_filtered`); `D-` filters nothing
   and requests at least as many.
@@ -79,6 +81,25 @@ def reader_problems(report: dict[str, Any]) -> list[str]:
             problems.append(f"D- has entries_filtered {d_filtered}, expected 0")
         if None not in (d_requests, n_requests) and d_requests < n_requests:
             problems.append(f"D- has {d_requests} requests, fewer than N+'s {n_requests}")
+    if "V18" in views:
+        problems += v18_problems(get)
+    return problems
+
+
+def v18_problems(get: Any) -> list[str]:
+    """`V18`'s two readers (`S+`, `Q-`) are asked by every line of `ΔL`, so they take requests and
+    filter nothing, and `Q-` also serves the orders of `ΔJ`, so it requests at least as many."""
+    s_requests, s_filtered = get("S+", "requests"), get("S+", "entries_filtered")
+    q_requests, q_filtered = get("Q-", "requests"), get("Q-", "entries_filtered")
+    problems = []
+    if s_requests == 0:
+        problems.append("S+ has no requests")
+    if s_filtered:
+        problems.append(f"S+ has entries_filtered {s_filtered}, expected 0")
+    if q_filtered:
+        problems.append(f"Q- has entries_filtered {q_filtered}, expected 0")
+    if None not in (s_requests, q_requests) and q_requests < s_requests:
+        problems.append(f"Q- has {q_requests} requests, fewer than S+'s {s_requests}")
     return problems
 
 

@@ -7,6 +7,8 @@ mod q10_reference;
 #[cfg(test)]
 mod q12_reference;
 #[cfg(test)]
+mod q18_reference;
+#[cfg(test)]
 mod q4_reference;
 #[cfg(test)]
 mod q5_reference;
@@ -319,6 +321,47 @@ impl Q5Row {
     }
 }
 
+/// A row of `V18`, Q18's view: the seven columns of the workbook's `q18_view.sql`. Its two sums
+/// are equal, and both are columns of the view.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q18Row {
+    customer_key: i64,
+    customer_name: String,
+    order_key: i64,
+    order_date: String,
+    total_price_cents: i64,
+    sum_quantity_hundredths: i64,
+    order_quantity_hundredths: i64,
+}
+
+impl ViewRow for Q18Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            customer_key: integer(row, "c_custkey")?,
+            customer_name: string(row, "c_name")?,
+            order_key: integer(row, "o_orderkey")?,
+            order_date: string(row, "o_orderdate")?,
+            total_price_cents: cents(row, "o_totalprice")?,
+            sum_quantity_hundredths: cents(row, "sum_quantity")?,
+            order_quantity_hundredths: cents(row, "order_quantity")?,
+        })
+    }
+}
+
+impl Q18Row {
+    fn new(c: &Customer, o: &Order, quantity_hundredths: i64) -> Self {
+        Self {
+            customer_key: c.key,
+            customer_name: c.name.clone(),
+            order_key: o.key,
+            order_date: o.date.clone(),
+            total_price_cents: o.total_price_cents,
+            sum_quantity_hundredths: quantity_hundredths,
+            order_quantity_hundredths: quantity_hundredths,
+        }
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     nations: HashMap<i64, Nation>,
@@ -394,6 +437,26 @@ impl Reference {
                     .entry(Q10Row::new(customer, order, line, nation))
                     .or_default() += 1;
             }
+        }
+        result
+    }
+
+    /// `V18`: one row for each order that has a customer and a line, with the sum of the
+    /// quantities of its lines.
+    fn evaluate_q18(&self) -> BTreeMap<Q18Row, i64> {
+        let mut quantities: BTreeMap<i64, i64> = BTreeMap::new();
+        for line in self.lines.values() {
+            *quantities.entry(line.order_key).or_default() += line.quantity_hundredths;
+        }
+        let mut result = BTreeMap::new();
+        for (order_key, quantity) in quantities {
+            let Some(order) = self.orders.get(&order_key) else {
+                continue;
+            };
+            let Some(customer) = self.customers.get(&order.customer_key) else {
+                continue;
+            };
+            result.insert(Q18Row::new(customer, order, quantity), 1);
         }
         result
     }
@@ -1187,6 +1250,10 @@ struct Measurements {
     v5_delta_positive: Option<i64>,
     v5_delta_negative: Option<i64>,
     v5_view_rows: Option<i64>,
+    /// The same three, for `V18`.
+    v18_delta_positive: Option<i64>,
+    v18_delta_negative: Option<i64>,
+    v18_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions: one row per reader, keyed by the
     /// views it serves and its name (reconstructed mode; measurement versions 27 and 30).
     #[cfg(feature = "merged-index")]
@@ -1284,6 +1351,10 @@ fn transact_inner(
     let before_q5 = state
         .as_ref()
         .map(|state| views::evaluate_built(View::V5, state, Reference::evaluate_q5))
+        .unwrap_or_default();
+    let before_q18 = state
+        .as_ref()
+        .map(|state| views::evaluate_built(View::V18, state, Reference::evaluate_q18))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -1510,6 +1581,14 @@ fn transact_inner(
             *stats.v5_delta_positive.get_or_insert(0) += positive;
             *stats.v5_delta_negative.get_or_insert(0) += negative;
             stats.v5_view_rows = Some(after_q5.values().sum());
+        }
+        if View::V18.is_built() {
+            let after_q18 = state.evaluate_q18();
+            let (positive, negative) =
+                check_view(pipeline, View::V18.name(), &before_q18, &after_q18)?;
+            *stats.v18_delta_positive.get_or_insert(0) += positive;
+            *stats.v18_delta_negative.get_or_insert(0) += negative;
+            stats.v18_view_rows = Some(after_q18.values().sum());
         }
     } else {
         let cleanup_started = Instant::now();
@@ -4734,6 +4813,8 @@ mod general_delta_tests {
             let old = state.orders.get(&key);
             let mut new = order(key, 1 + generator.below(3) as i64);
             new.ship_priority = generator.below(3) as i32;
+            // Q18 reads the order's total price, and V3 does not.
+            new.total_price_cents = 1_000 + 500 * generator.below(3) as i64;
             // Q12 reads the priority, and V3 does not: a change of it alone changes V12 only.
             new.priority = ["1-URGENT", "2-HIGH", "5-LOW"][generator.below(3) as usize].to_owned();
             match (generator.below(4), old) {
@@ -4751,6 +4832,8 @@ mod general_delta_tests {
                 let old = state.lines.get(&(order_key, number));
                 let mut new = line(order_key, number);
                 new.price_cents = 100 + 50 * generator.below(3) as i64;
+                // Q18 sums the quantities of an order's lines.
+                new.quantity_hundredths = 100 * (1 + generator.below(3) as i64);
                 // `line` ships on 1996-03-13. Q12's predicate needs ship < commit < receipt, so
                 // some lines pass it and some fail it; the dates and the mode are columns of
                 // V12 and of its predicate, not of V3.
@@ -4793,6 +4876,7 @@ mod general_delta_tests {
         let (mut v4_nonempty, mut v4_changed) = (0, 0);
         let (mut v10_nonempty, mut v10_changed) = (0, 0);
         let (mut v5_nonempty, mut v5_changed) = (0, 0);
+        let (mut v18_nonempty, mut v18_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
@@ -4824,12 +4908,14 @@ mod general_delta_tests {
                 v4_nonempty += usize::from(stats.v4_view_rows.is_some_and(|rows| rows > 0));
                 v10_nonempty += usize::from(stats.v10_view_rows.is_some_and(|rows| rows > 0));
                 v5_nonempty += usize::from(stats.v5_view_rows.is_some_and(|rows| rows > 0));
+                v18_nonempty += usize::from(stats.v18_view_rows.is_some_and(|rows| rows > 0));
             }
             assert_eq!(stats.transactions, 31);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
             v4_changed += usize::from(stats.v4_delta_positive.is_some_and(|rows| rows > 0));
             v10_changed += usize::from(stats.v10_delta_positive.is_some_and(|rows| rows > 0));
             v5_changed += usize::from(stats.v5_delta_positive.is_some_and(|rows| rows > 0));
+            v18_changed += usize::from(stats.v18_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
@@ -4841,6 +4927,8 @@ mod general_delta_tests {
         assert!(v10_changed > 0, "V10 never changed");
         assert!(v5_nonempty > 0, "V5 was never populated");
         assert!(v5_changed > 0, "V5 never changed");
+        assert!(v18_nonempty > 0, "V18 was never populated");
+        assert!(v18_changed > 0, "V18 never changed");
         Ok(())
     }
 }
@@ -5016,15 +5104,15 @@ mod reconstructed_tests {
         );
         assert_eq!(graph.matches("shard_accumulate_trace").count(), 1);
         assert!(graph.contains("JoinTrace"));
-        // The four joins read their partners from readers: the chain's two, which `V3` and `V10`
-        // share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, and `V4`'s; `V4`'s aggregate reads its
-        // two integrals from readers.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 4);
+        // The five joins read their partners from readers: the chain's two, which `V3`, `V10` and
+        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, and `V18`'s; `V4`'s and
+        // `V18`'s aggregates read their two integrals from readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 5);
         assert_eq!(
             graph
                 .matches("aggregate_linear_with_snapshot_readers")
                 .count(),
-            1
+            2
         );
         let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!base_graph.contains("JoinTrace"));
@@ -6661,10 +6749,16 @@ mod native_worked_transaction_tests {
     /// are not returned, so no join of `V10` probes a trace for them, and the customer's change
     /// is read through `NC = N ⋈ C`), not itemized by operator.
     ///
-    /// The view circuit also maintains `V5` since measurement version 31. The last row is the
+    /// The view circuit also maintains `V5` since measurement version 31. The next row is the
     /// reads that the totals gained when `V5` joined the circuit (the same transaction), not
     /// itemized by operator.
-    const OPERATOR_TALLY: [OperatorReads; 9] = [
+    ///
+    /// The view circuit also maintains `V18` since measurement version 32. The last row is the
+    /// reads that the totals gained when `V18` joined the circuit (the same transaction: native's
+    /// plan aggregates `Lineitem` twice and joins `Lineitem`, `Orders`, `Customer` and the first
+    /// aggregate), not itemized by operator; the difference of the pinned totals is its only
+    /// source, so it is observed, not derived.
+    const OPERATOR_TALLY: [OperatorReads; 10] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -6718,6 +6812,12 @@ mod native_worked_transaction_tests {
             keys: 11,
             values: 22,
             weights: 19,
+        },
+        OperatorReads {
+            probes: 11,
+            keys: 23,
+            values: 38,
+            weights: 36,
         },
     ];
 
@@ -6773,10 +6873,10 @@ mod native_worked_transaction_tests {
         assert_eq!(
             tally_totals(),
             Totals {
-                probes: 14,
-                keys: 40,
-                values: 76,
-                weights: 70
+                probes: 25,
+                keys: 63,
+                values: 114,
+                weights: 106
             }
         );
     }
