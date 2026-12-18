@@ -163,6 +163,15 @@ class TraceInventoryTest(unittest.TestCase):
                          "customer[where; key=c_custkey; value=])")
         self.assertEqual(self.generated.stream_at(9), "s1")
 
+    def test_an_input_whose_call_rustfmt_moved_to_the_next_line_is_still_an_input(self) -> None:
+        wrapped = LIB_RS.replace(
+            "let (s0, handle_s0) = __circuit.add_input_zset::<Tup2<i64, i64>>();",
+            "let (s0, handle_s0) = __circuit\n    .add_input_zset::<Tup2<i64, i64>>();")
+        self.assertNotEqual(wrapped, LIB_RS)
+        generated = trace_inventory.GeneratedCircuit(wrapped)
+        self.assertEqual(generated.table_of, {"s0": "customer"})
+        self.assertEqual(generated.describe("s1"), "customer[key=c_nationkey; value=c_custkey]")
+
     def test_a_trace_is_found_by_its_writer_and_a_view_by_its_catalog_cluster(self) -> None:
         graph_ = self.graphs[1]
         self.assertEqual(trace_inventory.describe_trace(graph_, 5, self.generated),
@@ -216,6 +225,21 @@ class TraceInventoryTest(unittest.TestCase):
         self.assertEqual(self.check(more, lists=lists).problems, [])
         fewer = [blocks_line("a", 1, 2), blocks_line("a2", 0, 1), blocks_line("b", 3, None)]
         self.assertIn("fewer than SQLite's 2 distinct keys", self.check(fewer, lists=lists).problems[0])
+
+    def test_repeating_values_split_over_files_may_exceed_the_distinct_count(self) -> None:
+        entries = copy.deepcopy(ENTRIES)
+        entries[0]["values_repeat"] = True
+        expected = self.expected(entries)
+        lists = {"0-c1-5": ["a", "a2"], "0-c1-8": ["b"]}
+        more = [blocks_line("a", 2, 2), blocks_line("a2", 1, 2), blocks_line("b", 3, None)]
+        self.assertEqual(self.check(more, expected, lists=lists).problems, [])
+        fewer = [blocks_line("a", 2, 1), blocks_line("a2", 1, 1), blocks_line("b", 3, None)]
+        self.assertIn("fewer than SQLite's 3 distinct values",
+                      self.check(fewer, expected, lists=lists).problems[0])
+        # One file holds each value once, so its count is exact whatever the flag says.
+        one_file = [blocks_line("a", 2, 4), blocks_line("b", 3, None)]
+        self.assertEqual(self.check(one_file, expected).problems,
+                         ["by_nation: 4 value rows, SQLite says 3"])
 
     def test_a_run_file_that_no_trace_lists_fails(self) -> None:
         lines = self.good_lines() + [blocks_line("stray", 1, 1)]

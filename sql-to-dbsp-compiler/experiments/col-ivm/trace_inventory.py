@@ -36,7 +36,10 @@ gives its statement; the statement is rendered as
 An entry's `count` queries are SQLite statements over lower-case tables named as in
 `expected_traces.json`'s `tables`. The key level's rows are the sum over the trace's run files,
 so a key that lies in several files counts once per file: the count is exact for a one-file
-trace and a lower bound otherwise. The value level's rows are exact.
+trace and a lower bound otherwise. The value level's rows are exact, unless the entry sets
+`"values_repeat": true`: its values are not unique within a key (V18's `LO` holds one value for
+each distinct quantity of an order), so a value that lies in several files counts once per file
+and the count, like the key level's, is exact for a one-file trace and a lower bound otherwise.
 """
 
 from __future__ import annotations
@@ -124,7 +127,9 @@ class GeneratedCircuit:
     the statement that defines each other stream."""
 
     STATEMENT = re.compile(r"^\s*let (s\d+)\b", re.MULTILINE)
-    INPUT = re.compile(r"let \((s\d+), handle_s\d+\)\s*=\s*\S*add_input_\w+")
+    # rustfmt may break the line before `.add_input_zset` when the row type is long (Orders, once it
+    # carries `o_totalprice`), so the call may start on the next line.
+    INPUT = re.compile(r"let \((s\d+), handle_s\d+\)\s*=\s*\S*\s*\.?add_input_\w+")
     TABLE = re.compile(r'deserialize_table_record!\(\s*\w+\["(\w+)"')
     FIELD = re.compile(r'\(\s*field(\d+),\s*"(\w+)"')
 
@@ -377,7 +382,11 @@ def check_counts(entry: dict[str, Any], trace: image_space.Trace,
     elif trace.files > 1 and key_rows < keys:
         problems.append(f"{name}: {key_rows} key rows in {trace.files} files, "
                         f"fewer than SQLite's {keys} distinct keys")
-    if (values or 0) != value_rows:
+    if entry.get("values_repeat") and trace.files > 1:
+        if value_rows < (values or 0):
+            problems.append(f"{name}: {value_rows} value rows in {trace.files} files, "
+                            f"fewer than SQLite's {values or 0} distinct values")
+    elif (values or 0) != value_rows:
         problems.append(f"{name}: {value_rows} value rows, SQLite says {values or 0}")
     return problems
 
