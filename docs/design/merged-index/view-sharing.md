@@ -15,7 +15,7 @@ This replaces the decision of 2026-12-14 that each view runs its own pipeline. I
 | State | Shared by | Columns | Requests or rows |
 | --- | --- | --- | --- |
 | Driving deltas | Every view: one `ΔC`, one `ΔO`, and one `ΔL`, keyed by full trie path | The union of the views' columns | All rows. A join on a key prefix re-keys with `map_index`, which is stateless and sized by the delta. |
-| Trie pipeline | Views whose pipelines are the same join (V3, V10 and V5 share `C ⋈ O ⋈ L`) | The union | A view's predicate sits above the shared `ΔW`. The pipeline's line gate is the OR of the built consumers' predicates. |
+| Trie pipeline | Views whose pipelines are the same join (V3, V10, V5 and V18 share `C ⋈ O ⋈ L`) | The union | A view's predicate sits above the shared `ΔW`. The pipeline's line gate is the OR of the built consumers' predicates. |
 | Reader | Reads that match by request node and state ([below](#which-reads-share-a-reader)) | The union | The union of the consumers' requests |
 | Off-trie input and its integral (its accumulated state) | Views that join the same off-trie table (Nation: V10 and V5, its value widened to `(n_name, n_regionkey)`) | The union | All rows |
 
@@ -44,7 +44,7 @@ COL's shared `L⁻` reads Lineitem before the transaction, with a request depth 
 
 | Source | Driving delta | Requests |
 | --- | --- | --- |
-| The chain (V3, V10, V5), a hook source | `ΔJ = ΔO ⋈ C⁺ + O⁻ ⋈ ΔC`, computed during the scan | `[7\|70] [7\|71] [9\|90]` |
+| The chain (V3, V10, V5, V18), a hook source | `ΔJ = ΔO ⋈ C⁺ + O⁻ ⋈ ΔC`, computed during the scan | `[7\|70] [7\|71] [9\|90]` |
 | V12, a stream source | `ΔO`, each row cut at the order | `[9\|90]` |
 
 The reader keeps the six lines under the union of the requests. The chain's join probes `(7,70) (7,71) (9,90)` and reads price and discount. V12's join probes only `(9,90)` and reads the date columns. Before sharing, two readers each copied order 90's three lines; now they are copied once.
@@ -56,14 +56,18 @@ The chain's `O⁻` (Orders before, depth 1) and the `O⁺` reader (Orders after,
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
 | `O⁺` | Orders, `After`, 2 | V12: a stream source on `ΔL` with Q12's σ. V4: a stream source on `ΔL` with the late-line predicate. |
-| `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
-| `J⁺` (request side only) | built by the chain's hook | V3 and V5: one stream source on `ΔL`, every line. V10: a stream source on `ΔL` with V10's σ. |
+| `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5, V18): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
+| `J⁺` (request side only) | built by the chain's hook | V3, V5 and V18: one stream source on `ΔL`, every line. V10: a stream source on `ΔL` with V10's σ. |
 
-The chain's `C⁺` and `O⁻`, and V4's `N⁺` and `D⁻`, have no second consumer.
+The chain's `C⁺` and `O⁻`, V4's `N⁺` and `D⁻`, and V18's `S⁺` and `Q⁻`, have no second consumer.
 
 ### V5 shares V3's every-line source
 
 Decided 2026-12-16: V3 and V5 name the same static source on `J⁺` (`q3::LINE_CONSUMERS`), because both ask for every line's order. A source makes requests at a node and does not record its consumer, so two identical sources would only repeat the same prefixes. The cost is that `requests_by_view` on `J⁺` has two keys, `V3+V5` and `V10`, and no per-view count for V3 and V5 apart. With V3 or V5 built the line gate is none; V10 alone still gets σ.
+
+### V18 shares the every-line source
+
+Decided 2026-12-18 (the V18 plan, [col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-18-q18-is-the-sixth-view)): V18's row in `q3::LINE_CONSUMERS` names the same `EVERY_LINE` as V3 and V5, because V18 asks for the order of every line of `ΔL` too. `requests_by_view` on `J⁺` then has the keys `V3+V5+V18` and `V10`; the Mac pilot of 2026-12-18 reported 10 requests for the first and 4 for `V10`'s. The line gate is none whenever V3, V5 or V18 is built.
 
 ### Open: combine the line gate when a second chain consumer has a line predicate
 
@@ -77,6 +81,6 @@ The union of columns is static, so it does not narrow for a subset. Native's vie
 
 ## Counters
 
-A shared reader's work is shared, so it is not split by view. `reader_counts` reports one row per reader, labeled with the views it serves, such as `O+` under `V12+V4`. Its `entries_filtered`, `keys_kept`, and `values_taken` are never divided among the views. Only `requests_by_view` is split: the requests each consumer's own source makes, exact because each source keeps its own list. A consumer is a source, not a view, so the chain's source on `L⁻` is reported once as `V3+V10+V5`. One view's cost still comes from the build-time view set.
+A shared reader's work is shared, so it is not split by view. `reader_counts` reports one row per reader, labeled with the views it serves, such as `O+` under `V12+V4`. Its `entries_filtered`, `keys_kept`, and `values_taken` are never divided among the views. Only `requests_by_view` is split: the requests each consumer's own source makes, exact because each source keeps its own list. A consumer is a source, not a view, so the chain's source on `L⁻` is reported once as `V3+V10+V5+V18`. One view's cost still comes from the build-time view set.
 
 Measurement version 30 brings this to the Q3 driver: the reconstructed image sources change, so its images are rebuilt; native is unchanged; reader counts and run counters do not compare with version 29's ([col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)).

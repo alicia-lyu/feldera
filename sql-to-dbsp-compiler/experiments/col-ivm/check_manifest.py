@@ -7,14 +7,14 @@ Usage: python3 check_manifest.py MANIFEST [--verified]
 `measure.py` has already refused any run whose report fails `report_problems`, so a complete
 manifest passed those checks. This adds what `LINUX-HANDOFF.md` ("Pilot command", "Every view")
 asks a person to read in the sequence's `reader_counts`, which has one row per reader, labeled
-with the built views it serves (`consumers`; `V3+V10+V5` for the chain they share), with the
+with the built views it serves (`consumers`; `V3+V10+V5+V18` for the chain they share), with the
 reader's shared counters and `requests_by_view`, each consumer's own requests before the union:
 
 - the readers that filter lines that failed a predicate have `entries_filtered` above 0 (a 0 means
   the predicate never reached the gate, or the data held no such line): `O+` when `V12` or `V4` is
   built (the filtered entries are summed over its sources, so one view's filter can hide the
-  other's, and `N+` checks `V4`'s alone), `J+` when `V10` is built (the every-line source of `V3`
-  and `V5`, labeled `V3+V5`, filters nothing), and `N+` when `V4` is built;
+  other's, and `N+` checks `V4`'s alone), `J+` when `V10` is built (the every-line source of `V3`,
+  `V5` and `V18`, labeled `V3+V5+V18`, filters nothing), and `N+` when `V4` is built;
 - every row's `requests` lies between its largest source and the sum of its sources, and each
   source is a built view (or the chain);
 - `V18`'s `S+` and `Q-` filter nothing and take requests, and `Q-` requests at least as many as

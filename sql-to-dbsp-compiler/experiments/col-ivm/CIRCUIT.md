@@ -2,9 +2,9 @@
 
 `q3.sql` also defines `V12`, Q12's view over Orders and Lineitem, `V4`, Q4's view (the orders
 with a late line), `V10`, Q10's view (returned lines with their order, customer and nation), and
-`V5`, Q5's view (the six-table join with Supplier, Nation and Region). Its tables carry the columns of the five views. This note analyzes the
+`V5`, Q5's view (the six-table join with Supplier, Nation and Region), and `V18`, Q18's view (one row for each order with the sum of its quantities). Its tables carry the columns of the six views. This note analyzes the
 circuit generated for `V3` alone (before 2026-12-07); the circuit is not re-analyzed, except for
-`V4`'s, `V10`'s and `V5`'s operators, which the last sections ([`V4`](#v4-native), [`V10`](#v10-native), [`V5`](#v5-native-and-reconstructed))
+`V4`'s, `V10`'s, `V5`'s and `V18`'s operators, which the last sections ([`V4`](#v4-native), [`V10`](#v10-native), [`V5`](#v5-native-and-reconstructed), [`V18`](#v18-native-and-reconstructed))
 read from the generated code. In the
 formulas, `V` stands for `V3`.
 
@@ -468,3 +468,36 @@ The pipeline is the chain V3 and V10 share. V5's request source on `J⁺` is V3'
 - **State above the boundary** is Supplier's trace, the stored `W`, and the integrals of Nation (shared with V10) and Region. In the driver's class names: `integrate` ×2 (Nation, Region), `shard_accumulate_trace` ×1 (Supplier), and `stored_w` ×1.
 - **One trace of `w_s`.** The join with Supplier integrates the same stream, and DBSP's trace cache reuses the stored `W`; `the_graph_holds_one_trace_of_w_s` asserts it.
 - **The guard** covers Nation and Region, not Supplier ([col-ivm/CLAUDE.md](CLAUDE.md#the-view-set)). `W⁻ ⋈ ΔS` never fires under RF1 and RF2.
+
+## V18, native and reconstructed
+
+`V18` is Q18's view, one row for each order: `(c_custkey, c_name, o_orderkey, o_orderdate, o_totalprice, sum_quantity, order_quantity)` (measurement version 32, `q3.sql`; the residual query's `> 300` and top 100 are not in the view). It is a consumer of the chain and the second view over the per-order aggregate.
+
+### V18, native
+
+Calcite plans two aggregates over Lineitem, one for the `IN` subquery's group (`Q = Σ l_quantity` by `l_orderkey`) and one for the view's `GROUP BY` (the sum is equal to `Q`'s, so each is a copy of the other), and joins them with `L ⋈ (O ⋈ C)`. Each join is `Δa ⋈ b⁺ + a⁻ ⋈ Δb`:
+
+| Operator | Key | Traced reads |
+| --- | --- | --- |
+| `Q = aggregate_linear(L)` | `l_orderkey` | its input integral, and its output integral before the step |
+| `LO = L ⋈ O` | `o_orderkey` | `O⁺ ← ΔL` (Orders by `o_orderkey`, shared with V12, V4 and V10), `L⁻ ← ΔO` (Lineitem by `l_orderkey`, shared with V3) |
+| `LOC = C ⋈ LO` | `c_custkey` | `C⁺ ← ΔLO` (Customer by `c_custkey`, shared with V3 and V5), `LO⁻ ← ΔC` |
+| `V18 = Q ⋈ LOC` | `o_orderkey` | `LOC⁺ ← ΔQ`, `Q⁻ ← ΔLOC` |
+| `Σ` over `V18`'s join output | the view's six columns | its input integral, and its output integral before the step |
+
+- **Seven new traces** (`expected_traces.json`): `Q`'s input integral (`v18_aggregate_input`, key-only rows) and output (`v18_q`), `LO` (`v18_lo`, keyed by `o_custkey`) and `LOC` (`v18_loc`, keyed by `o_orderkey`), the outer aggregate's input (`v18_sum_input`) and output (`v18_sum_output`), and the view's integral. The aggregates' input integrals are key-only (value level 0), as `V4`'s is.
+- **Six traces widen.** Customer by `c_custkey` gains `c_name` (so do `V3`'s and `V5`'s `J`, which carry it), Lineitem by `l_orderkey` gains `l_quantity`, and Orders by `o_orderkey` gains `o_totalprice` (so does `V10`'s `LO`). Widening changes their size, not their row counts.
+- **Nothing is excluded from size comparisons:** every V18 trace is read by a term of a table that can change.
+
+### V18, reconstructed
+
+The pipeline is the chain `J = O ⋈ C` that V3, V10 and V5 share, with `J⁺` asked for the order of every line of `ΔL` (V18's row in `q3::LINE_CONSUMERS` names the every-line source; [view-sharing.md](../../../docs/design/merged-index/view-sharing.md#v18-shares-the-every-line-source)). Above it, in the same trie pipeline region:
+
+| Step | Operator | Reads from the index |
+| --- | --- | --- |
+| `ΔQ` | `aggregate_linear` over `ΔL` re-keyed by order, one sum projected into both columns | `S⁺` (the input integral, after) and `Q⁻` (the output integral, before) |
+| `V18 = J ⋈ Q` | `ΔQ ⋈ J⁺ + Q⁻ ⋈ ΔJ` | `J⁺` (the chain's), `Q⁻` |
+
+- **No stored state of its own.** `Q` has no trace: its two integrals are the readers `S⁺` and `Q⁻`, and `J` is the chain's. The view's own integral is the materialized output, as in every view.
+- **One sum, not two.** The reconstructed circuit computes one sum per order and the row function writes it into both `sum_quantity` and `order_quantity`; native computes the two. Each mode runs its own plan ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md)).
+- **Readers** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q18-readers-srcq18rs-srcq18)): `S⁺` (`After`, an `AggregateInput` over key-only rows weighed `(sum, count, count)`) and `Q⁻` (`Before`, a `JoinPartner`; also requested at the orders of `ΔJ`, since `J`'s change moves rows of the view), both at depth 2, built by the hook.
