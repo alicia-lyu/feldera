@@ -546,9 +546,20 @@ The five traces `V10` adds natively, in bytes (rows are key level / value level)
 - **Inventory.**
   - Native: 26 operator and view traces in circuit 1 and six base tables. Four of them are excluded from size comparisons: `V10`'s Customer by `c_nationkey`, and `V5`'s Region by `r_regionkey`, Nation by `n_regionkey` and `SL` by `s_nationkey`. Native keeps its own `J` trace for `V5`, keyed by `(c_nationkey, o_orderkey)` (15,000 rows), and reuses `V3`'s Orders and Customer traces by custkey. It is counted.
   - Reconstructed: the stored `W` (60,175 value rows; 500 key-level rows over five files, against 100 distinct suppliers) and Supplier's trace (100 rows) are its only operator traces. Region's integral is a 368-byte state file, and Nation's, shared by `V10` and `V5`, is a 1,848-byte state file.
-- **Run files.** Native: 54,878,208 bytes, or 50,545,664 without the excluded traces. Reconstructed: 41,085,440. These are smoke sizes, as above.
+- **Run files.** Native: 54,878,208 bytes, or 50,545,664 without the excluded traces. Reconstructed: 41,085,440.
 - **A plan difference in the gap.** Native's `V5` `J` trace exists because the optimizer puts the nation equality in the join key. Reconstructed keys Supplier's join on suppkey and applies the nation equality as a filter, so it has no such trace. Each mode runs its own plan, but this difference widens the size gap in reconstructed mode's favor; a size report states it.
 - **The first attempt failed on a stale check, not on a view.** `report_problems` still required zero `partner_trace` reads from a reconstructed run, but `V5`'s stock joins above the sort boundary read the stored `W` and Supplier's trace. The check now accepts those reads when the run's view set includes `V5`.
+
+**The same check at SF 0.1 (2026-12-18, revision `5333e32bf`; `target/view-check/full-sf0.1/20261218T180710Z/`).** All steps passed. Every part grew about tenfold from SF 0.01, so sizes at SF 0.01 reflect the size difference between the modes, and size checks stay there ([decided 2026-12-18](../../../docs/design/merged-index/decisions.md#2026-12-18-the-view-checks-sizes-at-sf-001-reflect-the-size-difference)). In MB of run files, from `image_space.file_owners`, native without its four excluded traces:
+
+| Part | SF 0.01 native | SF 0.01 reconstructed | SF 0.1 native | SF 0.1 reconstructed |
+| --- | ---: | ---: | ---: | ---: |
+| Operator state of the views | 21.26 | 4.98 | 212.73 | 49.63 |
+| Output views | 14.41 | 14.42 | 143.67 | 143.69 |
+| The merged index | none | 6.81 | none | 68.12 |
+| Base tables | 14.87 | 14.87 | 148.91 | 148.91 |
+
+`V5`'s own state at SF 0.1: native 117.8 (`SLRN` 71.71, Lineitem by suppkey 39.27, `J` 6.82), against reconstructed 49.63 (the stored `W` 49.60).
 
 **Surprises of the first run, none about the views.** (1) The local dbgen build writes no trailing `|`, so the `.tbl` reader of the inventory takes either form. (2) A delay operator's state is a `z1-*.dat` file, not a run file, so `image_space.py` never lists Nation's integral; the inventory lists such files separately.
 

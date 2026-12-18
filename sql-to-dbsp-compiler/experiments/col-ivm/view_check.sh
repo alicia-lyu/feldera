@@ -13,8 +13,8 @@
 #   5. sizes       image_space.py per image, with that trace excluded in the native one
 #   6. summary     summary.md: each step's outcome, the per-trace table, the inventory
 #
-# Timings on a Mac mean nothing and its sizes are SF 0.01 smoke sizes, not results: this checks
-# correctness and state only. Without cgroup flags measure.py gives status "smoke" on macOS.
+# Timings on a Mac mean nothing. Sizes at SF 0.01 reflect the size difference between the modes
+# (decided 2026-12-18: every part grows in step with scale), so 0.01 stays the default. Without cgroup flags measure.py gives status "smoke" on macOS.
 #
 # Usage: view_check.sh [--views V3,V12,...] [--scale SF]
 #   --views LIST  check a subset of the views (default: all). The images record their set, so a
@@ -83,8 +83,8 @@ summarize() {
   {
     echo "# View check, ${set_name} view set"
     echo
-    echo "Scale factor ${scale} on $(uname -sm); sizes below are Mac smoke sizes, not results, and"
-    echo "timings mean nothing. Revision $(git rev-parse --short HEAD)."
+    echo "Scale factor ${scale} on $(uname -sm); sizes below reflect the size difference between the"
+    echo "modes; timings mean nothing. Revision $(git rev-parse --short HEAD)."
     echo
     echo "| Step | Outcome | Seconds | Log |"
     echo "| --- | --- | ---: | --- |"
@@ -223,7 +223,7 @@ sizes() {
   python3 "${experiment_dir}/image_space.py" --runs "${run}/pilot/runs" \
     "${run}/images/merged-index-A" > "${run}/sizes-reconstructed.md"
   {
-    echo "**Per-trace sizes at SF ${scale} (Mac smoke sizes, not results).** The excluded trace"
+    echo "**Per-trace sizes at SF ${scale} (on the Mac).** The excluded trace"
     echo "(${excluded:-none}) is the native trace that only an unchanging table's delta term reads."
     echo
     cat "${run}/sizes-native.md"
