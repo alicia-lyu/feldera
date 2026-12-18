@@ -250,12 +250,13 @@ impl<A: PerOrderAggregate> OrderAccumulator<A> {
     }
 
     /// The order step: closes the order before this one, and opens this one if the input reader
-    /// requests it or `open_anyway` (the view's other reason: V4's `ΔO` has a row here, V18's
-    /// chain put the order in `ΔJ`). An open order is requested for the output reader.
+    /// requests it or `open_anyway` says so for the order's request prefix (the view's other
+    /// reason: V4's `ΔO` has a row here, V18's chain put the order in `ΔJ`). An open order is
+    /// requested for the output reader.
     pub(crate) fn order_position(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
-        open_anyway: bool,
+        open_anyway: impl FnOnce(&[u8]) -> bool,
     ) -> Result<(), String> {
         self.close_order()?;
         let folded = position.key().ok_or("a routed position has a key")?;
@@ -264,7 +265,7 @@ impl<A: PerOrderAggregate> OrderAccumulator<A> {
             .ok_or_else(|| format!("order key {folded:?} is shorter than its request prefix"))?
             .to_vec();
         let counted = self.totals.requests_mut().has(&prefix);
-        if !counted && !open_anyway {
+        if !counted && !open_anyway(&prefix) {
             return Ok(());
         }
         let node = match Definition::unfold(folded)? {

@@ -205,7 +205,7 @@ impl ColQuery for Q4Query {
         match stream {
             INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
                 let delta_here = !position.dlt().is_empty();
-                self.orders.order_position(position, delta_here)
+                self.orders.order_position(position, |_| delta_here)
             }
             INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.orders.line_position(position),
             _ => Ok(()),

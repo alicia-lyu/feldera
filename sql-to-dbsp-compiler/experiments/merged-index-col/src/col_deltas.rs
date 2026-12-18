@@ -23,7 +23,7 @@
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup2, Tup3, Tup7, Tup8, Tup9},
+    utils::{Tup1, Tup10, Tup2, Tup3, Tup4, Tup7, Tup9},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -40,19 +40,39 @@ pub type CustomerColumns =
     Tup7<SqlString, SqlString, SqlString, i64, SqlString, SqlDecimal<15, 2>, SqlString>;
 
 /// The columns of an order below its keys that some view reads: `(o_orderdate, o_shippriority,
-/// o_orderpriority)`.
-pub type OrderColumns = Tup3<Date, i32, SqlString>;
+/// o_orderpriority, o_totalprice)`. A column a further view adds goes last, so the positions of
+/// the others stay.
+pub type OrderColumns = Tup4<Date, i32, SqlString, SqlDecimal<15, 2>>;
 
 /// The columns of a line item below its keys that some view reads: `(l_extendedprice,
-/// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag, l_suppkey)`.
-/// A column a further view adds goes last, so the positions of the others stay.
-pub type LineColumns =
-    Tup8<SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date, Date, Date, SqlString, SqlString, i64>;
+/// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag, l_suppkey,
+/// l_quantity)`. A column a further view adds goes last, so the positions of the others stay.
+pub type LineColumns = Tup9<
+    SqlDecimal<15, 2>,
+    SqlDecimal<4, 2>,
+    Date,
+    Date,
+    Date,
+    SqlString,
+    SqlString,
+    i64,
+    SqlDecimal<15, 2>,
+>;
 
 /// A line item as the readers of the node `(custkey, orderkey)` hold it: its number first, since
 /// the rows of one node must stay strictly ascending, then [`LineColumns`].
-pub type LineRow =
-    Tup9<i32, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Date, Date, Date, SqlString, SqlString, i64>;
+pub type LineRow = Tup10<
+    i32,
+    SqlDecimal<15, 2>,
+    SqlDecimal<4, 2>,
+    Date,
+    Date,
+    Date,
+    SqlString,
+    SqlString,
+    i64,
+    SqlDecimal<15, 2>,
+>;
 
 /// `ΔC`, indexed by `custkey`.
 pub type CustomerDeltaVector = OrdIndexedZSet<Tup1<i64>, CustomerColumns>;
@@ -63,7 +83,7 @@ pub type LineDeltaVector = OrdIndexedZSet<Tup3<i64, i64, i32>, LineColumns>;
 
 /// The line item as [`LineRow`] from the key's line number and the columns of `ΔL`.
 pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
-    Tup9(
+    Tup10(
         linenumber,
         columns.0,
         columns.1,
@@ -73,6 +93,7 @@ pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
         columns.5.clone(),
         columns.6.clone(),
         columns.7,
+        columns.8,
     )
 }
 
@@ -91,7 +112,7 @@ pub fn customer_columns(payload: &CustomerByCustkeyPayload) -> CustomerColumns {
 
 /// The [`LineColumns`] of a line item's payload.
 pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> LineColumns {
-    Tup8(
+    Tup9(
         payload.l_extendedprice,
         payload.l_discount,
         payload.l_shipdate,
@@ -100,6 +121,7 @@ pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> Lin
         payload.l_shipmode.clone(),
         payload.l_returnflag.clone(),
         payload.l_suppkey,
+        payload.l_quantity,
     )
 }
 
@@ -141,10 +163,11 @@ impl RequestSource for OrdersDriving {
         match (key, payload) {
             (Key::OrdersByCustkeyOrderkey(key), Payload::OrdersByCustkeyOrderkey(payload)) => Ok((
                 Tup2(key.custkey, key.orderkey),
-                Tup3(
+                Tup4(
                     payload.o_orderdate,
                     payload.o_shippriority,
                     payload.o_orderpriority.clone(),
+                    payload.o_totalprice,
                 ),
             )),
             other => Err(format!("expected an Orders entry, found {other:?}")),

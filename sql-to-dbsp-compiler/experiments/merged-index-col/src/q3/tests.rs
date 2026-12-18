@@ -828,7 +828,7 @@ fn check_readers(
                 {
                     Some((
                         Tup1(k.custkey),
-                        Tup3(k.orderkey, p.o_orderdate, p.o_shippriority),
+                        Tup4(k.orderkey, p.o_orderdate, p.o_shippriority, p.o_totalprice),
                         *weight,
                     ))
                 }

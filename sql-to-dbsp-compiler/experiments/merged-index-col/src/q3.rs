@@ -60,10 +60,10 @@ use dbsp::{
         DeltaReader, Position, SealedReader, SealedSharedReader, SourceId, StoredReader,
     },
     typed_batch::SpineSnapshot,
-    utils::{Tup1, Tup2, Tup3},
+    utils::{Tup1, Tup2, Tup3, Tup4},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
 };
-use feldera_sqllib::Date;
+use feldera_sqllib::{Date, SqlDecimal};
 
 use super::{
     col_chain::{self, ChainColumns, ColumnChain},
@@ -79,10 +79,12 @@ use super::{
 // that flows between operators. It is the counterpart of an X100 vector, not
 // of a Volcano row.
 
-/// The order's columns after its keys that the chain reads: `(o_orderdate, o_shippriority)`.
-pub type ChainOrder = Tup2<Date, i32>;
-/// An order as a row of `O⁻` and of the chain's `ΔO`: `(orderkey, o_orderdate, o_shippriority)`.
-pub type ChainOrderRow = Tup3<i64, Date, i32>;
+/// The order's columns after its keys that the chain reads: `(o_orderdate, o_shippriority,
+/// o_totalprice)`.
+pub type ChainOrder = Tup3<Date, i32, SqlDecimal<15, 2>>;
+/// An order as a row of `O⁻` and of the chain's `ΔO`: `(orderkey, o_orderdate, o_shippriority,
+/// o_totalprice)`.
+pub type ChainOrderRow = Tup4<i64, Date, i32, SqlDecimal<15, 2>>;
 /// A row of `J = O ⋈ C`: the customer's columns, then the order's.
 pub type ChainJoined = Tup2<CustomerColumns, ChainOrder>;
 /// A row of `W = L ⋈ J`: the node `(custkey, orderkey)`, `J`'s row, and the line.
@@ -118,11 +120,15 @@ impl ChainColumns for ChainColumnsCol {
     }
 
     fn order(payload: &OrdersByCustkeyOrderkeyPayload) -> Self::Order {
-        Tup2(payload.o_orderdate, payload.o_shippriority)
+        Tup3(
+            payload.o_orderdate,
+            payload.o_shippriority,
+            payload.o_totalprice,
+        )
     }
 
     fn order_row(orderkey: i64, order: &Self::Order) -> Self::OrderRow {
-        Tup3(orderkey, order.0, order.1)
+        Tup4(orderkey, order.0, order.1, order.2)
     }
 
     fn joined(customer: &Self::Customer, order: &Self::Order) -> Self::Joined {
@@ -177,7 +183,7 @@ struct LineConsumer {
 
 /// The chain's consumers, in [`ColView::ALL`]'s order: V3 and V5 ask for the order of every line,
 /// V10 only for the returned lines'.
-static LINE_CONSUMERS: [LineConsumer; 3] = [
+static LINE_CONSUMERS: [LineConsumer; 4] = [
     LineConsumer {
         view: ColView::V3,
         source: &EVERY_LINE,
@@ -188,6 +194,10 @@ static LINE_CONSUMERS: [LineConsumer; 3] = [
     },
     LineConsumer {
         view: ColView::V5,
+        source: &EVERY_LINE,
+    },
+    LineConsumer {
+        view: ColView::V18,
         source: &EVERY_LINE,
     },
 ];
@@ -292,6 +302,12 @@ impl ChainQuery {
             line_sources,
             lines_source: shared.lines_before.add_source::<ChainJoin>()?,
         })
+    }
+
+    /// The chain's source on the shared `L⁻`: its requests are the nodes of `ΔJ`, which a view
+    /// that follows the chain in the scan (V18) reads.
+    pub(crate) fn lines_source(&self) -> SourceId {
+        self.lines_source
     }
 
     /// The circuit's gate, from the sources this chain holds.
@@ -458,7 +474,7 @@ pub fn join_orders_customers(
         |custkey, order, customer| {
             Some((
                 Tup2::new(custkey.0, order.0),
-                ChainColumnsCol::joined(customer, &Tup2(order.1, order.2)),
+                ChainColumnsCol::joined(customer, &Tup3(order.1, order.2, order.3)),
             ))
         },
     )

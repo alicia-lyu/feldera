@@ -39,6 +39,7 @@ use super::{
     col_deltas::{line_columns, line_row, LineRow},
     col_views::{order_request, ColView, ColViews, NamedReaderCounts, ViewSet},
     q12::Q12Sources,
+    q18::{Q18Query, Q18Readers},
     q3::{ChainQuery, ChainReaders},
     q4::{Q4Query, Q4Readers},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
@@ -171,6 +172,7 @@ pub(crate) struct CollectedReaders {
     chain: Option<ChainReaders>,
     q12: Option<Q12Sources>,
     q4: Option<Q4Readers>,
+    q18: Option<Q18Readers>,
     pub(crate) orders_after: SealedSharedReader<OrdersAfterPartner>,
     pub(crate) lines_before: SealedSharedReader<LinesBeforePartner>,
 }
@@ -181,12 +183,14 @@ impl CollectedReaders {
         chain: Option<ChainQuery>,
         q12: Option<Q12Sources>,
         q4: Option<Q4Query>,
+        q18: Option<Q18Query>,
         shared: SharedReaders,
     ) -> Result<Self, String> {
         Ok(Self {
             chain: chain.map(ChainQuery::into_collected).transpose()?,
             q12,
             q4: q4.map(Q4Query::into_collected).transpose()?,
+            q18: q18.map(Q18Query::into_collected).transpose()?,
             orders_after: shared.orders_after.into_sealed()?,
             lines_before: shared.lines_before.into_sealed()?,
         })
@@ -213,6 +217,13 @@ impl CollectedReaders {
             .expect("Q4's readers exist only if V4 is built")
     }
 
+    /// Q18's readers. As [`chain`](Self::chain), they exist only if V18 is built.
+    pub(crate) fn q18(&self) -> &Q18Readers {
+        self.q18
+            .as_ref()
+            .expect("Q18's readers exist only if V18 is built")
+    }
+
     /// Q12's sources on the shared readers. They exist only if V12 is built.
     #[cfg(test)]
     pub(crate) fn q12(&self) -> &Q12Sources {
@@ -226,7 +237,10 @@ impl CollectedReaders {
     /// `requests_by_view` is split: each built consumer's own requests, before the union. The
     /// chain is one consumer of `L⁻`, labeled by its built views (`V3+V10+V5`).
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
-        let chain_label = consumers(views, &[ColView::V3, ColView::V10, ColView::V5]);
+        let chain_label = consumers(
+            views,
+            &[ColView::V3, ColView::V10, ColView::V5, ColView::V18],
+        );
         let mut counts = Vec::new();
         if let Some(chain) = &self.chain {
             counts.extend(chain.counts(chain_label));
@@ -269,7 +283,13 @@ impl CollectedReaders {
             counts.push(NamedReaderCounts::new(
                 consumers(
                     views,
-                    &[ColView::V3, ColView::V10, ColView::V5, ColView::V12],
+                    &[
+                        ColView::V3,
+                        ColView::V10,
+                        ColView::V5,
+                        ColView::V18,
+                        ColView::V12,
+                    ],
                 ),
                 "L-",
                 self.lines_before.counts(),
@@ -279,6 +299,9 @@ impl CollectedReaders {
         if let Some(q4) = &self.q4 {
             counts.extend(q4.counts());
         }
+        if let Some(q18) = &self.q18 {
+            counts.extend(q18.counts());
+        }
         counts
     }
 }
@@ -286,7 +309,7 @@ impl CollectedReaders {
 /// The names of the built views among `among`, joined with `+`: `"V12+V4"`. A shared reader is
 /// reported under them.
 pub(crate) fn consumers(views: ViewSet, among: &[ColView]) -> &'static str {
-    const LABELS: [&str; 32] = [
+    const LABELS: [&str; 64] = [
         "",
         "V3",
         "V12",
@@ -319,6 +342,38 @@ pub(crate) fn consumers(views: ViewSet, among: &[ColView]) -> &'static str {
         "V3+V4+V10+V5",
         "V12+V4+V10+V5",
         "V3+V12+V4+V10+V5",
+        "V18",
+        "V3+V18",
+        "V12+V18",
+        "V3+V12+V18",
+        "V4+V18",
+        "V3+V4+V18",
+        "V12+V4+V18",
+        "V3+V12+V4+V18",
+        "V10+V18",
+        "V3+V10+V18",
+        "V12+V10+V18",
+        "V3+V12+V10+V18",
+        "V4+V10+V18",
+        "V3+V4+V10+V18",
+        "V12+V4+V10+V18",
+        "V3+V12+V4+V10+V18",
+        "V5+V18",
+        "V3+V5+V18",
+        "V12+V5+V18",
+        "V3+V12+V5+V18",
+        "V4+V5+V18",
+        "V3+V4+V5+V18",
+        "V12+V4+V5+V18",
+        "V3+V12+V4+V5+V18",
+        "V10+V5+V18",
+        "V3+V10+V5+V18",
+        "V12+V10+V5+V18",
+        "V3+V12+V10+V5+V18",
+        "V4+V10+V5+V18",
+        "V3+V4+V10+V5+V18",
+        "V12+V4+V10+V5+V18",
+        "V3+V12+V4+V10+V5+V18",
     ];
     let mask = ColView::ALL
         .iter()

@@ -373,7 +373,10 @@ impl NarrowQ3 for ColViews {
         &self,
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<OrdersByCustkeyVector>, String> {
-        self.chain_orders_before(delta)
+        let orders = self.chain_orders_before(delta)?;
+        Ok(narrow_at(&orders, delta, |key, value| {
+            (*key, Tup3(value.0, value.1, value.2))
+        }))
     }
 
     fn joined_orders_after<V: DBData>(
