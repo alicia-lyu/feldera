@@ -11,6 +11,7 @@ pub mod col_views;
 /// The definition, generated from `col.mi` by `generate.sh`. Do not edit it.
 pub mod generated;
 pub mod owners;
+pub mod per_order;
 pub mod placeholder;
 pub mod q10;
 pub mod q12;

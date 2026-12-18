@@ -37,7 +37,8 @@
 //! | `D⁻` ([`LateOrdersBefore`]) | the upsert's and the join's reads of `D` | the orders of `σ_late(ΔL)` and of `ΔO` | before | the hook |
 //! | `O⁺` (shared, [`crate::col_scan`]) | the join's read of `O` | the orders of `σ_late(ΔL)`, through [`LateLines`] | after | routing |
 //!
-//! `N⁺` and `D⁻` are Q4's own, since only its hook defines them. `O⁺` is the same read of the
+//! `N⁺` and `D⁻` are Q4's own, since only its hook defines them. They are the generic readers of a
+//! per-order aggregate ([`crate::per_order`]) for Q4's counting of late lines. `O⁺` is the same read of the
 //! orders after the transaction that Q12 makes, so it is one shared reader with a request source
 //! for each of the two views ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)).
 //!
@@ -67,32 +68,32 @@
 
 use dbsp::{
     circuit::RootCircuit,
-    dynamic::DynWeight,
-    trace::merged_index::{
-        AggregateInput, DeltaReader, DrivingDelta, JoinPartner, MergedIndexDefinition,
-        PartnerState, Position, Reader, ReaderDefinition, RequestSource, SealedReader, SourceId,
-        StoredReader,
-    },
+    mono::UpsertedKeys,
+    trace::merged_index::{DeltaReader, Position, SealedReader, SourceId, StoredReader},
     typed_batch::SpineSnapshot,
     utils::Tup2,
-    DBData, OrdIndexedZSet, OrdWSet, OrdZSet, Stream, ZWeight,
+    DBData, OrdZSet, Stream, ZWeight,
 };
 use feldera_sqllib::{Date, SqlString};
 
 use super::{
-    col_deltas::{unfold_line_row, LineRow},
+    col_deltas::LineRow,
     col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector, SharedReaders},
     col_transaction::ColQuery,
-    col_views::{order_request, ColViews, NamedReaderCounts},
-    CustomerOrdersLineitemDefinition as Definition, Key, Payload,
+    col_views::{ColViews, NamedReaderCounts},
+    per_order::{
+        aggregate_then_join, OrderAccumulator, OrderLines, OrderOutputBefore, OrderOutputs,
+        OrderTotalAfter, OrderTotals, PerOrderAggregate, PerOrderReaders,
+    },
+    CustomerOrdersLineitemDefinition as Definition, LineitemByCustkeyOrderkeyLinenumberPayload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
-/// The rows of a reader that holds only keys: `(node, ())`, weighted by a count.
-pub type NodeVector = OrdIndexedZSet<OrderNode, ()>;
-
 /// The aggregate's input integral, as native keeps it: key-only records weighed by the count.
-pub type LateLineCounts = OrdWSet<OrderNode, ZWeight, DynWeight>;
+pub type LateLineCounts = OrderTotals<Q4Aggregate>;
+
+/// The orders that had a late line, as `D⁻` holds them: `(node, ())`.
+pub type LateOrders = OrderOutputs<Q4Aggregate>;
 
 /// Whether a line is late: committed before it was received. Q4's predicate with no substitution
 /// parameter; the same test the SQL compiler places below the aggregate of `V4` (`q3.sql`).
@@ -100,235 +101,98 @@ pub fn is_late(line: &LineRow) -> bool {
     line.4 < line.5
 }
 
-// ---- The reader definitions ----
+/// Q4's per-order aggregate: a count of the late lines, whose output row has no value.
+pub struct Q4Aggregate;
 
-/// `N⁺`: the late-line counts after the transaction, driven by the late lines of `ΔL`. It holds
-/// no stored partner: the hook builds its rows when an order ends.
-pub struct LateLineCountsAfter;
+impl PerOrderAggregate for Q4Aggregate {
+    type Total = ZWeight;
+    type Output = ();
+    const TOTALS: &'static str = "Q4 N⁺";
+    const OUTPUTS: &'static str = "Q4 D⁻";
 
-impl ReaderDefinition for LateLineCountsAfter {
-    type Index = Definition;
-    type Key = OrderNode;
-    type Val = ();
-    type Class = AggregateInput<ZWeight>;
-    type DeltaKey = OrderNode;
-    type DeltaVal = LineRow;
-    const PARTNER_STREAM: Option<u8> = None;
-    const STATE: PartnerState = PartnerState::After;
-    const REQUEST_DEPTH: usize = 2;
-    const DRIVING_DELTA: DrivingDelta =
-        DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
-    const FILTERS_REQUESTS: bool = true;
-
-    fn requests_row(_node: &Self::DeltaKey, line: &Self::DeltaVal) -> bool {
+    fn takes_part(line: &LineRow) -> bool {
         is_late(line)
     }
 
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_line_row(key, payload)
+    fn contribution(line: &LineitemByCustkeyOrderkeyLinenumberPayload) -> ZWeight {
+        ZWeight::from(line.l_commitdate < line.l_receiptdate)
     }
+
+    fn count(total: &ZWeight) -> i64 {
+        *total
+    }
+
+    fn output(_total: &ZWeight) {}
 }
+
+/// `N⁺`: the late-line counts after the transaction, driven by the late lines of `ΔL`. It holds
+/// no stored partner: the hook builds its rows when an order ends.
+pub type LateLineCountsAfter = OrderTotalAfter<Q4Aggregate>;
 
 /// `D⁻`: the orders that had a late line before the transaction. Its requests are the orders of
 /// `σ_late(ΔL)` (the aggregate's groups) and of `ΔO` (the join's driving delta), which the hook
 /// finds in key order during the scan.
-pub struct LateOrdersBefore;
+pub type LateOrdersBefore = OrderOutputBefore<Q4Aggregate>;
 
-impl ReaderDefinition for LateOrdersBefore {
-    type Index = Definition;
-    type Key = OrderNode;
-    type Val = ();
-    type Class = JoinPartner;
-    type DeltaKey = OrderNode;
-    type DeltaVal = ();
-    const PARTNER_STREAM: Option<u8> = None;
-    const STATE: PartnerState = PartnerState::Before;
-    const REQUEST_DEPTH: usize = 2;
-    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
-    // The width of an order node's prefix, which the hook's requests have.
-    const REQUEST_PATH_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
-}
+/// Q4's request source on `O⁺`: the late lines of `ΔL`, the same request side as `N⁺`'s.
+pub type LateLines = OrderLines<Q4Aggregate>;
 
-/// Q4's request source on `O⁺`: the late lines of `ΔL`.
-pub struct LateLines;
-
-impl RequestSource for LateLines {
-    type Index = Definition;
-    type DeltaKey = OrderNode;
-    type DeltaVal = LineRow;
-    const DRIVING_DELTA: DrivingDelta =
-        DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
-    const FILTERS_REQUESTS: bool = true;
-
-    fn requests_row(_node: &Self::DeltaKey, line: &Self::DeltaVal) -> bool {
-        is_late(line)
-    }
-
-    fn unfold_delta(
-        key: &Key,
-        payload: &Payload,
-    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
-        unfold_line_row(key, payload)
-    }
-}
-
-/// Whether a decoded line payload is late.
-fn payload_is_late(payload: &Payload) -> Result<bool, String> {
-    match payload {
-        Payload::LineitemByCustkeyOrderkeyLinenumber(payload) => {
-            Ok(payload.l_commitdate < payload.l_receiptdate)
-        }
-        other => Err(format!("expected a Lineitem payload, found {other:?}")),
-    }
+/// Whether a decoded line payload is late (the tests' brute force).
+#[cfg(test)]
+pub(crate) fn payload_is_late(payload: &crate::Payload) -> Result<bool, String> {
+    Ok(Q4Aggregate::contribution(crate::per_order::line_payload(payload)?) != 0)
 }
 
 // ---- Q4 as one query of COL's scan ----
 
-/// The order whose lines the hook is counting.
-struct OpenOrder {
-    node: OrderNode,
-    /// The order's request prefix: the first `REQUEST_DEPTH` fields of its key and its lines'.
-    prefix: Vec<u8>,
-    /// Whether `N⁺` requests the order (the aggregate reads its count). An order that only `ΔO`
-    /// mentions is open for `D⁻` alone.
-    counted: bool,
-    /// The weight of the order's late lines before the transaction (`Old`).
-    late_before: i64,
-    /// The same after it (`Old` plus `Dlt`).
-    late_after: i64,
-}
-
-/// Q4 as a query of COL's scan: its two readers and the hook that counts each order's late lines.
-/// Its third read, `O⁺`, is a shared reader, on which Q4 registers [`LateLines`] when it is built.
+/// Q4 as a query of COL's scan: its per-order aggregate's hook. Its third read, `O⁺`, is a shared
+/// reader, on which Q4 registers [`LateLines`] when it is built.
 pub(crate) struct Q4Query {
-    counts: Reader<LateLineCountsAfter>,
-    late_orders: Reader<LateOrdersBefore>,
+    orders: OrderAccumulator<Q4Aggregate>,
     /// [`LateLines`] on the shared `O⁺`.
     orders_source: SourceId,
-    open: Option<OpenOrder>,
 }
 
 impl Q4Query {
     /// Registers V4's source on `shared`'s `O⁺`.
     pub(crate) fn new(shared: &mut SharedReaders) -> Result<Self, String> {
         Ok(Self {
-            counts: Reader::new()?,
-            late_orders: Reader::new()?,
+            orders: OrderAccumulator::new()?,
             orders_source: shared.orders_after.add_source::<LateLines>()?,
-            open: None,
         })
     }
 
     /// Seals the readers.
     pub(crate) fn into_collected(self) -> Result<Q4Readers, String> {
-        if self.open.is_some() {
-            return Err("an order is still open: the scan did not finish the query".into());
-        }
+        let (counts, late_orders) = self.orders.into_sealed()?;
         Ok(Q4Readers {
-            counts: self.counts.into_sealed()?,
-            late_orders: self.late_orders.into_sealed()?,
+            counts,
+            late_orders,
             orders_source: self.orders_source,
         })
-    }
-
-    /// Closes the open order, if any: pushes `N⁺`'s row with the after count and `D⁻`'s row if
-    /// the order had a late line before. Orders end in ascending order, so the rows arrive
-    /// ascending.
-    fn close_order(&mut self) -> Result<(), String> {
-        let Some(order) = self.open.take() else {
-            return Ok(());
-        };
-        if order.counted && order.late_after != 0 {
-            self.counts
-                .push_ordered_row(order.node, (), order.late_after)?;
-        }
-        if order.late_before > 0 {
-            self.late_orders.push_ordered_row(order.node, (), 1)?;
-        }
-        Ok(())
-    }
-
-    /// The order step: opens the order at this position if `N⁺` requests it or `ΔO` has a row
-    /// there, and requests it for `D⁻`.
-    fn open_order(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
-        let folded = position.key().ok_or("a routed position has a key")?;
-        let prefix = folded
-            .get(..self.counts.request_width())
-            .ok_or_else(|| format!("order key {folded:?} is shorter than its request prefix"))?
-            .to_vec();
-        let counted = self.counts.requests_mut().has(&prefix);
-        let delta_here = !position.dlt().is_empty();
-        if !counted && !delta_here {
-            return Ok(());
-        }
-        let node = match Definition::unfold(folded)? {
-            Key::OrdersByCustkeyOrderkey(key) => Tup2(key.custkey, key.orderkey),
-            other => return Err(format!("expected an Orders key, found {other:?}")),
-        };
-        self.late_orders.request(&prefix)?;
-        self.open = Some(OpenOrder {
-            node,
-            prefix,
-            counted,
-            late_before: 0,
-            late_after: 0,
-        });
-        Ok(())
-    }
-
-    /// The line step: adds the late lines at this position, before (`Old`) and after (`Old` plus
-    /// `Dlt`), to the open order, if the line belongs to it.
-    fn count_line(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
-        let Some(order) = &self.open else {
-            return Ok(());
-        };
-        let folded = position.key().ok_or("a routed position has a key")?;
-        if !folded.starts_with(&order.prefix) {
-            return Ok(());
-        }
-        let mut late_dlt = 0;
-        for (payload, weight) in position.dlt() {
-            if payload_is_late(payload)? {
-                late_dlt += weight;
-            }
-        }
-        let mut late_old = 0;
-        if position.in_old() {
-            for (payload, weight) in &position.decoded()?.old {
-                if payload_is_late(payload)? {
-                    late_old += weight;
-                }
-            }
-        }
-        let order = self.open.as_mut().expect("the order was open above");
-        order.late_before += late_old;
-        order.late_after += late_old + late_dlt;
-        Ok(())
     }
 }
 
 impl ColQuery for Q4Query {
     /// `N⁺` notes requests in the capture of `Dlt`; `D⁻`'s requests come from the hook.
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
-        vec![&mut self.counts]
+        self.orders.capture_readers()
     }
 
     /// Both readers' rows are built by the hook, so the routing has none to fill.
     fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
-        Vec::new()
+        self.orders.stored_readers()
     }
 
     /// A new group ends the last order of the previous one.
     fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {
-        self.close_order()
+        self.orders.enter_group()
     }
 
     /// The hook's step at a position, before the routing. An order closes the one before it and
-    /// may open; a line of an open order is counted; a customer needs no step. The hook reads and
-    /// requests only its own readers, so the shared ones are untouched.
+    /// opens if `N⁺` requests it or `ΔO` has a row there; a line of an open order is counted; a
+    /// customer needs no step. The hook reads and requests only its own readers, so the shared
+    /// ones are untouched.
     fn steps(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
@@ -340,17 +204,17 @@ impl ColQuery for Q4Query {
             .ok_or("a routed position has a key")?;
         match stream {
             INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
-                self.close_order()?;
-                self.open_order(position)
+                let delta_here = !position.dlt().is_empty();
+                self.orders.order_position(position, delta_here)
             }
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.count_line(position),
+            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.orders.line_position(position),
             _ => Ok(()),
         }
     }
 
     /// The last order of the scan ends here.
     fn finish(&mut self) -> Result<(), String> {
-        self.close_order()
+        self.orders.finish()
     }
 }
 
@@ -374,6 +238,12 @@ impl Q4Readers {
 
 // ---- The state's partner reads and the view ----
 
+/// Where Q4's two sealed readers sit in a collected transaction.
+const Q4_READERS: PerOrderReaders<Q4Aggregate> = PerOrderReaders {
+    totals: |readers| &readers.q4().counts,
+    outputs: |readers| &readers.q4().late_orders,
+};
+
 impl ColViews {
     /// Q4's `N⁺`: the late-line counts after the transaction at the orders of the aggregate's
     /// delta `ΔW`, which are the orders of `σ_late(ΔL)`.
@@ -381,46 +251,32 @@ impl ColViews {
         &self,
         delta: &SpineSnapshot<LateLineCounts>,
     ) -> Result<SpineSnapshot<LateLineCounts>, String> {
-        self.transaction.views().partner(
-            |readers| &readers.q4().counts,
-            delta,
-            order_request,
-            "Q4 N⁺",
-        )
+        self.order_totals_after(Q4_READERS, delta)
     }
 
     /// Q4's `D⁻` for the aggregate's upsert: the orders that had a late line before the
     /// transaction, at the keys of the upserts.
     pub fn q4_late_orders_before_at_groups(
         &self,
-        keys: &dbsp::mono::UpsertedKeys<'_, OrderNode>,
-    ) -> Result<SpineSnapshot<NodeVector>, String> {
-        self.transaction.views().partner_for_keys(
-            |readers| &readers.q4().late_orders,
-            || keys.iter().cloned().collect(),
-            order_request,
-            "Q4 D⁻ at the aggregate's groups",
-        )
+        keys: &UpsertedKeys<'_, OrderNode>,
+    ) -> Result<SpineSnapshot<LateOrders>, String> {
+        self.order_outputs_before_at_groups(Q4_READERS, keys)
     }
 
     /// Q4's `D⁻` for the join: the same reader at the orders of `ΔO`.
     pub fn q4_late_orders_before(
         &self,
         delta: &SpineSnapshot<OrdersByNodeVector>,
-    ) -> Result<SpineSnapshot<NodeVector>, String> {
-        self.transaction.views().partner(
-            |readers| &readers.q4().late_orders,
-            delta,
-            order_request,
-            "Q4 D⁻",
-        )
+    ) -> Result<SpineSnapshot<LateOrders>, String> {
+        self.order_outputs_before(Q4_READERS, delta)
     }
 }
 
 /// `V4`: the orders that have a late line, maintained as the native plan does: `ΔW` is the change
 /// of each order's late-line count, `ΔD` the aggregate's change (the orders that gain or lose
-/// their first or last late line), and `ΔV4 = ΔD ⋈ O⁺ + D⁻ ⋈ ΔO`. The aggregate's input and
-/// output integrals and the join's two partners are read from the collected readers.
+/// their first or last late line), and `ΔV4 = ΔD ⋈ O⁺ + D⁻ ⋈ ΔO`
+/// ([`aggregate_then_join`]). The aggregate's input and output integrals and the join's two
+/// partners are read from the collected readers.
 ///
 /// The late test ([`is_late`]) is applied below the aggregate, as the SQL compiler places it for
 /// the native circuit, to `ΔL` before it is weighed, so the contract check sees only the orders
@@ -435,42 +291,18 @@ where
     OV: DBData,
     F: Fn(&OrderNode, &Tup2<Date, SqlString>) -> OV + Clone + 'static,
 {
-    let (counts_state, groups_state, orders_state, before_state) =
-        (state.clone(), state.clone(), state.clone(), state.clone());
-    drop(state);
     // The late lines, one row per line, keyed by order: `s3` of the native plan.
     let late_lines = lines.flat_map_index(|(node, line)| is_late(line).then_some((*node, ())));
-    // `ΔD`: the orders whose late-line count crosses zero.
-    let changed = late_lines.aggregate_linear_postprocess_with_snapshot_readers(
+    aggregate_then_join::<Q4Aggregate, _, _, _, _, _, _>(
+        &late_lines,
         |_| 1,
-        |_| (),
-        move |delta| {
-            counts_state
-                .q4_late_line_counts_after(delta)
-                .expect("Q4 N+ reconstruction failed")
-        },
-        move |keys| {
-            groups_state
-                .q4_late_orders_before_at_groups(keys)
-                .expect("Q4 D- reconstruction failed for the aggregate")
-        },
-    );
-    changed
-        .join_index_with_snapshot_readers(
-            orders,
-            move |delta| {
-                orders_state
-                    .orders_after(delta)
-                    .expect("Q4 O+ reconstruction failed")
-            },
-            move |delta| {
-                before_state
-                    .q4_late_orders_before(delta)
-                    .expect("Q4 D- reconstruction failed for the join")
-            },
-            move |node, (), order| Some((row(node, order), ())),
-        )
-        .map(|(row, _)| row.clone())
+        orders,
+        state,
+        Q4_READERS,
+        |state, delta| state.orders_after(delta),
+        move |node, (), order| Some((row(node, order), ())),
+    )
+    .map(|(row, _)| row.clone())
 }
 
 #[cfg(test)]
