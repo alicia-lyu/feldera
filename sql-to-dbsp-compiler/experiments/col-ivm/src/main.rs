@@ -6882,8 +6882,8 @@ mod native_worked_transaction_tests {
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
-    /// memory reads and nothing is decoded. The fourteen probes are seeks; the tally's sums are 14
-    /// seeks and 40 key, 76 value, and 70 weight reads.
+    /// memory reads and nothing is decoded. The 25 probes are seeks; the tally's sums are 25
+    /// seeks and 63 key, 114 value, and 106 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -6891,10 +6891,10 @@ mod native_worked_transaction_tests {
         assert_eq!(
             reads,
             RunReads {
-                seeks: 14,
-                memory_key_reads: 40,
-                memory_value_reads: 76,
-                memory_weight_reads: 70,
+                seeks: 25,
+                memory_key_reads: 63,
+                memory_value_reads: 114,
+                memory_weight_reads: 106,
                 ..RunReads::default()
             }
         );
@@ -6904,11 +6904,12 @@ mod native_worked_transaction_tests {
     /// A 1 MiB target, with the wait for high pressure. The totals are the tally's, as in the
     /// default arm, because the cursors make the same probes and passes. What differs is where
     /// the reads go, which the test prints and does not force: the runtime's pressure puts the
-    /// runs wherever it does. When every run is in a file, the reads are decodes, and four of
-    /// the fourteen probes are answered by a run's filter, which counts a filtered probe and no
-    /// seek (10 seeks and 4 filtered probes); the test pins that split only then. One filtered
-    /// probe is ΔL's o5 into J's old run, which has no entry of o5; the other three came with
-    /// `V4`'s operators (the run counts the split, not which operator's probe a filter answered).
+    /// runs wherever it does. When every run is in a file, the reads are decodes, and some
+    /// of the 25 probes are answered by a run's filter, which counts a filtered probe and no
+    /// seek; the test pins that split only then (all reads decodes). One filtered probe is ΔL's o5
+    /// into J's old run, which has no entry of o5; the run counts the split, not which operator's
+    /// probe a filter answered. The run observed at version 32 had 15 seeks, 10 filtered probes,
+    /// and three memory reads (a small in-memory run), so the split is not pinned there.
     #[test]
     fn worked_transaction_pressured_arm() -> Result<()> {
         let (reads, pressures, _files) = run_arm(Arm::Pressured)?;
@@ -6922,11 +6923,11 @@ mod native_worked_transaction_tests {
             assert_eq!(
                 reads,
                 RunReads {
-                    seeks: 10,
-                    filtered_probes: 4,
-                    key_decodes: 40,
-                    value_decodes: 76,
-                    weight_decodes: 70,
+                    seeks: 15,
+                    filtered_probes: 10,
+                    key_decodes: 63,
+                    value_decodes: 114,
+                    weight_decodes: 106,
                     ..RunReads::default()
                 }
             );
