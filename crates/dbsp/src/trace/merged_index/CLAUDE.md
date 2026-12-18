@@ -127,13 +127,14 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 
 | Symbol | Role |
 | --- | --- |
-| `ReaderDefinition` | Static plan: `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07); `REQUEST_PATH_STREAM`, for a reader with neither a partner nor a driving stream, to give its request width (Q4's `D⁻`, decision of 2026-12-08) |
+| `ReaderClass`, `JoinPartner`, `AggregateInput<W>` | The types of a kind of reader: the partner batch (`OrdIndexedZSet`, or native's key-only `OrdWSet` for an aggregate's input), its builder, and its weight; each definition names one with `type Class` ([reader-classes.md](../../../../../docs/design/merged-index/reader-classes.md)) |
+| `ReaderDefinition` | Static plan: `Class`, `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07); `REQUEST_PATH_STREAM`, for a reader with neither a partner nor a driving stream, to give its request width (Q4's `D⁻`, decision of 2026-12-08) |
 | `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or requests that the index-specific hook computes during the scan (`Reader::request`): the output of a join (Q3's `L⁻`) or the orders that two sources mention (Q4's `D⁻`) |
 | `Delta<R>` | The driving delta; owned by the caller of `build_deltas`; `into_batch` moves it out |
 | `capture` | Reads `Dlt` once: touched groups, requests (through `DeltaReader`, implemented by `Reader`), and one decode per payload of each stream that some reader drives or reads in the after state; returns the decoded entries in `Captured` |
 | `build_deltas` | After the scan: consumes the decoded entries one at a time into the driving deltas (`DeltaSink`, implemented by `Delta`) |
 | `route` / `Position` | Offers each position (a key of `Old`, of `Dlt`, or both) to the stored readers by folded key alone; reads and decodes `Old`'s payloads once, unfolds the key once, and gives each keeper its state's values (a before reader never keeps a key `Old` lacks). `Position::dlt` shows `Dlt`'s values without reading `Old` |
-| `RowBuilder` | Pushes rows straight into DBSP's builder an entry at a time (at most three rows of one folded key; reorders and consolidates within an entry, errors on entries out of order; no general sort; user decision of 2026-11-12) |
+| `RowBuilder<C, K, V>` | Pushes rows straight into the class's DBSP builder an entry at a time (at most three rows of one folded key; reorders and consolidates within an entry, errors on entries out of order; no general sort; user decision of 2026-11-12) |
 | `Reader::into_sealed`, `SealedReader` | The finished requests and partner batch, `Sync`, so joins read with no lock |
 | `ReaderCounts` | Per reader and transaction: requests, driving entries the request filter dropped, entries kept, values taken (a decode shared by several readers counts for each that took it). `Reader::counts`, `SealedReader::counts` |
 

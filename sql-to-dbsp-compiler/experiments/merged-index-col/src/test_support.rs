@@ -6,14 +6,15 @@
 use std::sync::Arc;
 
 use dbsp::{
+    algebra::HasZero,
     dynamic::{DowncastTrait, DynData},
     trace::{
         merged_index::{MergedIndexBatch, ReaderDefinition, SealedReader, SourceSnapshot},
         BatchReader as DynamicBatchReader, BatchReaderFactories, Cursor, OrdIndexedWSetFactories,
         WithSnapshot,
     },
-    typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    DBData, DynZWeight, OrdIndexedZSet,
+    typed_batch::{Batch as TypedBatchTrait, BatchReader, SpineSnapshot, TypedBatch},
+    DynZWeight,
 };
 
 use crate::{build_batch, Key, Payload, StoredPayload};
@@ -43,19 +44,17 @@ pub(crate) fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
 }
 
 /// The rows of `batch` with nonzero weights. The cursor of a snapshot of several runs sums each
-/// row's weights across them.
-pub(crate) fn tuples<K: DBData, V: DBData>(
-    batch: &impl BatchReader<Key = K, Val = V, DynR = DynZWeight, Time = ()>,
-) -> Vec<(K, V, i64)> {
+/// row's weights across them. A key-only batch (an aggregate's input) gives a unit value.
+pub(crate) fn tuples<B: BatchReader<Time = ()>>(batch: &B) -> Vec<(B::Key, B::Val, B::R)> {
     let mut cursor = batch.inner().cursor();
     let mut rows = Vec::new();
     while cursor.key_valid() {
         while cursor.val_valid() {
-            let weight = **cursor.weight();
-            if weight != 0 {
+            let weight = cursor.weight().downcast_checked::<B::R>().clone();
+            if !weight.is_zero() {
                 rows.push((
-                    cursor.key().downcast_checked::<K>().clone(),
-                    cursor.val().downcast_checked::<V>().clone(),
+                    cursor.key().downcast_checked::<B::Key>().clone(),
+                    cursor.val().downcast_checked::<B::Val>().clone(),
                     weight,
                 ));
             }
@@ -67,9 +66,7 @@ pub(crate) fn tuples<K: DBData, V: DBData>(
 }
 
 /// A driving delta as the snapshot that a join hands its reader.
-pub(crate) fn snap<K: DBData, V: DBData>(
-    batch: OrdIndexedZSet<K, V>,
-) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
+pub(crate) fn snap<B: TypedBatchTrait<Time = ()>>(batch: B) -> SpineSnapshot<B> {
     TypedBatch::new(batch.into_inner().into_ro_snapshot())
 }
 

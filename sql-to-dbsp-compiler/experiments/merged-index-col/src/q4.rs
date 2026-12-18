@@ -67,13 +67,15 @@
 
 use dbsp::{
     circuit::RootCircuit,
+    dynamic::DynWeight,
     trace::merged_index::{
-        DeltaReader, DrivingDelta, MergedIndexDefinition, PartnerState, Position, Reader,
-        ReaderDefinition, RequestSource, SealedReader, SourceId, StoredReader,
+        AggregateInput, DeltaReader, DrivingDelta, JoinPartner, MergedIndexDefinition,
+        PartnerState, Position, Reader, ReaderDefinition, RequestSource, SealedReader, SourceId,
+        StoredReader,
     },
     typed_batch::SpineSnapshot,
     utils::Tup2,
-    DBData, OrdIndexedZSet, OrdZSet, Stream,
+    DBData, OrdIndexedZSet, OrdWSet, OrdZSet, Stream, ZWeight,
 };
 use feldera_sqllib::{Date, SqlString};
 
@@ -88,6 +90,9 @@ use super::{
 
 /// The rows of a reader that holds only keys: `(node, ())`, weighted by a count.
 pub type NodeVector = OrdIndexedZSet<OrderNode, ()>;
+
+/// The aggregate's input integral, as native keeps it: key-only records weighed by the count.
+pub type LateLineCounts = OrdWSet<OrderNode, ZWeight, DynWeight>;
 
 /// Whether a line is late: committed before it was received. Q4's predicate with no substitution
 /// parameter; the same test the SQL compiler places below the aggregate of `V4` (`q3.sql`).
@@ -105,6 +110,7 @@ impl ReaderDefinition for LateLineCountsAfter {
     type Index = Definition;
     type Key = OrderNode;
     type Val = ();
+    type Class = AggregateInput<ZWeight>;
     type DeltaKey = OrderNode;
     type DeltaVal = LineRow;
     const PARTNER_STREAM: Option<u8> = None;
@@ -135,6 +141,7 @@ impl ReaderDefinition for LateOrdersBefore {
     type Index = Definition;
     type Key = OrderNode;
     type Val = ();
+    type Class = JoinPartner;
     type DeltaKey = OrderNode;
     type DeltaVal = ();
     const PARTNER_STREAM: Option<u8> = None;
@@ -372,8 +379,8 @@ impl ColViews {
     /// delta `ΔW`, which are the orders of `σ_late(ΔL)`.
     pub fn q4_late_line_counts_after(
         &self,
-        delta: &SpineSnapshot<NodeVector>,
-    ) -> Result<SpineSnapshot<NodeVector>, String> {
+        delta: &SpineSnapshot<LateLineCounts>,
+    ) -> Result<SpineSnapshot<LateLineCounts>, String> {
         self.transaction.views().partner(
             |readers| &readers.q4().counts,
             delta,

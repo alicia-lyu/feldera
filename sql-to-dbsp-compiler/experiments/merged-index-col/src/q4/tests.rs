@@ -9,10 +9,10 @@ use crate::{
     LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
     OrdersByCustkeyOrderkeyPayload, Payload,
 };
-use dbsp::trace::merged_index::{ReaderDefinition, SealedReader};
+use dbsp::trace::merged_index::{JoinPartner, ReaderDefinition, SealedReader};
 use dbsp::utils::{Tup2, Tup3};
+use dbsp::OrdZSet;
 use dbsp::{circuit::CircuitConfig, trace::merged_index::Pass, OutputHandle, Runtime};
-use dbsp::{OrdIndexedZSet, OrdZSet};
 use feldera_sqllib::{Date, SqlString};
 use proptest::{prelude::*, test_runner::TestCaseError};
 
@@ -376,8 +376,7 @@ fn a_node_that_nothing_requested_is_a_broken_contract() {
     state.publish(source(vec![old]), run(dlt)).unwrap();
     state.collect(Pass::Seek).unwrap();
     // No late line of `ΔL` is at (9, 90), so `N⁺` never requested it.
-    let unrequested =
-        OrdIndexedZSet::<OrderNode, ()>::from_tuples((), vec![Tup2(Tup2(Tup2(9, 90), ()), 1)]);
+    let unrequested = LateLineCounts::from_keys((), vec![Tup2(Tup2(9, 90), 1)]);
     let error = state
         .q4_late_line_counts_after(&snap(unrequested))
         .unwrap_err();
@@ -644,7 +643,9 @@ type ReaderState<R> = (
     )>,
 );
 
-fn reader_state<R: ReaderDefinition>(reader: &SealedReader<R>) -> ReaderState<R> {
+fn reader_state<R: ReaderDefinition<Class = JoinPartner>>(
+    reader: &SealedReader<R>,
+) -> ReaderState<R> {
     (requests_of(reader), tuples(&reader.partner()))
 }
 
@@ -686,8 +687,14 @@ fn the_shared_scans_readers_equal_q4s_separate_collection() {
                 alone_views.collected().unwrap(),
             );
             assert_eq!(
-                reader_state(&readers.q4().counts),
-                reader_state(&alone.q4().counts),
+                (
+                    requests_of(&readers.q4().counts),
+                    tuples(&readers.q4().counts.partner())
+                ),
+                (
+                    requests_of(&alone.q4().counts),
+                    tuples(&alone.q4().counts.partner())
+                ),
                 "{pass:?}: N+"
             );
             assert_eq!(

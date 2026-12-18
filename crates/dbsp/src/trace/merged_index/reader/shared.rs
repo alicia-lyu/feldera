@@ -36,13 +36,13 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{
     DBData, ZWeight,
-    typed_batch::{OrdIndexedZSet, SpineSnapshot},
+    typed_batch::{Batch as TypedBatchTrait, BatchReader, SpineSnapshot},
 };
 
 use super::{
-    DeltaReader, DrivingDelta, Inner, MergedIndexDefinition, PartnerRows, PartnerState,
-    ReaderCounts, ReaderDefinition, Requests, SealedReader, StoredReader, driving_request_width,
-    snapshot_of,
+    ClassBatch, ClassInner, DeltaReader, DrivingDelta, MergedIndexDefinition, PartnerBatch,
+    PartnerRows, PartnerState, ReaderClass, ReaderCounts, ReaderDefinition, Requests, SealedReader,
+    StoredReader, driving_request_width, snapshot_of,
 };
 
 type IndexKey<D> = <D as MergedIndexDefinition>::Key;
@@ -57,6 +57,10 @@ pub trait PartnerDefinition {
     /// The key and value of the partner batch's rows.
     type Key: DBData;
     type Val: DBData;
+
+    /// The kind of reader, which fixes the partner batch and its weight
+    /// ([`ReaderDefinition::Class`]).
+    type Class: ReaderClass<Self::Key, Self::Val>;
 
     /// The stream whose entries the partner batch keeps, or `None` if the hook builds the rows
     /// ([`ReaderDefinition::PARTNER_STREAM`]). Only a reader with a stream can be shared in the
@@ -87,6 +91,7 @@ impl<R: ReaderDefinition> PartnerDefinition for R {
     type Index = <R as ReaderDefinition>::Index;
     type Key = <R as ReaderDefinition>::Key;
     type Val = <R as ReaderDefinition>::Val;
+    type Class = <R as ReaderDefinition>::Class;
 
     const PARTNER_STREAM: Option<u8> = <R as ReaderDefinition>::PARTNER_STREAM;
     const STATE: PartnerState = <R as ReaderDefinition>::STATE;
@@ -277,7 +282,7 @@ pub struct SharedReader<P: PartnerDefinition> {
     /// the first stream source.
     request_width: Option<usize>,
     sources: Vec<SourceRequests<P::Index>>,
-    partner: PartnerRows<P::Key, P::Val>,
+    partner: PartnerRows<P::Class, P::Key, P::Val>,
     /// The shared work: `keys_kept` and `values_taken`. The other fields are derived from the
     /// sources when asked.
     counts: ReaderCounts,
@@ -382,7 +387,12 @@ impl<P: PartnerDefinition> SharedReader<P> {
     }
 
     /// Adds a partner row that the hook built ([`Reader::push_row`](super::Reader::push_row)).
-    pub fn push_row(&mut self, key: P::Key, value: P::Val, weight: ZWeight) -> Result<(), String> {
+    pub fn push_row(
+        &mut self,
+        key: P::Key,
+        value: P::Val,
+        weight: <P::Class as ReaderClass<P::Key, P::Val>>::Weight,
+    ) -> Result<(), String> {
         match &mut self.partner {
             PartnerRows::Building(builder) => {
                 self.counts.values_taken += 1;
@@ -424,11 +434,11 @@ impl<P: PartnerDefinition> SharedReader<P> {
 
     /// The partner batch, as the one-batch snapshot that a join reads, once
     /// [`seal_partner`](Self::seal_partner) has sealed it.
-    pub fn partner(&self) -> Result<SpineSnapshot<OrdIndexedZSet<P::Key, P::Val>>, String> {
+    pub fn partner(&self) -> Result<SpineSnapshot<ClassBatch<P::Class, P::Key, P::Val>>, String> {
         let PartnerRows::Sealed(batch) = &self.partner else {
             return Err("the partner batch is not sealed yet".into());
         };
-        Ok(snapshot_of(batch))
+        Ok(snapshot_of::<ClassBatch<P::Class, P::Key, P::Val>>(batch))
     }
 
     /// Seals the partner batch, once the routing is done.
@@ -499,6 +509,7 @@ impl<P: PartnerDefinition> StoredReader<P::Index> for SharedReader<P> {
         weight: ZWeight,
     ) -> Result<(), String> {
         let (row_key, row_value) = P::unfold_partner(key, payload)?;
+        let weight = <P::Class as ReaderClass<P::Key, P::Val>>::weight_of_index_entry(weight)?;
         self.push_row(row_key, row_value, weight)
     }
 
@@ -518,14 +529,14 @@ struct SealedSource {
 /// share it without a lock.
 pub struct SealedSharedReader<P: PartnerDefinition> {
     sources: Vec<SealedSource>,
-    partner: Arc<Inner<P::Key, P::Val>>,
+    partner: Arc<ClassInner<P::Class, P::Key, P::Val>>,
     counts: ReaderCounts,
 }
 
 impl<P: PartnerDefinition> SealedSharedReader<P> {
     /// The partner batch, as the one-batch snapshot that a join reads.
-    pub fn partner(&self) -> SpineSnapshot<OrdIndexedZSet<P::Key, P::Val>> {
-        snapshot_of(&self.partner)
+    pub fn partner(&self) -> SpineSnapshot<ClassBatch<P::Class, P::Key, P::Val>> {
+        snapshot_of::<ClassBatch<P::Class, P::Key, P::Val>>(&self.partner)
     }
 
     /// The requests of one source. Panics on an id of another reader.
@@ -555,11 +566,11 @@ impl<P: PartnerDefinition> SealedSharedReader<P> {
 /// ([`TransactionViews::partner`](crate::trace::merged_index::TransactionViews::partner)) tests
 /// against: [`SealedReader`] and [`SealedSharedReader`].
 pub trait SealedPartner {
-    type Key: DBData;
-    type Val: DBData;
+    /// The partner batch's type, the reader's class batch ([`ReaderClass::Batch`]).
+    type Batch: TypedBatchTrait<Time = ()>;
 
     /// The partner batch, as the one-batch snapshot that a join reads.
-    fn partner_snapshot(&self) -> SpineSnapshot<OrdIndexedZSet<Self::Key, Self::Val>>;
+    fn partner_snapshot(&self) -> SpineSnapshot<Self::Batch>;
 
     /// Whether `prefix` is a request of the reader, or of any of its sources.
     fn is_requested(&self, prefix: &[u8]) -> bool;
@@ -569,10 +580,9 @@ pub trait SealedPartner {
 }
 
 impl<R: ReaderDefinition> SealedPartner for SealedReader<R> {
-    type Key = R::Key;
-    type Val = R::Val;
+    type Batch = PartnerBatch<R>;
 
-    fn partner_snapshot(&self) -> SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>> {
+    fn partner_snapshot(&self) -> SpineSnapshot<PartnerBatch<R>> {
         self.partner()
     }
 
@@ -586,10 +596,9 @@ impl<R: ReaderDefinition> SealedPartner for SealedReader<R> {
 }
 
 impl<P: PartnerDefinition> SealedPartner for SealedSharedReader<P> {
-    type Key = P::Key;
-    type Val = P::Val;
+    type Batch = ClassBatch<P::Class, P::Key, P::Val>;
 
-    fn partner_snapshot(&self) -> SpineSnapshot<OrdIndexedZSet<P::Key, P::Val>> {
+    fn partner_snapshot(&self) -> SpineSnapshot<ClassBatch<P::Class, P::Key, P::Val>> {
         self.partner()
     }
 

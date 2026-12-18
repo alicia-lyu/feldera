@@ -26,7 +26,7 @@
 
 use dbsp::{
     trace::merged_index::{
-        DeltaReader, DrivingDelta, PartnerDefinition, PartnerState, RequestSource,
+        DeltaReader, DrivingDelta, JoinPartner, PartnerDefinition, PartnerState, RequestSource,
         SealedSharedReader, SharedReader, StoredReader,
     },
     typed_batch::SpineSnapshot,
@@ -64,6 +64,7 @@ impl PartnerDefinition for OrdersAfterPartner {
     type Index = Definition;
     type Key = OrderNode;
     type Val = Tup2<Date, SqlString>;
+    type Class = JoinPartner;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
     const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 2;
@@ -86,6 +87,7 @@ impl PartnerDefinition for LinesBeforePartner {
     type Index = Definition;
     type Key = OrderNode;
     type Val = LineRow;
+    type Class = JoinPartner;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
     const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;

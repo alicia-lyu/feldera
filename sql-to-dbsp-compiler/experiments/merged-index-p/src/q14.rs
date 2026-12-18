@@ -40,9 +40,9 @@ use dbsp::{
     circuit::RootCircuit,
     trace::merged_index::{
         build_deltas, capture, measure_collection, route, Delta, DeltaReader, DeltaSink,
-        DrivingDelta, MergedIndexBatch, PartnerState, Pass, Position, Published, Reader,
-        ReaderDefinition, ScanSession, SealedReader, SessionCounts, SessionReads, SourceSnapshot,
-        StoredReader, TransactionViews,
+        DrivingDelta, JoinPartner, MergedIndexBatch, PartnerState, Pass, Position, Published,
+        Reader, ReaderDefinition, ScanSession, SealedReader, SessionCounts, SessionReads,
+        SourceSnapshot, StoredReader, TransactionViews,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup6},
@@ -99,6 +99,7 @@ impl ReaderDefinition for PartsAfter {
     type Index = Definition;
     type Key = Tup1<i64>;
     type Val = Tup1<SqlString>;
+    type Class = JoinPartner;
     type DeltaKey = Tup1<i64>;
     type DeltaVal = LineValue;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_PART_BY_PARTKEY);
@@ -132,6 +133,7 @@ impl ReaderDefinition for LineitemsBefore {
     type Index = Definition;
     type Key = Tup1<i64>;
     type Val = LineValue;
+    type Class = JoinPartner;
     type DeltaKey = Tup1<i64>;
     type DeltaVal = Tup1<SqlString>;
     const PARTNER_STREAM: Option<u8> =

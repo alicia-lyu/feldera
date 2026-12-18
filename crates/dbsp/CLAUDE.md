@@ -57,14 +57,17 @@ followed by `Upsert`. It builds DBSP's own three operators and replaces the two 
 - Both trace streams become empty placeholders, so the operators keep their scheduling and the
   circuit holds no state. The reads of each snapshot, and the reader callback, count under the
   `RequestedSlice` read owner (`ReadOwnerCursor`).
-- The weighed input is an indexed Z-set with one erased unit value per key (`dyn_weigh_generic` no
-  longer requires `DynUnit` values; `WeightedCount` counts any value type), and the weights are
-  `ZWeight`s, so that a merged-index reader's partner batch (an `OrdIndexedZSet`) is the
-  aggregate's trace batch with no conversion.
+- The weighed input is native's own batch, an `OrdWSet<K, A, DynWeight>` (key-only records weighed
+  by the accumulator `A`), and the typed swap is generic over `A: DBWeight + MulByRef<ZWeight>`, as
+  `aggregate_linear_postprocess_persistent` is (decided 2026-12-18). The factories are native's
+  `IncAggregateLinearFactories`. A merged-index reader of class `AggregateInput<A>` builds that
+  batch ([reader-classes.md](../../docs/design/merged-index/reader-classes.md)). An in-memory
+  key-only batch counts no run reads, so the input integral adds none to the `RequestedSlice`
+  owner, as native's input trace adds none; the output integral's `OrdIndexedZSet` counts as before.
 
 `TransactionViews::partner_for_keys` is `partner` for keys that are not a delta snapshot (the
-upserts). Tests: filter `supplied_snapshot_aggregate` (a proptest against the native operator with
-the true integrals, and the read owner).
+upserts). Tests: filter `supplied_snapshot_aggregate` (proptests against the native operator with
+the true integrals, for a `ZWeight` and a `Tup3` accumulator, and the read owner).
 
 ## Run counters
 

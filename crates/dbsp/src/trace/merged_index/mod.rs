@@ -26,9 +26,10 @@ pub use reader::shared::{
     SourceCounts, SourceId, SourceRequests,
 };
 pub use reader::{
-    Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, PartnerState, Position, Reader,
-    ReaderCounts, ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas,
-    capture, route,
+    AggregateInput, Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, JoinPartner,
+    PartnerBatch, PartnerState, PartnerWeight, Position, Reader, ReaderClass, ReaderCounts,
+    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas, capture,
+    route,
 };
 pub use run_merge::{DecodedEntry, RunMerge, Taken};
 pub use session::{Decoded, Pass, ScanSession, SessionCounts};

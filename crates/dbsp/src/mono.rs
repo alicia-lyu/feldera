@@ -25,8 +25,8 @@
 use std::mem::take;
 
 use crate::{
-    DBData, DBWeight, DynZWeight, NestedCircuit, OrdIndexedZSet, OrdZSet, RootCircuit, Stream,
-    TypedBox, ZWeight,
+    DBData, DBWeight, DynZWeight, NestedCircuit, OrdIndexedZSet, OrdWSet, OrdZSet, RootCircuit,
+    Stream, TypedBox, ZWeight,
     algebra::MulByRef,
     circuit::{WithClock, adaptive_joins_enabled},
     dynamic::{DowncastTrait, DynData, DynOpt, DynPairs, DynUnit, DynWeight, Erase},
@@ -34,10 +34,7 @@ use crate::{
         Aggregator,
         dynamic::{
             MonoIndexedZSet,
-            aggregate::{
-                DynAggregatorImpl, IncAggregateFactories, IncAggregateLinearFactories,
-                SnapshotAggregateLinearFactories,
-            },
+            aggregate::{DynAggregatorImpl, IncAggregateFactories, IncAggregateLinearFactories},
             controlled_filter::ControlledFilterFactories,
             distinct::{DistinctFactories, HashDistinctFactories},
             join::{AntijoinFactories, JoinFactories},
@@ -173,10 +170,10 @@ where
     /// output integral that its upsert reads (see
     /// [`Stream::dyn_aggregate_linear_with_snapshot_readers`]).
     ///
-    /// `f` weighs each input row (the weights are `ZWeight`s, so a count is `|_| 1`) and `of`
-    /// turns a key's total into its output value. The aggregate sums the weights per key, so the
-    /// supplied input integral is one row `(key, ())` per key, whose weight is that sum after the
-    /// step.
+    /// `f` weighs each input row by an accumulator `A` and `of` turns a key's total into its
+    /// output value, as in `aggregate_linear_postprocess`. The aggregate sums the weights per
+    /// key, so the supplied input integral is native's own batch, an [`OrdWSet`] of one record
+    /// `(key, total)` for each key with a total after the step.
     ///
     /// * `read_input_after` gets the delta of the weighed input and returns the integral after
     ///   the step, at least at the delta's keys.
@@ -186,7 +183,7 @@ where
     /// Each reader's snapshot is read under the requested-slice read owner, and the caller keeps
     /// the state behind it valid through the flush.
     #[track_caller]
-    pub fn aggregate_linear_postprocess_with_snapshot_readers<F, OF, OV, RI, RO>(
+    pub fn aggregate_linear_postprocess_with_snapshot_readers<F, A, OF, OV, RI, RO>(
         &self,
         f: F,
         of: OF,
@@ -194,28 +191,29 @@ where
         read_output_before: RO,
     ) -> Stream<RootCircuit, OrdIndexedZSet<K, OV>>
     where
+        A: DBWeight + MulByRef<ZWeight, Output = A>,
         OV: DBData,
-        F: Fn(&V) -> ZWeight + Clone + 'static,
-        OF: Fn(ZWeight) -> OV + Clone + 'static,
-        RI: Fn(&SpineSnapshot<OrdIndexedZSet<K, ()>>) -> SpineSnapshot<OrdIndexedZSet<K, ()>>
+        F: Fn(&V) -> A + Clone + 'static,
+        OF: Fn(A) -> OV + Clone + 'static,
+        RI: Fn(&SpineSnapshot<OrdWSet<K, A, DynWeight>>) -> SpineSnapshot<OrdWSet<K, A, DynWeight>>
             + 'static,
         RO: Fn(&UpsertedKeys<'_, K>) -> SpineSnapshot<OrdIndexedZSet<K, OV>> + 'static,
     {
-        let factories = SnapshotAggregateLinearFactories::<MonoIndexedZSet, MonoIndexedZSet>::new::<
-            K,
+        let factories: IncAggregateLinearFactories<
+            MonoIndexedZSet,
+            DynWeight,
+            MonoIndexedZSet,
             (),
-            ZWeight,
-            OV,
-        >();
+        > = IncAggregateLinearFactories::new::<K, A, OV>();
 
         self.inner()
             .dyn_aggregate_linear_with_snapshot_readers(
                 &factories,
-                Box::new(move |_k, v, r: &DynZWeight, acc: &mut DynZWeight| unsafe {
-                    **acc = f(v.downcast::<V>()).mul_by_ref(&**r)
+                Box::new(move |_k, v, r, acc| unsafe {
+                    *acc.downcast_mut::<A>() = f(v.downcast::<V>()).mul_by_ref(&**r)
                 }),
-                Box::new(move |w: &mut DynZWeight, out: &mut DynData| unsafe {
-                    *out.downcast_mut::<OV>() = of(**w)
+                Box::new(move |w, out| unsafe {
+                    *out.downcast_mut::<OV>() = of(take(w.downcast_mut::<A>()))
                 }),
                 Box::new(move |delta| {
                     read_input_after(&TypedBatch::new(delta.clone())).into_inner()

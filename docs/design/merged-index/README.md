@@ -128,6 +128,8 @@ circuit and its state reads). Human landing pages:
 - [pipeline-boundary.md](pipeline-boundary.md): views that read tables outside the merged index:
   the trie pipeline, the sort boundary, and stock DBSP above it, with Q10 as the example.
 - [view-sharing.md](view-sharing.md): what the views of one index share, whatever their columns.
+- [reader-classes.md](reader-classes.md): a reader's class: the batch and weight it builds, native's `OrdWSet` for
+  an aggregate's input and an indexed Z-set for a join's partner.
 - [dbsp-background.md](dbsp-background.md): the trace and cursor interface, how native runs are
   built, leveled, and placed, memory pressure, and snapshot, fetch, and join-wait behavior.
 - [deferred.md](deferred.md): designs not implemented, such as shared scan sessions and generic readers.

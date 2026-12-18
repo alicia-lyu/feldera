@@ -9,7 +9,7 @@ use crate::{
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload,
 };
 use dbsp::trace::merged_index::Pass;
-use dbsp::trace::merged_index::{ReaderDefinition, SealedReader};
+use dbsp::trace::merged_index::{JoinPartner, ReaderDefinition, SealedReader};
 use dbsp::utils::{Tup1, Tup2, Tup5};
 use dbsp::OrdIndexedZSet;
 use feldera_sqllib::{Date, SqlString};
@@ -600,7 +600,9 @@ type ReaderState<R> = (
     )>,
 );
 
-fn reader_state<R: ReaderDefinition>(reader: &SealedReader<R>) -> ReaderState<R> {
+fn reader_state<R: ReaderDefinition<Class = JoinPartner>>(
+    reader: &SealedReader<R>,
+) -> ReaderState<R> {
     (requests_of(reader), tuples(&reader.partner()))
 }
 

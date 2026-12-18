@@ -33,9 +33,10 @@ use std::marker::PhantomData;
 
 use dbsp::{
     trace::merged_index::{
-        consolidate, multiply_weights, DeltaReader, DrivingDelta, OrderedKey, PartnerDefinition,
-        PartnerState, Position, Reader, ReaderDefinition, RequestSource, SealedReader,
-        SealedSharedReader, SharedReader, SourceId, SourceRequests, StoredReader, Weighted,
+        consolidate, multiply_weights, DeltaReader, DrivingDelta, JoinPartner, OrderedKey,
+        PartnerDefinition, PartnerState, Position, Reader, ReaderDefinition, RequestSource,
+        SealedReader, SealedSharedReader, SharedReader, SourceId, SourceRequests, StoredReader,
+        Weighted,
     },
     utils::{Tup1, Tup2},
     DBData,
@@ -86,6 +87,7 @@ impl<S: ChainColumns> ReaderDefinition for CustomersAfter<S> {
     type Index = Definition;
     type Key = Tup1<i64>;
     type Val = S::Customer;
+    type Class = JoinPartner;
     type DeltaKey = Tup1<i64>;
     type DeltaVal = S::OrderRow;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_CUSTOMER_BY_CUSTKEY);
@@ -118,6 +120,7 @@ impl<S: ChainColumns> ReaderDefinition for OrdersBefore<S> {
     type Index = Definition;
     type Key = Tup1<i64>;
     type Val = S::OrderRow;
+    type Class = JoinPartner;
     type DeltaKey = Tup1<i64>;
     type DeltaVal = S::Customer;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
@@ -148,6 +151,7 @@ impl<S: ChainColumns> PartnerDefinition for JoinedAfter<S> {
     type Index = Definition;
     type Key = Tup2<i64, i64>;
     type Val = S::Joined;
+    type Class = JoinPartner;
     const PARTNER_STREAM: Option<u8> = None;
     const STATE: PartnerState = PartnerState::Before;
     const REQUEST_DEPTH: usize = 2;

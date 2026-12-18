@@ -60,16 +60,19 @@
 //! A [`ReaderDefinition`] is a partner side plus one request source. Views whose reads agree on
 //! the partner side can share one reader that holds several sources; see [`shared`].
 
-use std::sync::Arc;
+use std::{marker::PhantomData, sync::Arc};
 
 use crate::{
-    DBData, ZWeight,
-    dynamic::{DowncastTrait, Erase},
+    DBData, DBWeight, ZWeight,
+    algebra::HasZero,
+    dynamic::{DowncastTrait, DynWeight, Erase},
     trace::{
         Batch as DynBatch, BatchReader as DynBatchReader, Builder, Cursor,
         SpineSnapshot as DynamicSnapshot,
     },
-    typed_batch::{BatchReader, OrdIndexedZSet, SpineSnapshot, TypedBatch},
+    typed_batch::{
+        Batch as TypedBatchTrait, BatchReader, OrdIndexedZSet, OrdWSet, SpineSnapshot, TypedBatch,
+    },
 };
 
 use super::{
@@ -84,8 +87,24 @@ type IndexKey<R> = <<R as ReaderDefinition>::Index as MergedIndexDefinition>::Ke
 /// The decoded payload type of the index a reader serves.
 type IndexPayload<R> = <<R as ReaderDefinition>::Index as MergedIndexDefinition>::Payload;
 
-/// The dynamically typed batch of an [`OrdIndexedZSet`].
-type Inner<K, V> = <OrdIndexedZSet<K, V> as BatchReader>::Inner;
+/// The batch that a class gives to rows of key `K` and value `V`.
+type ClassBatch<C, K, V> = <C as ReaderClass<K, V>>::Batch;
+
+/// The dynamically typed batch behind [`ClassBatch`].
+type ClassInner<C, K, V> = <ClassBatch<C, K, V> as BatchReader>::Inner;
+
+/// The batch of partner rows that a definition's reader builds.
+pub type PartnerBatch<R> = ClassBatch<
+    <R as ReaderDefinition>::Class,
+    <R as ReaderDefinition>::Key,
+    <R as ReaderDefinition>::Val,
+>;
+
+/// The weight of a definition's partner rows, which its reader's `push_row` takes.
+pub type PartnerWeight<R> = <<R as ReaderDefinition>::Class as ReaderClass<
+    <R as ReaderDefinition>::Key,
+    <R as ReaderDefinition>::Val,
+>>::Weight;
 
 /// How a reader's driving delta arises.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,10 +129,126 @@ pub enum PartnerState {
     After,
 }
 
+/// The types that are specific to a kind of reader (decided 2026-12-18,
+/// `docs/design/merged-index/reader-classes.md`): the DBSP batch that the reader builds, with its
+/// own builder, and the weight that its rows carry. A [`ReaderDefinition`] names its class, and
+/// the class is checked against the definition's row types: a class whose batch holds no value
+/// ([`AggregateInput`]) accepts only a unit value.
+///
+/// The index's own records are `(key, payload, ZWeight)`. A class decides what an index entry's
+/// weight becomes in the reader's batch, and how two weights of one row add.
+pub trait ReaderClass<K: DBData, V: DBData>: 'static {
+    /// The weight of a row of the batch.
+    type Weight: DBWeight;
+
+    /// The batch that the reader builds, a DBSP batch that the operator reads as it is.
+    type Batch: TypedBatchTrait<Key = K, Val = V, R = Self::Weight, Time = ()>;
+
+    /// DBSP's own builder of [`Self::Batch`]. The class implements the calls below on it, since
+    /// only the class knows how its rows erase into the batch's dynamic types.
+    type Builder: Builder<<Self::Batch as TypedBatchTrait>::InnerBatch>;
+
+    /// An empty builder.
+    fn new_builder() -> Self::Builder;
+
+    /// Adds one value of the open key, with its weight. Values of a key arrive in ascending
+    /// order, and each key's last value is followed by [`push_key`](Self::push_key).
+    fn push_value(builder: &mut Self::Builder, value: &V, weight: &Self::Weight);
+
+    /// Closes the key whose values were pushed.
+    fn push_key(builder: &mut Self::Builder, key: &K);
+
+    /// Completes the batch.
+    fn done(builder: Self::Builder) -> Self::Batch;
+
+    /// The weight that an index entry's `ZWeight` gives its row, for a reader that stores
+    /// entries ([`ReaderDefinition::PARTNER_STREAM`]). A class whose rows only a hook builds
+    /// refuses.
+    fn weight_of_index_entry(weight: ZWeight) -> Result<Self::Weight, String>;
+
+    /// The sum of the weights of one row, which the builder takes within an entry.
+    fn sum(left: Self::Weight, right: Self::Weight) -> Result<Self::Weight, String>;
+}
+
+/// The partner of a join: an [`OrdIndexedZSet`] with the index's own `ZWeight`s. Every reader
+/// that a join reads, and the output integral of an aggregate's upsert, is of this class.
+pub struct JoinPartner;
+
+impl<K: DBData, V: DBData> ReaderClass<K, V> for JoinPartner {
+    type Weight = ZWeight;
+    type Batch = OrdIndexedZSet<K, V>;
+    type Builder = <<OrdIndexedZSet<K, V> as BatchReader>::Inner as DynBatch>::Builder;
+
+    fn new_builder() -> Self::Builder {
+        Builder::new_builder(&OrdIndexedZSet::<K, V>::factories())
+    }
+
+    fn push_value(builder: &mut Self::Builder, value: &V, weight: &ZWeight) {
+        builder.push_val_diff(value.erase(), weight.erase());
+    }
+
+    fn push_key(builder: &mut Self::Builder, key: &K) {
+        builder.push_key(key.erase());
+    }
+
+    fn done(builder: Self::Builder) -> OrdIndexedZSet<K, V> {
+        TypedBatch::new(builder.done())
+    }
+
+    fn weight_of_index_entry(weight: ZWeight) -> Result<ZWeight, String> {
+        Ok(weight)
+    }
+
+    fn sum(left: ZWeight, right: ZWeight) -> Result<ZWeight, String> {
+        left.checked_add(right)
+            .ok_or_else(|| "reader row weight overflow".into())
+    }
+}
+
+/// The input integral of an aggregate: native's own batch for it, an [`OrdWSet`] whose key-only
+/// records weigh each key by the aggregate's accumulator `W` (as `aggregate_linear`'s `weigh`
+/// produces them, with `DynWeight` as the erased weight). The rows come from a hook, since the
+/// state is a function of an entry's children.
+pub struct AggregateInput<W>(PhantomData<fn() -> W>);
+
+impl<K: DBData, W: DBWeight + Erase<DynWeight>> ReaderClass<K, ()> for AggregateInput<W> {
+    type Weight = W;
+    type Batch = OrdWSet<K, W, DynWeight>;
+    type Builder = <<OrdWSet<K, W, DynWeight> as BatchReader>::Inner as DynBatch>::Builder;
+
+    fn new_builder() -> Self::Builder {
+        Builder::new_builder(&OrdWSet::<K, W, DynWeight>::factories())
+    }
+
+    fn push_value(builder: &mut Self::Builder, value: &(), weight: &W) {
+        builder.push_val_diff(value.erase(), weight.erase());
+    }
+
+    fn push_key(builder: &mut Self::Builder, key: &K) {
+        builder.push_key(key.erase());
+    }
+
+    fn done(builder: Self::Builder) -> OrdWSet<K, W, DynWeight> {
+        TypedBatch::new(builder.done())
+    }
+
+    fn weight_of_index_entry(_weight: ZWeight) -> Result<W, String> {
+        Err("a reader of an aggregate's input holds only the rows that its hook builds".into())
+    }
+
+    fn sum(mut left: W, right: W) -> Result<W, String> {
+        left.add_assign_by_ref(&right);
+        Ok(left)
+    }
+}
+
 /// The static plan of one reader; see the [module docs](self).
 pub trait ReaderDefinition {
     /// The index that the reader reads.
     type Index: MergedIndexDefinition;
+
+    /// The kind of reader, which fixes the partner batch and its weight ([`ReaderClass`]).
+    type Class: ReaderClass<Self::Key, Self::Val>;
 
     /// The key and value of the partner batch's rows.
     type Key: DBData;
@@ -281,25 +416,30 @@ pub const MAX_ROWS_PER_ENTRY: usize = 3;
 /// Across entries the rows must already arrive in strictly ascending `(key, value)` order, which
 /// the folded keys' order gives the readers; the builder errors otherwise, and never sorts
 /// beyond one entry. It also errors if one entry holds more than [`MAX_ROWS_PER_ENTRY`] rows.
-pub struct RowBuilder<K: DBData, V: DBData> {
-    builder: <Inner<K, V> as DynBatch>::Builder,
+pub struct RowBuilder<C, K, V>
+where
+    K: DBData,
+    V: DBData,
+    C: ReaderClass<K, V>,
+{
+    builder: C::Builder,
     /// The open entry.
-    entry: Vec<(K, V, ZWeight)>,
+    entry: Vec<(K, V, C::Weight)>,
     /// The last row pushed to the builder, and whether its key still awaits its `push_key`.
     last: Option<(K, V)>,
     key_open: bool,
 }
 
-impl<K: DBData, V: DBData> Default for RowBuilder<K, V> {
+impl<C: ReaderClass<K, V>, K: DBData, V: DBData> Default for RowBuilder<C, K, V> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<K: DBData, V: DBData> RowBuilder<K, V> {
+impl<C: ReaderClass<K, V>, K: DBData, V: DBData> RowBuilder<C, K, V> {
     pub fn new() -> Self {
         Self {
-            builder: Builder::new_builder(&OrdIndexedZSet::<K, V>::factories()),
+            builder: C::new_builder(),
             entry: Vec::with_capacity(MAX_ROWS_PER_ENTRY),
             last: None,
             key_open: false,
@@ -308,7 +448,7 @@ impl<K: DBData, V: DBData> RowBuilder<K, V> {
 
     /// Adds one row to the open entry. Errors if the entry already holds
     /// [`MAX_ROWS_PER_ENTRY`] rows.
-    pub fn push(&mut self, key: K, value: V, weight: ZWeight) -> Result<(), String> {
+    pub fn push(&mut self, key: K, value: V, weight: C::Weight) -> Result<(), String> {
         if self.entry.len() == MAX_ROWS_PER_ENTRY {
             return Err(format!(
                 "one folded key yields more than {MAX_ROWS_PER_ENTRY} rows: {key:?}, {value:?}"
@@ -328,11 +468,9 @@ impl<K: DBData, V: DBData> RowBuilder<K, V> {
             while let Some((_, _, next_weight)) =
                 rows.next_if(|(next_key, next_value, _)| *next_key == key && *next_value == value)
             {
-                weight = weight
-                    .checked_add(next_weight)
-                    .ok_or("reader row weight overflow")?;
+                weight = C::sum(weight, next_weight)?;
             }
-            if weight != 0 {
+            if !weight.is_zero() {
                 self.emit(key, value, weight)?;
             }
         }
@@ -340,16 +478,16 @@ impl<K: DBData, V: DBData> RowBuilder<K, V> {
     }
 
     /// Completes the batch, closing the open entry.
-    pub fn finish(mut self) -> Result<OrdIndexedZSet<K, V>, String> {
+    pub fn finish(mut self) -> Result<ClassBatch<C, K, V>, String> {
         self.end_entry()?;
         if let (true, Some((key, _))) = (self.key_open, self.last.as_ref()) {
-            self.builder.push_key(key.erase());
+            C::push_key(&mut self.builder, key);
         }
-        Ok(TypedBatch::new(self.builder.done()))
+        Ok(C::done(self.builder))
     }
 
     /// Pushes one consolidated row, which must come strictly after the last.
-    fn emit(&mut self, key: K, value: V, weight: ZWeight) -> Result<(), String> {
+    fn emit(&mut self, key: K, value: V, weight: C::Weight) -> Result<(), String> {
         if let Some((last_key, last_value)) = self.last.as_mut() {
             if (&key, &value) <= (&*last_key, &*last_value) {
                 return Err(format!(
@@ -358,12 +496,12 @@ impl<K: DBData, V: DBData> RowBuilder<K, V> {
                 ));
             }
             if *last_key != key {
-                self.builder.push_key(last_key.erase());
+                C::push_key(&mut self.builder, last_key);
                 self.key_open = false;
             }
         }
         // The builder copies the row; the last row is kept to check the order of the next.
-        self.builder.push_val_diff(value.erase(), weight.erase());
+        C::push_value(&mut self.builder, &value, &weight);
         self.key_open = true;
         self.last = Some((key, value));
         Ok(())
@@ -457,14 +595,15 @@ impl std::ops::AddAssign for ReaderCounts {
 }
 
 /// A partner batch under construction, then sealed and shared with the join.
-enum PartnerRows<K: DBData, V: DBData> {
-    Building(Box<RowBuilder<K, V>>),
-    Sealed(Arc<Inner<K, V>>),
+enum PartnerRows<C: ReaderClass<K, V>, K: DBData, V: DBData> {
+    Building(Box<RowBuilder<C, K, V>>),
+    Sealed(Arc<ClassInner<C, K, V>>),
 }
 
-/// A driving delta under construction, then sealed.
+/// A driving delta under construction, then sealed. A driving delta is always a join's input
+/// indexed Z-set, whatever the class of the reader that its requests serve.
 enum DeltaRows<K: DBData, V: DBData> {
-    Building(Box<RowBuilder<K, V>>),
+    Building(Box<RowBuilder<JoinPartner, K, V>>),
     Sealed(Box<OrdIndexedZSet<K, V>>),
 }
 
@@ -477,7 +616,7 @@ pub struct Reader<R: ReaderDefinition> {
     delta_width: usize,
 
     requests: Requests,
-    partner: PartnerRows<R::Key, R::Val>,
+    partner: PartnerRows<R::Class, R::Key, R::Val>,
     counts: ReaderCounts,
 }
 
@@ -531,7 +670,12 @@ impl<R: ReaderDefinition> Reader<R> {
 
     /// Adds a partner row that the index-specific hook built: for a reader with
     /// no stored partner stream, or an extra row for a stored one.
-    pub fn push_row(&mut self, key: R::Key, value: R::Val, weight: ZWeight) -> Result<(), String> {
+    pub fn push_row(
+        &mut self,
+        key: R::Key,
+        value: R::Val,
+        weight: PartnerWeight<R>,
+    ) -> Result<(), String> {
         match &mut self.partner {
             PartnerRows::Building(builder) => {
                 self.counts.values_taken += 1;
@@ -566,7 +710,7 @@ impl<R: ReaderDefinition> Reader<R> {
         &mut self,
         key: R::Key,
         value: R::Val,
-        weight: ZWeight,
+        weight: PartnerWeight<R>,
     ) -> Result<(), String> {
         self.push_row(key, value, weight)?;
         self.end_entry()
@@ -582,11 +726,11 @@ impl<R: ReaderDefinition> Reader<R> {
     }
 
     /// The partner batch, as the one-batch snapshot that a join reads.
-    pub fn partner(&self) -> Result<SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>>, String> {
+    pub fn partner(&self) -> Result<SpineSnapshot<PartnerBatch<R>>, String> {
         let PartnerRows::Sealed(batch) = &self.partner else {
             return Err("the partner batch is not sealed yet".into());
         };
-        Ok(snapshot_of(batch))
+        Ok(snapshot_of::<PartnerBatch<R>>(batch))
     }
 
     /// Ends the routing: seals the partner batch if it is still open, and
@@ -632,11 +776,9 @@ fn driving_request_width(
     Ok(Some(width))
 }
 
-/// The one-batch snapshot of a sealed partner batch.
-fn snapshot_of<K: DBData, V: DBData>(
-    batch: &Arc<Inner<K, V>>,
-) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
-    let mut snapshot = TypedBatch::new(DynamicSnapshot::new(OrdIndexedZSet::<K, V>::factories()));
+/// The one-batch snapshot of a sealed partner batch of type `B`.
+fn snapshot_of<B: TypedBatchTrait<Time = ()>>(batch: &Arc<B::Inner>) -> SpineSnapshot<B> {
+    let mut snapshot = TypedBatch::new(DynamicSnapshot::new(B::factories()));
     snapshot
         .inner_mut()
         .extend_with_batches([Arc::clone(batch)]);
@@ -648,7 +790,7 @@ fn snapshot_of<K: DBData, V: DBData>(
 /// the threads that run a join's partner reads share it without a lock.
 pub struct SealedReader<R: ReaderDefinition> {
     requests: Requests,
-    partner: Arc<Inner<R::Key, R::Val>>,
+    partner: Arc<<PartnerBatch<R> as BatchReader>::Inner>,
     counts: ReaderCounts,
 }
 
@@ -660,8 +802,8 @@ impl<R: ReaderDefinition> SealedReader<R> {
     }
 
     /// The partner batch, as the one-batch snapshot that a join reads.
-    pub fn partner(&self) -> SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>> {
-        snapshot_of(&self.partner)
+    pub fn partner(&self) -> SpineSnapshot<PartnerBatch<R>> {
+        snapshot_of::<PartnerBatch<R>>(&self.partner)
     }
 
     /// What the reader did in its transaction.
@@ -809,6 +951,7 @@ impl<R: ReaderDefinition> StoredReader<R::Index> for Reader<R> {
         weight: ZWeight,
     ) -> Result<(), String> {
         let (row_key, row_value) = R::unfold(key, payload)?;
+        let weight = <R::Class as ReaderClass<R::Key, R::Val>>::weight_of_index_entry(weight)?;
         self.push_row(row_key, row_value, weight)
     }
 

@@ -13,8 +13,8 @@ use dbsp::{
     dynamic::DynData,
     trace::{
         merged_index::{
-            DeltaReader, DrivingDelta, PartnerState, Pass, Position, Reader, ReaderDefinition,
-            StoredReader,
+            DeltaReader, DrivingDelta, JoinPartner, PartnerState, Pass, Position, Reader,
+            ReaderDefinition, StoredReader,
         },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
@@ -107,6 +107,7 @@ impl ReaderDefinition for OldQ12OrdersAfter {
     type Index = Definition;
     type Key = OrderNode;
     type Val = Tup1<SqlString>;
+    type Class = JoinPartner;
     type DeltaKey = OrderNode;
     type DeltaVal = Q12LineValue;
     const PARTNER_STREAM: Option<u8> = Some(ORDERS);
@@ -135,6 +136,7 @@ impl ReaderDefinition for OldQ4OrdersAfter {
     type Index = Definition;
     type Key = OrderNode;
     type Val = Tup2<Date, SqlString>;
+    type Class = JoinPartner;
     type DeltaKey = OrderNode;
     type DeltaVal = Q4LineValue;
     const PARTNER_STREAM: Option<u8> = Some(ORDERS);
@@ -163,6 +165,7 @@ impl ReaderDefinition for OldQ12LinesBefore {
     type Index = Definition;
     type Key = OrderNode;
     type Val = Q12LineValue;
+    type Class = JoinPartner;
     type DeltaKey = OrderNode;
     type DeltaVal = Tup1<SqlString>;
     const PARTNER_STREAM: Option<u8> = Some(LINES);
@@ -186,6 +189,7 @@ impl ReaderDefinition for OldChainLinesBefore {
     type Index = Definition;
     type Key = OrderNode;
     type Val = ChainLine;
+    type Class = JoinPartner;
     type DeltaKey = OrderNode;
     type DeltaVal = ();
     const PARTNER_STREAM: Option<u8> = Some(LINES);

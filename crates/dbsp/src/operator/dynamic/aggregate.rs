@@ -236,11 +236,8 @@ impl<R: WeightTrait + ?Sized, O: DataTrait + ?Sized> WeightedCount<R, O> {
     }
 }
 
-/// It sums weights and never looks at a value, so the cursor's values can be of any type: a
-/// weighted batch has none (`DynUnit`), and a supplied snapshot of one may keep an erased unit.
-impl<V, T, R, O> DynAggregator<V, T, R> for WeightedCount<R, O>
+impl<T, R, O> DynAggregator<DynUnit, T, R> for WeightedCount<R, O>
 where
-    V: DataTrait + ?Sized,
     T: Timestamp,
     R: WeightTrait + ?Sized,
     O: DataTrait + ?Sized,
@@ -260,7 +257,11 @@ where
         &|left: &mut R, right: &R| left.add_assign(right)
     }
 
-    fn aggregate(&self, cursor: &mut dyn Cursor<V, DynUnit, T, R>, aggregate: &mut DynOpt<R>) {
+    fn aggregate(
+        &self,
+        cursor: &mut dyn Cursor<DynUnit, DynUnit, T, R>,
+        aggregate: &mut DynOpt<R>,
+    ) {
         let mut weight = self.weight_factory.default_box();
 
         cursor.map_times(&mut |_t, w| weight.add_assign(w));
@@ -278,15 +279,15 @@ where
 
     fn aggregate_and_finalize(
         &self,
-        cursor: &mut dyn Cursor<V, DynUnit, T, R>,
+        cursor: &mut dyn Cursor<DynUnit, DynUnit, T, R>,
         output: &mut DynOpt<Self::Output>,
     ) {
         self.option_weight_factory.with(&mut |w| {
-            DynAggregator::<V, T, R>::aggregate(self, cursor, w);
+            self.aggregate(cursor, w);
             match w.get_mut() {
                 None => output.set_none(),
                 Some(w) => {
-                    output.set_some_with(&mut |o| DynAggregator::<V, T, R>::finalize(self, w, o))
+                    output.set_some_with(&mut |o| DynAggregator::<_, T, _>::finalize(self, w, o))
                 }
             }
         })
@@ -573,9 +574,7 @@ where
         self.dyn_weigh_generic::<OrdWSet<_, _>>(output_factories, f)
     }
 
-    /// Like [`Self::dyn_weigh`], but can return any batch type. The output's values carry no
-    /// information: each key has one value, the default of its type, which is a unit for a
-    /// weighted set (`DynUnit`) and an erased unit for an indexed Z-set that stands in for one.
+    /// Like [`Self::dyn_weigh`], but can return any batch type.
     pub fn dyn_weigh_generic<O>(
         &self,
         output_factories: &O::Factories,
@@ -583,7 +582,7 @@ where
     ) -> Stream<C, O>
     where
         Z: IndexedZSet,
-        O: Batch<Key = Z::Key, Time = ()>,
+        O: Batch<Key = Z::Key, Val = DynUnit, Time = ()>,
     {
         let output_factories = output_factories.clone();
 
@@ -593,7 +592,6 @@ where
                 let mut agg = output_factories.weight_factory().default_box();
                 let mut agg_delta = output_factories.weight_factory().default_box();
                 let mut input_weight = batch.factories().weight_factory().default_box();
-                let mut unit = output_factories.val_factory().default_box();
 
                 let mut delta = <O::Builder>::with_capacity(
                     &output_factories,
@@ -616,7 +614,7 @@ where
                         cursor.step_val();
                     }
                     if !agg.is_zero() {
-                        delta.push_val_diff_mut(unit.as_mut(), &mut agg);
+                        delta.push_val_diff_mut(().erase_mut(), &mut agg);
                         delta.push_key(cursor.key());
                     }
                     cursor.step_key();
@@ -651,37 +649,6 @@ where {
     }
 }
 
-/// Factories of [`Stream::dyn_aggregate_linear_with_snapshot_readers`]. `W` is the batch of
-/// the weights (one erased unit value per key), `O` the output.
-pub struct SnapshotAggregateLinearFactories<W: Batch<Time = ()>, O: IndexedZSet> {
-    pub out_factory: &'static dyn Factory<O::Val>,
-    pub agg_factory: &'static dyn Factory<W::R>,
-    pub option_agg_factory: &'static dyn Factory<DynOpt<W::R>>,
-    pub aggregate_factories: IncAggregateFactories<W, O, ()>,
-}
-
-impl<W, O> SnapshotAggregateLinearFactories<W, O>
-where
-    W: Batch<Time = ()>,
-    O: IndexedZSet<Key = W::Key>,
-{
-    pub fn new<KType, VType, RType, OType>() -> Self
-    where
-        KType: DBData + Erase<W::Key>,
-        <KType as Deserializable>::ArchivedDeser: Ord,
-        VType: DBData + Erase<W::Val>,
-        RType: DBWeight + Erase<W::R>,
-        OType: DBData + Erase<O::Val>,
-    {
-        Self {
-            out_factory: WithFactory::<OType>::FACTORY,
-            agg_factory: WithFactory::<RType>::FACTORY,
-            option_agg_factory: WithFactory::<Option<RType>>::FACTORY,
-            aggregate_factories: IncAggregateFactories::new::<KType, VType, RType, OType>(),
-        }
-    }
-}
-
 impl<Z> Stream<RootCircuit, Z>
 where
     Z: IndexedZSet,
@@ -694,32 +661,36 @@ where
     /// caller keeps the state behind each snapshot valid through the flush, and the operators
     /// hold no state of their own.
     ///
-    /// * `read_input_after` gets the complete delta of the weighed input, `W` with one erased
-    ///   unit value per key, and returns the weighed input after the step: the aggregate's input
-    ///   integral, at least at the delta's keys.
+    /// The weighed input is native's own batch, `OrdWSet<Z::Key, A>`: its records are keys
+    /// weighed by the accumulator `A`, as `weigh` produces them in `aggregate_linear`.
+    ///
+    /// * `read_input_after` gets the complete delta of the weighed input and returns the weighed
+    ///   input after the step: the aggregate's input integral, at least at the delta's keys.
     /// * `read_output_before` gets the upserts of the step, one per key of the delta, and returns
     ///   the output before the step at those keys: the upsert's output integral.
     ///
     /// Each reader's snapshot is read under the requested-slice read owner.
     #[allow(clippy::type_complexity)]
-    pub fn dyn_aggregate_linear_with_snapshot_readers<W, O>(
+    pub fn dyn_aggregate_linear_with_snapshot_readers<A, O>(
         &self,
-        factories: &SnapshotAggregateLinearFactories<W, O>,
-        agg_func: Box<dyn Fn(&Z::Key, &Z::Val, &Z::R, &mut W::R)>,
-        out_func: Box<dyn WeightedCountOutFunc<W::R, O::Val>>,
-        read_input_after: AggregateSnapshotReader<W, SpineSnapshot<W>>,
+        factories: &IncAggregateLinearFactories<Z, A, O, ()>,
+        agg_func: Box<dyn Fn(&Z::Key, &Z::Val, &Z::R, &mut A)>,
+        out_func: Box<dyn WeightedCountOutFunc<A, O::Val>>,
+        read_input_after: AggregateSnapshotReader<
+            OrdWSet<Z::Key, A>,
+            SpineSnapshot<OrdWSet<Z::Key, A>>,
+        >,
         read_output_before: UpsertSnapshotReader<SpineSnapshot<O>>,
     ) -> Stream<RootCircuit, O>
     where
-        W: Batch<Key = Z::Key, Time = ()>,
+        A: WeightTrait + ?Sized,
         O: IndexedZSet<Key = Z::Key, Time = ()>,
     {
         let circuit = self.circuit();
         circuit
             .region("aggregate_linear_with_snapshot_readers", || {
                 let aggregate_factories = &factories.aggregate_factories;
-                let weighed =
-                    self.dyn_weigh_generic::<W>(&aggregate_factories.input_factories, agg_func);
+                let weighed = self.dyn_weigh(&aggregate_factories.input_factories, agg_func);
                 let delta = weighed
                     .dyn_shard_accumulate(&aggregate_factories.input_factories)
                     .into_enabled_stream();
@@ -730,7 +701,7 @@ where
                 let input_factories = aggregate_factories.input_factories.clone();
                 let empty_input_state = delta
                     .apply_named("Empty aggregate input state", move |_| {
-                        SpineSnapshot::<W>::new(input_factories.clone())
+                        SpineSnapshot::<OrdWSet<Z::Key, A>>::new(input_factories.clone())
                     });
                 let upserts = circuit
                     .add_binary_operator(

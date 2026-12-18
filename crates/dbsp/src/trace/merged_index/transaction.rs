@@ -27,14 +27,14 @@ use std::{
 };
 
 use crate::{
-    DBData, ZWeight,
-    dynamic::DowncastTrait,
+    DBData, DBWeight, ZWeight,
+    dynamic::{DowncastTrait, Erase},
     storage::attribution::Component,
     trace::{
-        BatchReader as DynBatchReader, BlockExpansions, Cursor, RunReads,
+        Batch as DynBatch, BatchReader as DynBatchReader, BlockExpansions, Cursor, RunReads,
         SpineSnapshot as DynamicSnapshot, with_read_owner,
     },
-    typed_batch::{BatchReader, OrdIndexedZSet, SpineSnapshot},
+    typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
 };
 
 use super::{MergedIndexBatch, SealedPartner, SessionCounts};
@@ -294,17 +294,19 @@ impl<C> TransactionViews<C> {
     /// reader, of any of its sources if it is shared: `prefix` gives the key's
     /// request prefix and a description for the error, and `reader_name` names
     /// the reader.
-    pub fn partner<S, K, V>(
+    pub fn partner<S, K, V, W, B>(
         &self,
         reader: impl Fn(&C) -> &S,
-        delta: &SpineSnapshot<OrdIndexedZSet<K, V>>,
+        delta: &TypedBatch<K, V, W, DynamicSnapshot<B>>,
         prefix: impl Fn(&K) -> (Vec<u8>, String),
         reader_name: &str,
-    ) -> Result<SpineSnapshot<OrdIndexedZSet<S::Key, S::Val>>, String>
+    ) -> Result<SpineSnapshot<S::Batch>, String>
     where
         S: SealedPartner,
-        K: DBData,
-        V: DBData,
+        B: DynBatch<Time = ()>,
+        K: DBData + Erase<B::Key>,
+        V: DBData + Erase<B::Val>,
+        W: DBWeight + Erase<B::R>,
     {
         self.partner_for_keys(reader, || requested_keys(delta), prefix, reader_name)
     }
@@ -317,7 +319,7 @@ impl<C> TransactionViews<C> {
         keys: impl FnOnce() -> Vec<K>,
         prefix: impl Fn(&K) -> (Vec<u8>, String),
         reader_name: &str,
-    ) -> Result<SpineSnapshot<OrdIndexedZSet<S::Key, S::Val>>, String>
+    ) -> Result<SpineSnapshot<S::Batch>, String>
     where
         S: SealedPartner,
         K: DBData,
@@ -356,7 +358,13 @@ pub fn require_requested<S: SealedPartner>(
 /// delta, like the join's own delta side, so its reads are the operators'
 /// (`Query`), not the requested slice's, though the join runs the reader
 /// callback under that owner.
-fn requested_keys<K: DBData, V: DBData>(delta: &SpineSnapshot<OrdIndexedZSet<K, V>>) -> Vec<K> {
+fn requested_keys<K, V, W, B>(delta: &TypedBatch<K, V, W, DynamicSnapshot<B>>) -> Vec<K>
+where
+    B: DynBatch<Time = ()>,
+    K: DBData + Erase<B::Key>,
+    V: DBData + Erase<B::Val>,
+    W: DBWeight + Erase<B::R>,
+{
     with_read_owner(Component::Query, || {
         let mut cursor = delta.inner().cursor();
         let mut keys = Vec::new();

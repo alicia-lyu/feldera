@@ -13,7 +13,7 @@ use crate::{
             run_merge::tests::{memory_run, snapshot},
         },
     },
-    utils::Tup2,
+    utils::{Tup2, Tup3},
 };
 
 // ---- Fixture: two one-byte levels, `A` at `a` (id 1) and `B` at `a.b` (id 2) ----
@@ -117,6 +117,7 @@ impl ReaderDefinition for BByA {
     type Index = Pairs;
     type Key = u8;
     type Val = Tup2<u8, u8>;
+    type Class = JoinPartner;
     type DeltaKey = u8;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(B);
@@ -147,6 +148,7 @@ impl ReaderDefinition for AFromB {
     type Index = Pairs;
     type Key = u8;
     type Val = u8;
+    type Class = JoinPartner;
     type DeltaKey = u8;
     type DeltaVal = Tup2<u8, u8>;
     const PARTNER_STREAM: Option<u8> = Some(A);
@@ -176,6 +178,7 @@ impl ReaderDefinition for BAtPath {
     type Index = Pairs;
     type Key = Tup2<u8, u8>;
     type Val = u8;
+    type Class = JoinPartner;
     type DeltaKey = Tup2<u8, u8>;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(B);
@@ -198,6 +201,7 @@ impl ReaderDefinition for DerivedAtPath {
     type Index = Pairs;
     type Key = Tup2<u8, u8>;
     type Val = u8;
+    type Class = JoinPartner;
     type DeltaKey = Tup2<u8, u8>;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = None;
@@ -222,6 +226,7 @@ impl ReaderDefinition for EvenPayloadsAtPath {
     type Index = Pairs;
     type Key = Tup2<u8, u8>;
     type Val = u8;
+    type Class = JoinPartner;
     type DeltaKey = Tup2<u8, u8>;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(A);
@@ -256,6 +261,7 @@ impl ReaderDefinition for Reversing {
     type Index = Pairs;
     type Key = u8;
     type Val = u8;
+    type Class = JoinPartner;
     type DeltaKey = u8;
     type DeltaVal = u8;
     const PARTNER_STREAM: Option<u8> = Some(A);
@@ -390,7 +396,9 @@ fn rows<K: DBData, V: DBData>(batch: &impl DynamicBatchReader<Time = ()>) -> Vec
     rows
 }
 
-fn partner_rows<R: ReaderDefinition>(reader: &Reader<R>) -> Vec<(R::Key, R::Val, ZWeight)> {
+fn partner_rows<R: ReaderDefinition<Class = JoinPartner>>(
+    reader: &Reader<R>,
+) -> Vec<(R::Key, R::Val, ZWeight)> {
     rows(reader.partner().unwrap().inner())
 }
 
@@ -427,7 +435,10 @@ fn requests_move_forward_and_refuse_to_go_back() {
 // ---- RowBuilder ----
 
 /// One entry of `rows`, then its end.
-fn entry(builder: &mut RowBuilder<u8, i64>, rows: &[(u8, i64, ZWeight)]) -> Result<(), String> {
+fn entry(
+    builder: &mut RowBuilder<JoinPartner, u8, i64>,
+    rows: &[(u8, i64, ZWeight)],
+) -> Result<(), String> {
     for &(key, value, weight) in rows {
         builder.push(key, value, weight)?;
     }
@@ -438,7 +449,7 @@ fn entry(builder: &mut RowBuilder<u8, i64>, rows: &[(u8, i64, ZWeight)]) -> Resu
 fn a_row_builder_reorders_the_rows_of_one_entry_into_typed_order() {
     // Packed integers are little-endian, so the byte order of `256` (`00 01`) is below that of
     // `1` (`01 00`): `Dlt`'s `-old` (256) arrives before its `+new` (1), against the typed order.
-    let mut builder = RowBuilder::<u8, i64>::new();
+    let mut builder = RowBuilder::<JoinPartner, u8, i64>::new();
     entry(&mut builder, &[(7, 256, -1), (7, 1, 1)]).unwrap();
     let batch = builder.finish().unwrap();
     assert_eq!(
@@ -450,7 +461,7 @@ fn a_row_builder_reorders_the_rows_of_one_entry_into_typed_order() {
 #[test]
 fn an_old_row_replaced_by_a_dlt_pair_consolidates_to_the_new_row() {
     // `Old` has c5 (+1); `Dlt` has -c5 and +c5': three rows of one entry.
-    let mut builder = RowBuilder::<u8, i64>::new();
+    let mut builder = RowBuilder::<JoinPartner, u8, i64>::new();
     entry(&mut builder, &[(5, 10, 1), (5, 10, -1), (5, 11, 1)]).unwrap();
     // A later entry of the same key, and then another key, in ascending order.
     entry(&mut builder, &[(5, 12, 2)]).unwrap();
@@ -467,11 +478,11 @@ fn an_old_row_replaced_by_a_dlt_pair_consolidates_to_the_new_row() {
 
 #[test]
 fn a_row_builder_refuses_rows_of_different_entries_out_of_order() {
-    let mut builder = RowBuilder::<u8, i64>::new();
+    let mut builder = RowBuilder::<JoinPartner, u8, i64>::new();
     entry(&mut builder, &[(5, 3, 1)]).unwrap();
     // A smaller key, a smaller value of the same key, and the same row again.
     for (key, value) in [(4, 1), (5, 2), (5, 3)] {
-        let mut builder = RowBuilder::<u8, i64>::new();
+        let mut builder = RowBuilder::<JoinPartner, u8, i64>::new();
         entry(&mut builder, &[(5, 3, 1)]).unwrap();
         let error = entry(&mut builder, &[(key, value, 1)]).unwrap_err();
         assert!(error.contains("ascending order across entries"), "{error}");
@@ -482,7 +493,7 @@ fn a_row_builder_refuses_rows_of_different_entries_out_of_order() {
 
 #[test]
 fn a_row_builder_refuses_more_than_three_rows_in_one_entry() {
-    let mut builder = RowBuilder::<u8, i64>::new();
+    let mut builder = RowBuilder::<JoinPartner, u8, i64>::new();
     for value in 0..MAX_ROWS_PER_ENTRY as i64 {
         builder.push(1, value, 1).unwrap();
     }
@@ -504,6 +515,7 @@ fn a_reader_checks_its_definition_against_the_trie() {
         type Index = Pairs;
         type Key = u8;
         type Val = u8;
+        type Class = JoinPartner;
         type DeltaKey = u8;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(A);
@@ -524,6 +536,7 @@ fn a_reader_checks_its_definition_against_the_trie() {
         type Index = Pairs;
         type Key = u8;
         type Val = u8;
+        type Class = JoinPartner;
         type DeltaKey = u8;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(9);
@@ -740,6 +753,7 @@ fn a_conversion_error_stops_the_collection() {
         type Index = Pairs;
         type Key = Tup2<u8, u8>;
         type Val = u8;
+        type Class = JoinPartner;
         type DeltaKey = Tup2<u8, u8>;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(A);
@@ -780,7 +794,79 @@ fn a_derived_reader_takes_the_rows_the_routing_builds() {
     assert!(derived.push_row(Tup2(3, 0), 1, 1).is_err());
 }
 
-fn sealed_rows<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<(R::Key, R::Val, ZWeight)> {
+/// The accumulator of a SQL `SUM` with two counts, as an aggregate's input integral weighs a key.
+type Sums = Tup3<ZWeight, ZWeight, ZWeight>;
+
+/// Like Q18's `S⁺`: an aggregate's input integral, built by the hook, at the `a` node.
+struct SumsAtA;
+
+impl ReaderDefinition for SumsAtA {
+    type Index = Pairs;
+    type Key = u8;
+    type Val = ();
+    type Class = AggregateInput<Sums>;
+    type DeltaKey = u8;
+    type DeltaVal = ();
+    const PARTNER_STREAM: Option<u8> = None;
+    const STATE: PartnerState = PartnerState::Before;
+    const REQUEST_DEPTH: usize = 1;
+    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Join;
+    const REQUEST_PATH_STREAM: Option<u8> = Some(A);
+}
+
+/// The key-only records of a sealed aggregate input, with their weights.
+fn sums_of(reader: &SealedReader<SumsAtA>) -> Vec<(u8, Sums)> {
+    let partner = reader.partner();
+    let mut cursor = partner.inner().cursor();
+    let mut records = Vec::new();
+    while cursor.key_valid() {
+        records.push((
+            *cursor.key().downcast_checked::<u8>(),
+            cursor.weight().downcast_checked::<Sums>().clone(),
+        ));
+        cursor.step_key();
+    }
+    records
+}
+
+#[test]
+fn an_aggregate_input_reader_builds_native_key_only_records_with_a_tuple_weight() {
+    let mut reader = Reader::<SumsAtA>::new().unwrap();
+    // One entry holds both rows of key 1, which sum to nothing; key 2's rows sum to one record.
+    reader.push_row(1, (), Tup3(5, 1, 1)).unwrap();
+    reader.push_row(1, (), Tup3(-5, -1, -1)).unwrap();
+    reader.end_entry().unwrap();
+    reader.push_row(2, (), Tup3(7, 2, 2)).unwrap();
+    reader.push_row(2, (), Tup3(1, 0, 0)).unwrap();
+    reader.end_entry().unwrap();
+    reader.push_row(3, (), Tup3(0, 1, 0)).unwrap();
+    reader.end_entry().unwrap();
+    let sealed = reader.into_sealed().unwrap();
+    assert_eq!(
+        sums_of(&sealed),
+        vec![(2, Tup3(8, 2, 2)), (3, Tup3(0, 1, 0))]
+    );
+}
+
+#[test]
+fn an_aggregate_input_reader_refuses_rows_out_of_order_and_stored_entries() {
+    let mut reader = Reader::<SumsAtA>::new().unwrap();
+    reader.push_ordered_row(2, (), Tup3(1, 1, 1)).unwrap();
+    reader.push_row(1, (), Tup3(1, 1, 1)).unwrap();
+    assert!(reader.end_entry().is_err());
+
+    // The index's entries carry a `ZWeight`, which has no meaning as a tuple weight, so a class
+    // of hook-built rows refuses it.
+    assert!(<AggregateInput<Sums> as ReaderClass<u8, ()>>::weight_of_index_entry(1).is_err());
+    assert_eq!(
+        <JoinPartner as ReaderClass<u8, u8>>::weight_of_index_entry(3),
+        Ok(3)
+    );
+}
+
+fn sealed_rows<R: ReaderDefinition<Class = JoinPartner>>(
+    reader: &SealedReader<R>,
+) -> Vec<(R::Key, R::Val, ZWeight)> {
     rows(reader.partner().inner())
 }
 
@@ -1064,6 +1150,7 @@ mod shared_readers {
         type Index = Pairs;
         type Key = u8;
         type Val = Tup2<u8, u8>;
+        type Class = JoinPartner;
         type DeltaKey = u8;
         type DeltaVal = u8;
         const PARTNER_STREAM: Option<u8> = Some(B);
@@ -1092,6 +1179,7 @@ mod shared_readers {
         type Index = Pairs;
         type Key = u8;
         type Val = Tup2<u8, u8>;
+        type Class = JoinPartner;
         type DeltaKey = u8;
         type DeltaVal = Tup2<u8, u8>;
         const PARTNER_STREAM: Option<u8> = Some(B);
@@ -1431,6 +1519,7 @@ mod shared_readers {
             type Index = Pairs;
             type Key = u8;
             type Val = u8;
+            type Class = JoinPartner;
             const PARTNER_STREAM: Option<u8> = None;
             const STATE: PartnerState = PartnerState::Before;
             const REQUEST_DEPTH: usize = 2;
@@ -1554,6 +1643,7 @@ mod shared_readers {
         type Index = Branching;
         type Key = u8;
         type Val = u8;
+        type Class = JoinPartner;
         const PARTNER_STREAM: Option<u8> = Some(2);
         const STATE: PartnerState = PartnerState::Before;
         const REQUEST_DEPTH: usize = 2;
