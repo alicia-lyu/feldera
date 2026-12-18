@@ -1,33 +1,20 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::narrow::*;
+use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
 use crate::{
-    build_batch,
     col_views::{ColView, ColViews, Collection, NamedReaderCounts, ViewSet},
     prefix_custkey_orderkey, Key, LineitemByCustkeyOrderkeyLinenumberKey,
     LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
-    OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
+    OrdersByCustkeyOrderkeyPayload, Payload,
 };
 use dbsp::trace::merged_index::{ReaderDefinition, SealedReader};
-use dbsp::typed_batch::SpineSnapshot;
 use dbsp::utils::{Tup2, Tup3};
-use dbsp::{
-    circuit::CircuitConfig,
-    dynamic::{DowncastTrait, DynData},
-    trace::{
-        merged_index::{MergedIndexBatch, Pass, SourceSnapshot},
-        BatchReader as DynamicBatchReader, BatchReaderFactories, Cursor, OrdIndexedWSetFactories,
-        WithSnapshot,
-    },
-    typed_batch::{BatchReader, TypedBatch},
-    DynZWeight, OutputHandle, Runtime,
-};
-use dbsp::{DBData, OrdIndexedZSet, OrdZSet};
+use dbsp::{circuit::CircuitConfig, trace::merged_index::Pass, OutputHandle, Runtime};
+use dbsp::{OrdIndexedZSet, OrdZSet};
 use feldera_sqllib::{Date, SqlString};
 use proptest::{prelude::*, test_runner::TestCaseError};
-
-type SourceRow = (Key, Payload, i64);
 
 /// A row of `V4`: `(o_orderkey, o_orderdate, o_orderpriority)`.
 type V4Row = Tup3<i64, Date, SqlString>;
@@ -75,57 +62,11 @@ fn line(
     )
 }
 
-fn source(batches: Vec<Vec<SourceRow>>) -> SourceSnapshot {
-    let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
-        Vec<u8>,
-        StoredPayload,
-        i64,
-    >();
-    SourceSnapshot::with_batches(
-        &factories,
-        batches
-            .into_iter()
-            .map(|rows| Arc::new(build_batch(rows).unwrap()))
-            .collect(),
-    )
-}
-
-fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
-    Arc::new(build_batch(rows).unwrap())
-}
-
 /// A state of V4 alone, so that the shared `O⁺` holds V4's rows only.
 fn checked_state() -> ColViews {
     let state = ColViews::new(ViewSet::NONE.with(ColView::V4, true));
     state.enable_contract_check();
     state
-}
-
-/// The rows of `batch` with nonzero weights.
-fn tuples<K: DBData, V: DBData>(
-    batch: &impl BatchReader<Key = K, Val = V, DynR = DynZWeight, Time = ()>,
-) -> Vec<(K, V, i64)> {
-    let mut cursor = batch.inner().cursor();
-    let mut rows = Vec::new();
-    while cursor.key_valid() {
-        while cursor.val_valid() {
-            let weight = **cursor.weight();
-            if weight != 0 {
-                rows.push((
-                    cursor.key().downcast_checked::<K>().clone(),
-                    cursor.val().downcast_checked::<V>().clone(),
-                    weight,
-                ));
-            }
-            cursor.step_val();
-        }
-        cursor.step_key();
-    }
-    rows
-}
-
-fn snap<K: DBData, V: DBData>(batch: OrdIndexedZSet<K, V>) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
-    TypedBatch::new(batch.into_inner().into_ro_snapshot())
 }
 
 fn line_value(linenumber: i32, (commit, receipt): Days) -> Q4LineValue {
@@ -138,10 +79,6 @@ fn line_value(linenumber: i32, (commit, receipt): Days) -> Q4LineValue {
 
 fn order_value(day: i32, priority: &str) -> Tup2<Date, SqlString> {
     Tup2(Date::from_days(day), SqlString::from(priority))
-}
-
-fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
-    reader.requests().iter().map(<[u8]>::to_vec).collect()
 }
 
 fn nodes(nodes: &[(i64, i64)]) -> Vec<Vec<u8>> {

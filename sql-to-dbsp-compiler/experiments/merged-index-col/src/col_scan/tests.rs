@@ -7,14 +7,14 @@
 //! scan of its own over the same transaction, with the chain's `L⁻` fed the requests of the
 //! shared scan's chain source (the hook's `ΔJ`, which is not a stream).
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 use dbsp::{
     dynamic::DynData,
     trace::{
         merged_index::{
-            DeltaReader, DrivingDelta, MergedIndexBatch, PartnerState, Pass, Position, Reader,
-            ReaderDefinition, SealedReader, StoredReader,
+            DeltaReader, DrivingDelta, PartnerState, Pass, Position, Reader, ReaderDefinition,
+            StoredReader,
         },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
@@ -24,8 +24,8 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use super::*;
+use crate::test_support::{requests_of, run};
 use crate::{
-    build_batch,
     col_transaction::{ColQuery, ColTransaction},
     col_views::SourceSnapshot,
     narrow::{
@@ -344,10 +344,6 @@ fn source(rows: Vec<SourceRow>) -> SourceSnapshot {
     SourceSnapshot::with_batches(&factories, vec![run(rows)])
 }
 
-fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
-    Arc::new(build_batch(rows).unwrap())
-}
-
 /// Old: customer 1 has orders 10, 20, 30, 40 with lines; customer 2 has order 50. `Dlt`:
 ///
 /// * order 10 gains a line that passes σ (V12 and V4 request it);
@@ -382,10 +378,6 @@ fn transaction() -> (Vec<SourceRow>, Vec<SourceRow>) {
         line(2, 50, 2, ON_TIME, 1),
     ];
     (old, dlt)
-}
-
-fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
-    reader.requests().iter().map(<[u8]>::to_vec).collect()
 }
 
 fn nodes_of<V>(rows: &[(OrderNode, V, i64)]) -> BTreeSet<OrderNode> {

@@ -1,14 +1,11 @@
 //! The chain's line gate: `J⁺`'s request sources, one for each consumer of the chain, with a
 //! test-defined predicate. Q3's own tests (`crate::q3::tests`) cover the chain with V3.
 
-use std::sync::Arc;
-
 use dbsp::{
     dynamic::DynData,
     trace::{
         merged_index::{
-            DeltaReader, DrivingDelta, MergedIndexBatch, Pass, Position, RequestSource, SourceId,
-            StoredReader,
+            DeltaReader, DrivingDelta, Pass, Position, RequestSource, SourceId, StoredReader,
         },
         BatchReaderFactories, OrdIndexedWSetFactories,
     },
@@ -18,8 +15,8 @@ use dbsp::{
 use feldera_sqllib::SqlDecimal;
 
 use super::*;
+use crate::test_support::run;
 use crate::{
-    build_batch,
     col_deltas::{unfold_line_row, LineRow, LinesDriving},
     col_scan::{ChainJoin, SharedReaders},
     col_transaction::{ColQuery, ColTransaction},
@@ -129,10 +126,6 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price_hundredths: i128) ->
         }),
         1,
     )
-}
-
-fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
-    Arc::new(build_batch(rows).unwrap())
 }
 
 fn source(rows: Vec<SourceRow>) -> SourceSnapshot {

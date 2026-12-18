@@ -5,6 +5,7 @@ use std::{
 
 use super::*;
 use crate::narrow::*;
+use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
 use crate::CustomerOrdersLineitemDefinition;
 use crate::{
     build_batch,
@@ -16,12 +17,12 @@ use crate::{
 };
 use dbsp::{
     circuit::{CircuitConfig, CircuitStorageConfig},
-    dynamic::{DowncastTrait, DynData, Erase},
+    dynamic::{DynData, Erase},
     storage::attribution::Component,
     trace::{
         merged_index::{
-            DecodedEntry, MergedIndexBatch, MergedIndexDefinition, Pass, Published,
-            ReaderDefinition, ScanSession, SessionCounts,
+            DecodedEntry, MergedIndexBatch, MergedIndexDefinition, Pass, Published, ScanSession,
+            SessionCounts,
         },
         with_read_owner, Batch, BatchLocation, BatchReader as DynamicBatchReader,
         BatchReaderFactories, Builder, Cursor, OrdIndexedWSetFactories, RunReads, WithSnapshot,
@@ -30,7 +31,6 @@ use dbsp::{
     DynZWeight, Runtime,
 };
 use dbsp::{
-    trace::merged_index::SealedReader,
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3, Tup4},
     DBData, OrdIndexedZSet,
@@ -38,8 +38,6 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 use feldera_types::config::{StorageConfig, StorageOptions};
 use proptest::{prelude::*, test_runner::TestCaseError};
-
-type SourceRow = (Key, Payload, i64);
 
 fn customer(custkey: i64, segment: &str, weight: i64) -> SourceRow {
     (
@@ -81,26 +79,6 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
     )
 }
 
-fn source(batches: Vec<Vec<SourceRow>>) -> SourceSnapshot {
-    let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
-        Vec<u8>,
-        StoredPayload,
-        i64,
-    >();
-    SourceSnapshot::with_batches(
-        &factories,
-        batches
-            .into_iter()
-            .map(|rows| Arc::new(build_batch(rows).unwrap()))
-            .collect(),
-    )
-}
-
-/// One `Dlt` run of `rows`.
-fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
-    Arc::new(build_batch(rows).unwrap())
-}
-
 fn delta<K: DBData, V: DBData>(rows: Vec<(K, V, i64)>) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
     let batch = OrdIndexedZSet::from_tuples(
         (),
@@ -109,30 +87,6 @@ fn delta<K: DBData, V: DBData>(rows: Vec<(K, V, i64)>) -> SpineSnapshot<OrdIndex
             .collect(),
     );
     TypedBatch::new(batch.into_inner().into_ro_snapshot())
-}
-
-/// The rows of `batch` with nonzero weights. The cursor of a snapshot of
-/// several batches sums each row's weights across them.
-fn tuples<K: DBData, V: DBData>(
-    batch: &impl BatchReader<Key = K, Val = V, DynR = DynZWeight, Time = ()>,
-) -> Vec<(K, V, i64)> {
-    let mut cursor = batch.inner().cursor();
-    let mut rows = Vec::new();
-    while cursor.key_valid() {
-        while cursor.val_valid() {
-            let weight = **cursor.weight();
-            if weight != 0 {
-                rows.push((
-                    cursor.key().downcast_checked::<K>().clone(),
-                    cursor.val().downcast_checked::<V>().clone(),
-                    weight,
-                ));
-            }
-            cursor.step_val();
-        }
-        cursor.step_key();
-    }
-    rows
 }
 
 fn money(hundredths: i128) -> SqlDecimal<15, 2> {
@@ -294,20 +248,11 @@ fn reads(
     }
 }
 
-/// A driving delta as the snapshot that a join hands its reader.
-fn snap<K: DBData, V: DBData>(batch: OrdIndexedZSet<K, V>) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
-    TypedBatch::new(batch.into_inner().into_ro_snapshot())
-}
-
 /// The readers of a published and collected `state`.
 fn with_readers<T>(state: &ColViews, f: impl FnOnce(&CollectedReaders) -> T) -> T {
     let views = state.views().unwrap();
     let readers = views.collected().unwrap();
     f(readers)
-}
-
-fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
-    reader.requests().iter().map(<[u8]>::to_vec).collect()
 }
 
 #[test]

@@ -77,4 +77,7 @@ mod tests;
 mod storage_tests;
 
 #[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
 mod layout_tests;
