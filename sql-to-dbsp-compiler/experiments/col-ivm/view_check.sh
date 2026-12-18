@@ -16,10 +16,12 @@
 # Timings on a Mac mean nothing and its sizes are SF 0.01 smoke sizes, not results: this checks
 # correctness and state only. Without cgroup flags measure.py gives status "smoke" on macOS.
 #
-# Usage: view_check.sh [--views V3,V12,...]
+# Usage: view_check.sh [--views V3,V12,...] [--scale SF]
 #   --views LIST  check a subset of the views (default: all). The images record their set, so a
 #                 subset builds its own. The inventory file lists the full set only, so the
 #                 inventory and the excluded trace are skipped for a subset.
+#   --scale SF    dbgen's scale factor (default 0.01). Another scale writes under
+#                 target/view-check/<view set>-sf<SF>/, with its own data.
 # Environment: DBGEN_DIR (default ~/Local/tpch-kit/dbgen, where `dbgen` and dists.dss live) and
 # JAVA_HOME (default JDK 21). Needs the compiler built (sql-to-dbsp-compiler/SQL-compiler).
 set -euo pipefail
@@ -27,26 +29,31 @@ set -euo pipefail
 experiment_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${experiment_dir}"
 
+usage() {
+  echo "usage: $0 [--views LIST] [--scale SF]" >&2
+  exit 2
+}
+
+default_scale=0.01
 views=""
-case "$#" in
-  0) ;;
-  2)
-    if [[ "$1" != "--views" ]]; then
-      echo "usage: $0 [--views LIST]" >&2
-      exit 2
-    fi
-    views="$2"
-    ;;
-  *)
-    echo "usage: $0 [--views LIST]" >&2
-    exit 2
-    ;;
-esac
+scale="${default_scale}"
+while [[ "$#" -gt 0 ]]; do
+  [[ "$#" -ge 2 ]] || usage
+  case "$1" in
+    --views) views="$2" ;;
+    --scale) scale="$2" ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+if ! [[ "${scale}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "--scale takes a positive number, not '${scale}'" >&2
+  exit 2
+fi
 
 export RUSTUP_TOOLCHAIN=1.96.1
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
 dbgen_dir="${DBGEN_DIR:-${HOME}/Local/tpch-kit/dbgen}"
-scale=0.01
 cache_bytes=536870912
 memory_target_bytes=536870912
 views_flag=()
@@ -57,6 +64,10 @@ if [[ -n "${views}" ]]; then
   set_name="${views//,/-}"
 fi
 
+# Each scale has its own data (data/ is reused), so a scale other than the default gets its own root.
+if [[ "${scale}" != "${default_scale}" ]]; then
+  set_name="${set_name}-sf${scale}"
+fi
 root="${experiment_dir}/target/view-check/${set_name}"
 data="${root}/data"
 run="${root}/$(date -u +%Y%m%dT%H%M%SZ)"
