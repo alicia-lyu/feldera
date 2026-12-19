@@ -226,20 +226,12 @@ class TraceInventoryTest(unittest.TestCase):
         fewer = [blocks_line("a", 1, 2), blocks_line("a2", 0, 1), blocks_line("b", 3, None)]
         self.assertIn("fewer than SQLite's 2 distinct keys", self.check(fewer, lists=lists).problems[0])
 
-    def test_repeating_values_split_over_files_may_exceed_the_distinct_count(self) -> None:
-        entries = copy.deepcopy(ENTRIES)
-        entries[0]["values_repeat"] = True
-        expected = self.expected(entries)
+    def test_values_split_over_files_may_exceed_the_distinct_count_but_not_fall_below_it(self) -> None:
         lists = {"0-c1-5": ["a", "a2"], "0-c1-8": ["b"]}
         more = [blocks_line("a", 2, 2), blocks_line("a2", 1, 2), blocks_line("b", 3, None)]
-        self.assertEqual(self.check(more, expected, lists=lists).problems, [])
+        self.assertEqual(self.check(more, lists=lists).problems, [])
         fewer = [blocks_line("a", 2, 1), blocks_line("a2", 1, 1), blocks_line("b", 3, None)]
-        self.assertIn("fewer than SQLite's 3 distinct values",
-                      self.check(fewer, expected, lists=lists).problems[0])
-        # One file holds each value once, so its count is exact whatever the flag says.
-        one_file = [blocks_line("a", 2, 4), blocks_line("b", 3, None)]
-        self.assertEqual(self.check(one_file, expected).problems,
-                         ["by_nation: 4 value rows, SQLite says 3"])
+        self.assertIn("fewer than SQLite's 3 distinct values", self.check(fewer, lists=lists).problems[0])
 
     def test_a_run_file_that_no_trace_lists_fails(self) -> None:
         lines = self.good_lines() + [blocks_line("stray", 1, 1)]

@@ -34,12 +34,12 @@ gives its statement; the statement is rendered as
   from the catalog's cluster around the trace.
 
 An entry's `count` queries are SQLite statements over lower-case tables named as in
-`expected_traces.json`'s `tables`. The key level's rows are the sum over the trace's run files,
-so a key that lies in several files counts once per file: the count is exact for a one-file
-trace and a lower bound otherwise. The value level's rows are exact, unless the entry sets
-`"values_repeat": true`: its values are not unique within a key (V18's `LO` holds one value for
-each distinct quantity of an order), so a value that lies in several files counts once per file
-and the count, like the key level's, is exact for a one-file trace and a lower bound otherwise.
+`expected_traces.json`'s `tables`, which count distinct keys and distinct (key, value) pairs.
+A level's rows are the sum over the trace's run files. One run is consolidated, so it holds each
+key, and each (key, value) pair, once: the count of a one-file trace is exact. Across runs a key or
+a (key, value) pair may lie in several files until compaction meets them (values may repeat, as in
+any Z-set in an LSM tree), so the count of a trace of several files is a lower bound. The check
+counts rows, never weights.
 """
 
 from __future__ import annotations
@@ -382,12 +382,11 @@ def check_counts(entry: dict[str, Any], trace: image_space.Trace,
     elif trace.files > 1 and key_rows < keys:
         problems.append(f"{name}: {key_rows} key rows in {trace.files} files, "
                         f"fewer than SQLite's {keys} distinct keys")
-    if entry.get("values_repeat") and trace.files > 1:
-        if value_rows < (values or 0):
-            problems.append(f"{name}: {value_rows} value rows in {trace.files} files, "
-                            f"fewer than SQLite's {values or 0} distinct values")
-    elif (values or 0) != value_rows:
+    if trace.files == 1 and value_rows != (values or 0):
         problems.append(f"{name}: {value_rows} value rows, SQLite says {values or 0}")
+    elif trace.files > 1 and value_rows < (values or 0):
+        problems.append(f"{name}: {value_rows} value rows in {trace.files} files, "
+                        f"fewer than SQLite's {values or 0} distinct values")
     return problems
 
 

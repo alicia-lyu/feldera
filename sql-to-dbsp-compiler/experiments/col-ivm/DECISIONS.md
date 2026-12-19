@@ -346,6 +346,10 @@ The user chose Q18 as COL's sixth view on 2026-12-18, the second view over an ag
 - **The driver** gains `Q18Row`, `Reference::evaluate_q18` (tested in `src/q18_reference.rs`), `View::V18`, `check_q18_readers`, a `V18` object in every transcript entry, and thirteen `q18-*` general fixtures (an order's first line, a line that arrives, goes or changes quantity, a sum-preserving change, a changed total price, name and owner, the last line, an order deleted with its lines, and a mixed transaction of several steps).
 - **Measurement version 32.** Both modes' images are invalid: the view circuits' Orders and Lineitem tables widened, the native view circuit gained V18's plan, and the index crate's sources changed. `views_ms` covers six views and `reader_counts` gains `S+` and `Q-`. No measurement of version 32 has been made; the Mac view check passed on 2026-12-18 ([results](MEASUREMENT.md#the-mac-view-check)).
 
+### 2026-12-19: Trace counts assume values may repeat
+
+The trace inventory (`trace_inventory.py`) assumes nothing about uniqueness: any key, and any (key, value) pair, may lie in several runs until compaction meets them, as in any Z-set in an LSM tree. The value level's count of a trace of several files is therefore a lower bound on SQLite's distinct count, as the key level's already was; a one-file trace is consolidated, so its counts stay exact. Before, the value count was exact across files, which held only because images are built by loads alone and every earlier trace's value identified its base row; V18's `LO` and `LOC` broke the second fact (their values drop `l_linenumber`), and the per-trace flag `values_repeat` added on 2026-12-18 is withdrawn. The inventory counts rows, not weights, and stays a measurement tool. An exact check of a trace's weights against SQLite is preferred for tests and needs a plan of its own first.
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).

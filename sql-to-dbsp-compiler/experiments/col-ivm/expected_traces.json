@@ -1,5 +1,5 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10, V5, V18). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. `values_repeat` marks a trace whose values repeat within a key, so the value count is a lower bound across several files (trace_inventory.py). `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
+  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10, V5, V18). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. A count is exact for a one-file trace and a lower bound for a trace of several files (trace_inventory.py). `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
   "tables": {
     "customer": ["c_custkey", "c_name", "c_address", "c_nationkey", "c_phone", "c_acctbal", "c_mktsegment", "c_comment"],
     "orders": ["o_orderkey", "o_custkey", "o_orderstatus", "o_totalprice", "o_orderdate", "o_orderpriority", "o_clerk", "o_shippriority", "o_comment"],
@@ -196,12 +196,12 @@
           "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem", "values": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem"}
         },
         {
-          "name": "v18_lo", "views": ["V18"], "values_repeat": true, "role": "V18 LO = Lineitem join Orders, by o_custkey, read by the customer delta (LO- from dC)",
+          "name": "v18_lo", "views": ["V18"], "role": "V18 LO = Lineitem join Orders, by o_custkey, read by the customer delta (LO- from dC)",
           "found_by": {"circuit": 1, "descriptor": "Plus@join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice])"},
           "count": {"keys": "SELECT COUNT(DISTINCT o_custkey) FROM lineitem JOIN orders ON l_orderkey = o_orderkey", "values": "SELECT COUNT(*) FROM (SELECT DISTINCT o_custkey, o_orderkey, o_orderdate, o_totalprice, l_quantity FROM lineitem JOIN orders ON l_orderkey = o_orderkey)"}
         },
         {
-          "name": "v18_loc", "views": ["V18"], "values_repeat": true, "role": "V18 LOC = Customer join LO, by o_orderkey, read by the Q delta (LOC- from dQ)",
+          "name": "v18_loc", "views": ["V18"], "role": "V18 LOC = Customer join LO, by o_orderkey, read by the Q delta (LOC- from dQ)",
           "found_by": {"circuit": 1, "descriptor": "Plus@join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))"},
           "count": {"keys": "SELECT COUNT(DISTINCT o_orderkey) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey", "values": "SELECT COUNT(*) FROM (SELECT DISTINCT o_custkey, o_orderkey, o_orderdate, o_totalprice, l_quantity FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey)"}
         },
