@@ -1,12 +1,14 @@
-//! The harness's rows: the three base tables (from dbgen's files or from the
-//! circuits' JSON), a transaction's change, the rows of `V`, and the in-memory
-//! reference that `V` is checked against.
+//! The experiment's rows: the three base tables (from dbgen's files or from the
+//! circuits' JSON), a transaction's change, the rows of each view, and the
+//! in-memory reference that the views are checked against.
 
 use std::collections::BTreeMap;
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
+
+use crate::views::View;
 
 /// A base-table row as the circuits' JSON inputs take it.
 pub trait Row {
@@ -19,7 +21,10 @@ pub trait Row {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct Part {
     pub key: i64,
+    pub brand: String,
     pub part_type: String,
+    pub size: i32,
+    pub container: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -35,14 +40,18 @@ pub struct Line {
     pub number: i32,
     pub part_key: i64,
     pub supplier_key: i64,
+    pub quantity_hundredths: i64,
     pub price_cents: i64,
     pub discount_hundredths: i64,
     pub ship_date: String,
+    pub ship_instruction: String,
+    pub ship_mode: String,
 }
 
 impl Row for Part {
     fn json(&self) -> Value {
-        json!({"p_partkey": self.key, "p_type": self.part_type})
+        json!({"p_partkey": self.key, "p_brand": self.brand, "p_type": self.part_type,
+            "p_size": self.size, "p_container": self.container})
     }
 
     fn key_json(&self) -> Value {
@@ -56,14 +65,20 @@ impl Part {
         let f = tbl_fields(row, 9)?;
         Ok(Self {
             key: f[0].parse()?,
+            brand: f[3].to_owned(),
             part_type: f[4].to_owned(),
+            size: f[5].parse()?,
+            container: f[6].to_owned(),
         })
     }
 
     pub fn parse(row: &Value) -> Result<Self> {
         Ok(Self {
             key: integer(row, "p_partkey")?,
+            brand: string(row, "p_brand")?,
             part_type: string(row, "p_type")?,
+            size: i32::try_from(integer(row, "p_size")?)?,
+            container: string(row, "p_container")?,
         })
     }
 }
@@ -103,9 +118,12 @@ impl Row for Line {
     fn json(&self) -> Value {
         json!({"l_orderkey": self.order_key, "l_linenumber": self.number,
             "l_partkey": self.part_key, "l_suppkey": self.supplier_key,
+            "l_quantity": decimal_string(self.quantity_hundredths),
             "l_extendedprice": decimal_string(self.price_cents),
             "l_discount": decimal_string(self.discount_hundredths),
-            "l_shipdate": self.ship_date})
+            "l_shipdate": self.ship_date,
+            "l_shipinstruct": self.ship_instruction,
+            "l_shipmode": self.ship_mode})
     }
 
     fn key_json(&self) -> Value {
@@ -122,9 +140,12 @@ impl Line {
             number: f[3].parse()?,
             part_key: f[1].parse()?,
             supplier_key: f[2].parse()?,
+            quantity_hundredths: parse_hundredths(f[4])?,
             price_cents: parse_hundredths(f[5])?,
             discount_hundredths: parse_hundredths(f[6])?,
             ship_date: f[10].to_owned(),
+            ship_instruction: f[13].to_owned(),
+            ship_mode: f[14].to_owned(),
         })
     }
 
@@ -134,9 +155,12 @@ impl Line {
             number: i32::try_from(integer(row, "l_linenumber")?)?,
             part_key: integer(row, "l_partkey")?,
             supplier_key: integer(row, "l_suppkey")?,
+            quantity_hundredths: hundredths(row, "l_quantity")?,
             price_cents: hundredths(row, "l_extendedprice")?,
             discount_hundredths: hundredths(row, "l_discount")?,
             ship_date: string(row, "l_shipdate")?,
+            ship_instruction: string(row, "l_shipinstruct")?,
+            ship_mode: string(row, "l_shipmode")?,
         })
     }
 }
@@ -183,9 +207,9 @@ impl Change {
     }
 }
 
-/// A row of `V`.
+/// A row of `V14`.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-pub struct ViewRow {
+pub struct V14Row {
     pub part_key: i64,
     pub part_type: String,
     pub order_key: i64,
@@ -195,9 +219,10 @@ pub struct ViewRow {
     pub ship_date: String,
 }
 
-impl ViewRow {
-    pub fn new(part: &Part, line: &Line) -> Self {
-        Self {
+impl V14Row {
+    /// The row of a line item and its part: V14 keeps every pair.
+    fn of(part: &Part, line: &Line) -> Option<Self> {
+        Some(Self {
             part_key: part.key,
             part_type: part.part_type.clone(),
             order_key: line.order_key,
@@ -205,7 +230,7 @@ impl ViewRow {
             price_cents: line.price_cents,
             discount_hundredths: line.discount_hundredths,
             ship_date: line.ship_date.clone(),
-        }
+        })
     }
 
     pub fn parse(row: &Value) -> Result<Self> {
@@ -218,6 +243,99 @@ impl ViewRow {
             discount_hundredths: hundredths(row, "l_discount")?,
             ship_date: string(row, "l_shipdate")?,
         })
+    }
+}
+
+/// A row of `V19`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct V19Row {
+    pub part_key: i64,
+    pub brand: String,
+    pub container: String,
+    pub order_key: i64,
+    pub line_number: i32,
+    pub quantity_hundredths: i64,
+    pub price_cents: i64,
+    pub discount_hundredths: i64,
+}
+
+impl V19Row {
+    /// The row of a line item and its part, if both pass Q19's constant
+    /// predicates. They are written here from the specification, apart from
+    /// `views/V19.sql` and `merged_index_p::q19`, which this checks.
+    fn of(part: &Part, line: &Line) -> Option<Self> {
+        let largest_size = match part.container.split_once(' ')? {
+            ("SM", "CASE" | "BOX" | "PACK" | "PKG") => 5,
+            ("MED", "BAG" | "BOX" | "PKG" | "PACK") => 10,
+            ("LG", "CASE" | "BOX" | "PACK" | "PKG") => 15,
+            _ => return None,
+        };
+        let by_air = matches!(line.ship_mode.as_str(), "AIR" | "AIR REG");
+        let in_person = line.ship_instruction == "DELIVER IN PERSON";
+        if part.size < 1 || part.size > largest_size || !by_air || !in_person {
+            return None;
+        }
+        Some(Self {
+            part_key: part.key,
+            brand: part.brand.clone(),
+            container: part.container.clone(),
+            order_key: line.order_key,
+            line_number: line.number,
+            quantity_hundredths: line.quantity_hundredths,
+            price_cents: line.price_cents,
+            discount_hundredths: line.discount_hundredths,
+        })
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            part_key: integer(row, "p_partkey")?,
+            brand: string(row, "p_brand")?,
+            container: string(row, "p_container")?,
+            order_key: integer(row, "l_orderkey")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            quantity_hundredths: hundredths(row, "l_quantity")?,
+            price_cents: hundredths(row, "l_extendedprice")?,
+            discount_hundredths: hundredths(row, "l_discount")?,
+        })
+    }
+}
+
+/// Every view's rows with their weights, or a change of them. A view outside
+/// this build's set has none.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ViewRows {
+    pub v14: BTreeMap<V14Row, i64>,
+    pub v19: BTreeMap<V19Row, i64>,
+}
+
+impl ViewRows {
+    /// The change from `before` to these rows.
+    pub fn since(&self, before: &Self) -> Self {
+        Self {
+            v14: difference(&before.v14, &self.v14),
+            v19: difference(&before.v19, &self.v19),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.v14.is_empty() && self.v19.is_empty()
+    }
+
+    /// The weights of `view`'s rows.
+    pub fn weights(&self, view: View) -> Vec<i64> {
+        match view {
+            View::V14 => self.v14.values().copied().collect(),
+            View::V19 => self.v19.values().copied().collect(),
+        }
+    }
+
+    /// `view`'s rows as an array of `[row, weight]`, in row order.
+    pub fn json(&self, view: View) -> Value {
+        match view {
+            View::V14 => json!(self.v14.iter().collect::<Vec<_>>()),
+            View::V19 => json!(self.v19.iter().collect::<Vec<_>>()),
+        }
     }
 }
 
@@ -256,15 +374,26 @@ impl Reference {
         }
     }
 
-    /// `V`: each line item joined with its part, if the part exists.
-    pub fn evaluate(&self) -> BTreeMap<ViewRow, i64> {
-        let mut view = BTreeMap::new();
-        for line in self.lines.values() {
-            if let Some(part) = self.parts.get(&line.part_key) {
-                *view.entry(ViewRow::new(part, line)).or_default() += 1;
+    /// The views of this build: each line item joined with its part, if the
+    /// part exists and the view keeps the pair.
+    pub fn evaluate(&self) -> ViewRows {
+        ViewRows {
+            v14: self.join(View::V14, V14Row::of),
+            v19: self.join(View::V19, V19Row::of),
+        }
+    }
+
+    fn join<T: Ord>(&self, view: View, row: fn(&Part, &Line) -> Option<T>) -> BTreeMap<T, i64> {
+        let mut rows = BTreeMap::new();
+        if view.is_built() {
+            for line in self.lines.values() {
+                let part = self.parts.get(&line.part_key);
+                if let Some(row) = part.and_then(|part| row(part, line)) {
+                    *rows.entry(row).or_default() += 1;
+                }
             }
         }
-        view
+        rows
     }
 }
 
@@ -376,7 +505,10 @@ mod tests {
             .unwrap(),
             Part {
                 key: 7,
-                part_type: "PROMO BRUSHED TIN".into()
+                brand: "Brand#13".into(),
+                part_type: "PROMO BRUSHED TIN".into(),
+                size: 7,
+                container: "JUMBO PKG".into(),
             }
         );
         assert_eq!(
@@ -395,9 +527,12 @@ mod tests {
                 number: 2,
                 part_key: 155,
                 supplier_key: 8,
+                quantity_hundredths: 3_600,
                 price_cents: 4_598_316,
                 discount_hundredths: 9,
                 ship_date: "1996-04-12".into(),
+                ship_instruction: "TAKE BACK RETURN".into(),
+                ship_mode: "MAIL".into(),
             }
         );
         assert_eq!(delete_order_key("7|").unwrap(), 7);
@@ -405,5 +540,51 @@ mod tests {
         assert!(Partsupp::from_tbl("x|8|9|1.50|c|").is_err());
         assert!(delete_order_key("7|8|").is_err());
         assert!(Line::from_tbl("1|155|8|2|36|1.234|0.09|0.06|N|O|1996-04-12|d|d|i|m|c|").is_err());
+    }
+
+    /// Each arm of Q19's `OR` at its largest size and one above, size 0, a
+    /// container of no arm, and each line predicate failing alone.
+    #[test]
+    fn v19_keeps_the_rows_that_the_constants_of_some_arm_accept() {
+        let part = |container: &str, size| Part {
+            key: 1,
+            brand: "Brand#12".into(),
+            part_type: "T".into(),
+            size,
+            container: container.into(),
+        };
+        let line = |instruction: &str, mode: &str| Line {
+            order_key: 1,
+            number: 1,
+            part_key: 1,
+            supplier_key: 1,
+            quantity_hundredths: 100,
+            price_cents: 100,
+            discount_hundredths: 1,
+            ship_date: "1996-04-12".into(),
+            ship_instruction: instruction.into(),
+            ship_mode: mode.into(),
+        };
+        let air = line("DELIVER IN PERSON", "AIR");
+        for (container, largest) in [("SM CASE", 5), ("MED BAG", 10), ("LG PKG", 15)] {
+            for (size, kept) in [(0, false), (1, true), (largest, true), (largest + 1, false)] {
+                let row = V19Row::of(&part(container, size), &air);
+                assert_eq!(row.is_some(), kept, "{container} of size {size}");
+            }
+        }
+        for container in ["SM BAG", "MED CASE", "JUMBO PKG", "SM"] {
+            assert!(
+                V19Row::of(&part(container, 1), &air).is_none(),
+                "{container}"
+            );
+        }
+        for (instruction, mode, kept) in [
+            ("DELIVER IN PERSON", "AIR REG", true),
+            ("DELIVER IN PERSON", "REG AIR", false),
+            ("NONE", "AIR", false),
+        ] {
+            let row = V19Row::of(&part("SM CASE", 1), &line(instruction, mode));
+            assert_eq!(row.is_some(), kept, "{instruction}, {mode}");
+        }
     }
 }

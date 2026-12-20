@@ -3,7 +3,7 @@ name = "q14-view-circuit"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "The native Q14 view circuit. ../generate.sh generates src/lib.rs and src/stubs.rs (git-ignored) from ../q14.sql."
+description = "The native view circuit. ../generate.sh generates src/lib.rs and src/stubs.rs (git-ignored) from ../views/."
 
 [dependencies]
 arcstr = "1"

@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Generates the two chained circuits of the Q14 baseline:
+# Generates the two chained circuits of the native mode:
 #   q14-base-circuit/src/lib.rs  from base.sql  (primary-key tables, no view)
-#   q14-view-circuit/src/lib.rs  from q14.sql   (keyless tables and V), plus plan.json
-# This is the native pair. The reconstructed build's view circuit is written by hand
-# (q14-trie-view-circuit), so it needs no generation.
+#   q14-view-circuit/src/lib.rs  from views/    (keyless tables and the views), plus plan.json
+# The reconstructed build's view circuit is written by hand (q14-trie-view-circuit), so it needs
+# no generation.
+#
+# `--views LIST` (comma-separated, such as V14) generates the view circuit with only those views
+# of views/ (default: V14,V19). The program is built with a chosen set of views in both modes
+# (decision of 2026-12-14): this is the native side, and the Cargo features `view-v14` and
+# `view-v19` are the other. The driver refuses a circuit of another set than its features'.
 set -euo pipefail
 
 experiment_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,10 +18,20 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
   export PATH="${JAVA_HOME}/bin:${PATH}"
 fi
 
-if [[ "$#" -ne 0 ]]; then
-  echo "usage: $0" >&2
+views="V14,V19"
+if [[ "$#" -eq 2 && "$1" == "--views" ]]; then
+  views="$2"
+elif [[ "$#" -ne 0 ]]; then
+  echo "usage: $0 [--views LIST]" >&2
   exit 2
 fi
+case "${views}" in
+  V14 | V19 | V14,V19) ;;
+  *)
+    echo "$0: --views takes V14, V19, or V14,V19, not '${views}'" >&2
+    exit 2
+    ;;
+esac
 
 # generate_circuit SQL CRATE_DIR PLAN_FILE [COMPILER_ARG...]
 # An empty PLAN_FILE skips the relational plan. The compiler wrapper always exits 0, so each
@@ -60,6 +75,12 @@ generate_circuit() {
 }
 
 generate_circuit "${experiment_dir}/base.sql" "${experiment_dir}/q14-base-circuit" "" --alltables
-# plan.json is the relational plan of the view circuit.
-generate_circuit "${experiment_dir}/q14.sql" "${experiment_dir}/q14-view-circuit" \
-  "${experiment_dir}/plan.json"
+# The view circuit's SQL is the tables, then the chosen views. plan.json is its relational plan.
+view_sql="$(mktemp "${TMPDIR:-/tmp}/q14-views.XXXXXX")"
+trap 'rm -f -- "${view_sql}"' EXIT
+cat -- "${experiment_dir}/views/tables.sql" > "${view_sql}"
+for view in ${views//,/ }; do
+  cat -- "${experiment_dir}/views/${view}.sql" >> "${view_sql}"
+done
+generate_circuit "${view_sql}" "${experiment_dir}/q14-view-circuit" "${experiment_dir}/plan.json"
+echo "Generated the native circuits for ${views}."

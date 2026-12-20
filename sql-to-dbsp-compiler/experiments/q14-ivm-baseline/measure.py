@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Measures Q14's refreshes from images under a cgroup memory limit, as the Q3 harness does.
+"""Measures the refreshes of the MI_P views from images under a cgroup memory limit, as Q3's
+``measure.py`` does.
 
 Two steps, each its own command:
 
-* ``build``: builds both release drivers (native and ``merged-index``) and runs their load
+* ``build``: generates the native circuits, builds both release drivers (native and
+  ``merged-index``) for the view set ``--views`` (default: every view), and runs their load
   programs at once (``--write-image``), with no cgroup limit and no memory target. Loading is
   not measured. It writes ``<storage>/images/{native,reconstructed}`` and
-  ``<storage>/images/images.json``.
+  ``<storage>/images/images.json``. One view's cost is the full set against the set without it,
+  each with its own ``--storage``.
 * ``run``: runs each mode's refresh program ``--runs`` times, alternating which mode goes first.
   Each run copies its mode's image (outside the cgroup), drops the inputs and the copy from the
   page cache, and starts the driver in a new cgroup v2 child with ``memory.max`` set and no swap.
@@ -27,18 +30,28 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MODES = {"native": [], "reconstructed": ["--features", "merged-index"]}
+MODES = {"native": [], "reconstructed": ["merged-index"]}
+# The sets of views that generate.sh and the driver's features take.
+VIEW_SETS = ["V14,V19", "V14", "V19"]
 TOOLCHAIN = "+1.96.1"
 GIB = 1 << 30
 MIB = 1 << 20
 
 
-def build_drivers(out: Path) -> dict:
+def driver_features(mode: str, views: str) -> list:
+    """The Cargo flags of ``mode``'s driver with the view set ``views``."""
+    features = MODES[mode] + [f"view-{view.lower()}" for view in views.split(",")]
+    return ["--no-default-features", "--features", ",".join(features)]
+
+
+def build_drivers(out: Path, views: str) -> dict:
     """Builds both release drivers and copies them into ``out``, so a run never sees a rebuild."""
     out.mkdir(parents=True, exist_ok=True)
+    subprocess.run([HERE / "generate.sh", "--views", views], check=True)
     drivers = {}
-    for mode, features in MODES.items():
-        subprocess.run(["cargo", TOOLCHAIN, "build", "--release", *features], cwd=HERE, check=True)
+    for mode in MODES:
+        subprocess.run(["cargo", TOOLCHAIN, "build", "--release", *driver_features(mode, views)],
+                       cwd=HERE, check=True)
         driver = out / f"q14-{mode}"
         shutil.copy2(HERE / "target/release/q14-ivm-baseline", driver)
         drivers[mode] = str(driver)
@@ -54,7 +67,7 @@ def build(args) -> None:
     images = args.storage / "images"
     if images.exists():
         sys.exit(f"{images} already exists")
-    drivers = build_drivers(images / "bin")
+    drivers = build_drivers(images / "bin", args.views)
     tables = {table: str(args.inputs / f"{table}.tbl") for table in ["part", "partsupp", "lineitem"]}
     loads = {}
     for mode, driver in drivers.items():
@@ -70,7 +83,7 @@ def build(args) -> None:
         log.close()
     if failed:
         sys.exit(f"loading failed for {failed}; see {images}/<mode>.log")
-    manifest = {"drivers": drivers, "inputs": tables, "batch": args.batch,
+    manifest = {"drivers": drivers, "views": args.views.split(","), "inputs": tables, "batch": args.batch,
                 "cache_bytes": args.cache_bytes,
                 "images": {mode: {"size_bytes": tree_bytes(images / mode),
                                   "load": json.loads((images / mode / "image.json").read_text())["load"]}
@@ -224,7 +237,7 @@ def summarize(out: Path) -> None:
                            for owner in thread.values())
             print(f"    refresh {index + 1} {refresh['phase']} rows={refresh['rows']}: "
                   + " ".join(f"{field[:-3]}={median(field):.1f}" for field in
-                             ["total_ms", "base_ms", "index_ms", "ivm_ms", "delta_ms", "q14_ms",
+                             ["total_ms", "base_ms", "index_ms", "ivm_ms", "delta_ms", "views_ms",
                               "base_eviction_ms"])
                   + f" reads={statistics.median(reads(r) for _, r in runs):.0f}")
 
@@ -244,6 +257,8 @@ def main() -> None:
     build_command, run_command = commands.choices["build"], commands.choices["run"]
     build_command.add_argument("--inputs", type=Path, required=True,
                                help="the directory of dbgen's part, partsupp and lineitem .tbl")
+    build_command.add_argument("--views", choices=VIEW_SETS, default=VIEW_SETS[0],
+                               help="the views both drivers maintain (default: every view)")
     build_command.add_argument("--batch", type=int, default=1_000_000)
     run_command.add_argument("--refresh-list", type=Path, required=True)
     run_command.add_argument("--out", type=Path, required=True, help="where reports go")

@@ -35,7 +35,7 @@ The two reads may differ in everything else:
 - **Each source keeps its own `Requests` list.** `Requests::push` needs ascending order, but a stream source fills its list at capture and a hook source fills during the scan. The routing asks each list and takes the union.
 - **A source is a thin layer over one record set.** The reader holds one partner batch, built once and sealed into one `Arc`, and every view's join reads a snapshot of that same `Arc`, at its own delta's keys; no row is duplicated. A source adds only its request list, its filter (a function pointer to its view's `requests_row`, fixed when the source is added) and its counts (`SourceCounts`: `requests` and `entries_filtered`). A filter drops only its own view's requests, so one view's filter cannot hide another's, and routing keeps an entry if any source requests it. This is tested where it lives (`reader::tests` in DBSP: `a_shared_reader_with_two_stream_sources_keeps_the_union_of_two_readers` and its proptest, `a_stream_source_and_a_join_source_are_answered_as_a_union`, `the_contract_check_accepts_the_requests_of_every_source_and_no_others`), not read from a report.
 
-Code: `PartnerDefinition`, `RequestSource`, and `SharedReader` in `crates/dbsp/src/trace/merged_index/reader/shared.rs` ([its CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md#shared-readers-readershared-rs)). Every `ReaderDefinition` is both a partner side and one source by a blanket impl, so a reader with one source, MI_P's Q14 readers included, works unchanged.
+Code: `PartnerDefinition`, `RequestSource`, and `SharedReader` in `crates/dbsp/src/trace/merged_index/reader/shared.rs` ([its CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md#shared-readers-readershared-rs)). Every `ReaderDefinition` is both a partner side and one source by a blanket impl, so a reader with one source works unchanged.
 
 A reader whose rows the hook builds (`PARTNER_STREAM = None`) never shares its partner side with another read, because its rows form a relation that only its hook defines. Its request side may still be a list of sources, one per consumer of that hook: the chain's `J⁺` has one source for V3 and V5 together (every line) and V10's (the returned lines).
 
@@ -61,6 +61,17 @@ The chain's `O⁻` (Orders before, depth 1) and the `O⁺` reader (Orders after,
 | `J⁺` (request side only) | built by the chain's hook | V3, V5 and V18: one stream source on `ΔL`, every line. V10: a stream source on `ΔL` with V10's σ. |
 
 The chain's `C⁺` and `O⁻`, V4's `N⁺` and `D⁻`, and V18's `S⁺` and `Q⁻`, have no second consumer.
+
+### MI_P's shared readers
+
+V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both readers. V19's constant predicates are its sources' filters and its join's residual test, as V12's are on COL. Code: `merged_index_p::mip_views`.
+
+| Reader | Partner stream, state, depth | Consumers and their sources |
+| --- | --- | --- |
+| `P⁺` | Part, `After`, 1 | V14: a stream source on `ΔL`, every line. V19: a stream source on `ΔL` with Q19's line predicate. |
+| `L⁻` | Lineitem, `Before`, 1 | V14: a stream source on `ΔP`, every row. V19: a stream source on `ΔP` with Q19's part predicate. |
+
+Native does not share here: the compiler pushes V19's predicates below the join, so V19 has two filtered traces beside V14's two.
 
 ### V5 shares V3's every-line source
 

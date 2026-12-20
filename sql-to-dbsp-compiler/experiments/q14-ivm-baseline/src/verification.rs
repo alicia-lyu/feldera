@@ -12,13 +12,27 @@ use dbsp::trace::merged_index::Pass;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
-use crate::data::{difference, Change, Line, Part, Partsupp, Reference};
+use crate::data::{Change, Line, Part, Partsupp, Reference};
 use crate::pipeline::Pipeline;
+use crate::views;
 
+/// A part that V19 keeps: `SM BOX` of the largest size of its arm.
 fn part(key: i64, part_type: &str) -> Part {
     Part {
         key,
+        brand: format!("Brand#{key}"),
         part_type: part_type.into(),
+        size: 5,
+        container: "SM BOX".into(),
+    }
+}
+
+/// A part of `container` and `size`.
+fn packed_part(key: i64, part_type: &str, container: &str, size: i32) -> Part {
+    Part {
+        size,
+        container: container.into(),
+        ..part(key, part_type)
     }
 }
 
@@ -30,15 +44,28 @@ fn partsupp(part_key: i64, supplier_key: i64, available: i32) -> Partsupp {
     }
 }
 
+/// A line item that V19 keeps.
 fn line(order_key: i64, number: i32, part_key: i64, supplier_key: i64) -> Line {
     Line {
         order_key,
         number,
         part_key,
         supplier_key,
+        quantity_hundredths: 100 * i64::from(number),
         price_cents: 100 * order_key + i64::from(number),
         discount_hundredths: 4,
         ship_date: "1996-03-13".into(),
+        ship_instruction: "DELIVER IN PERSON".into(),
+        ship_mode: "AIR".into(),
+    }
+}
+
+/// `line` with another ship instruction and ship mode.
+fn shipped(line: Line, instruction: &str, mode: &str) -> Line {
+    Line {
+        ship_instruction: instruction.into(),
+        ship_mode: mode.into(),
+        ..line
     }
 }
 
@@ -150,19 +177,68 @@ fn general_fixtures() -> Vec<Fixture> {
             false,
         ),
         ("empty-in-steps", Change::default(), true),
+        // The rest only V19's predicates tell apart. Line (99, 1) of part 1
+        // leaves V19 by its mode; (104, 1) stays, by the other air mode; and a
+        // line outside V19 arrives.
+        (
+            "lines-cross-the-line-predicate",
+            Change {
+                lines: inserted([
+                    shipped(line(99, 1, 1, 20), "DELIVER IN PERSON", "TRUCK"),
+                    shipped(line(104, 1, 1, 20), "DELIVER IN PERSON", "AIR REG"),
+                    shipped(line(106, 1, 1, 10), "NONE", "AIR"),
+                ]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Part 1 leaves V19 by its size and part 2 changes arm; part 3 leaves
+        // by its container.
+        (
+            "parts-cross-the-part-predicate",
+            Change {
+                parts: inserted([
+                    packed_part(1, "AA", "SM BOX", 6),
+                    packed_part(2, "B", "LG PKG", 15),
+                    packed_part(3, "CC", "JUMBO PKG", 5),
+                ]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Part 1 returns by another arm while line (99, 1) returns by its mode
+        // and (106, 1) changes outside V19. Part 3 changes outside V19 and
+        // gains a line that would pass.
+        (
+            "both-sides-cross-at-once",
+            Change {
+                parts: inserted([
+                    packed_part(1, "AA", "MED BAG", 6),
+                    packed_part(3, "CC", "JUMBO PKG", 6),
+                ]),
+                lines: inserted([
+                    line(99, 1, 1, 20),
+                    shipped(line(106, 1, 1, 10), "NONE", "AIR REG"),
+                    line(107, 1, 3, 10),
+                ]),
+                ..Change::default()
+            },
+            true,
+        ),
     ]
 }
 
-/// The harness's configuration in tests: one worker, small splitter chunks,
+/// The configuration in tests: one worker, small splitter chunks,
 /// memory-backed state.
 fn config() -> CircuitConfig {
     CircuitConfig::with_workers(1).with_splitter_chunk_size_records(8)
 }
 
-/// Runs `changes` through a fresh pipeline. After each, the net delta must
-/// hold one entry per changed row, and the committed change of `V` and the
-/// materialized `V` must equal the reference's. Returns the transcript: each
-/// transaction's change of `V` and `V`.
+/// Runs `fixtures` through a fresh pipeline. After each, the committed change of
+/// every view and the materialized view must equal the reference's. Returns the
+/// transcript: each transaction's changes and views, one entry per built view,
+/// so that the transcript of a subset of the views is the full one without the
+/// others' entries.
 fn replay(pipeline: &mut Pipeline, fixtures: Vec<Fixture>) -> Result<Vec<Value>> {
     pipeline.enable_contract_check();
     let mut reference = Reference::default();
@@ -173,14 +249,16 @@ fn replay(pipeline: &mut Pipeline, fixtures: Vec<Fixture>) -> Result<Vec<Value>>
         let after = reference.evaluate();
 
         pipeline.transact(change, stepped)?;
-        let (delta, view) = pipeline.view_output()?;
-        assert_eq!(delta, difference(&before, &after), "{name}: change of V");
-        assert_eq!(view, after, "{name}: V");
-        transcript.push(json!({
-            "transaction": name,
-            "delta": delta.into_iter().collect::<Vec<_>>(),
-            "view": view.into_iter().collect::<Vec<_>>(),
-        }));
+        let (delta, rows) = pipeline.view_output()?;
+        assert_eq!(delta, after.since(&before), "{name}: changes of the views");
+        assert_eq!(rows, after, "{name}: the views");
+        let views: serde_json::Map<_, _> = views::built()
+            .map(|view| {
+                let entry = json!({"delta": delta.json(view), "view": rows.json(view)});
+                (view.name().to_owned(), entry)
+            })
+            .collect();
+        transcript.push(json!({"transaction": name, "views": views}));
     }
     Ok(transcript)
 }
@@ -199,6 +277,79 @@ fn general_transcript() -> Result<()> {
     let transcript = replay(&mut Pipeline::new(config())?, general_fixtures())?;
     assert_eq!(transcript.len(), general_fixtures().len());
     write_transcript("Q14_GENERAL_TRANSCRIPT", &transcript)
+}
+
+/// Every constant of V19's predicates, against the reference's own copy of them:
+/// each container that dbgen writes at the sizes around every arm's bounds, and
+/// each ship instruction with each ship mode, `AIR REG` included, which dbgen does
+/// not write. The second transaction moves every part to the next size.
+#[test]
+fn every_constant_of_v19_matches_the_reference() -> Result<()> {
+    const SIZES: [i32; 10] = [-1, 0, 1, 2, 5, 6, 10, 11, 15, 16];
+    let containers = || {
+        ["SM", "MED", "LG", "JUMBO", "WRAP"]
+            .into_iter()
+            .flat_map(|size| {
+                ["CASE", "BOX", "BAG", "JAR", "PKG", "PACK", "CAN", "DRUM"]
+                    .map(|kind| format!("{size} {kind}"))
+            })
+    };
+    let parts = |shift: usize| {
+        let packings = containers().flat_map(|container| {
+            (0..SIZES.len()).map(move |i| (container.clone(), SIZES[(i + shift) % SIZES.len()]))
+        });
+        inserted(
+            (1..)
+                .zip(packings)
+                .map(|(key, (container, size))| packed_part(key, "A", &container, size)),
+        )
+    };
+
+    // One line that V19 keeps for each part, and every kind of line for a part that
+    // V19 keeps.
+    let mut lines: Vec<Line> = (1..=parts(0).len() as i64)
+        .map(|part_key| line(part_key, 1, part_key, 1))
+        .collect();
+    let kept_part = 0;
+    let instructions = [
+        "DELIVER IN PERSON",
+        "COLLECT COD",
+        "NONE",
+        "TAKE BACK RETURN",
+    ];
+    let modes = [
+        "AIR", "AIR REG", "REG AIR", "FOB", "MAIL", "RAIL", "SHIP", "TRUCK",
+    ];
+    for instruction in instructions {
+        for mode in modes {
+            let line = line(1_000 + lines.len() as i64, 1, kept_part, 1);
+            lines.push(shipped(line, instruction, mode));
+        }
+    }
+
+    let mut first = parts(0);
+    first.push((part(kept_part, "A"), true));
+    let fixtures = vec![
+        (
+            "every-constant",
+            Change {
+                parts: first,
+                lines: inserted(lines),
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "every-part-changes-size",
+            Change {
+                parts: parts(1),
+                ..Change::default()
+            },
+            false,
+        ),
+    ];
+    replay(&mut Pipeline::new(config())?, fixtures)?;
+    Ok(())
 }
 
 /// The base circuit's net delta: an upsert is a deletion of the old row and an
@@ -253,21 +404,20 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
     Ok(())
 }
 
-/// One random state of small tables: 4 parts (each absent or of 2 types),
-/// Partsupp rows over 2 suppliers, and 6 line items, each absent or on a
-/// random part and supplier.
+/// One random state of small tables: 4 parts (each absent or of 2 types, and
+/// within or past V19's largest size), Partsupp rows over 2 suppliers, and 6
+/// line items, each absent or on a random part and supplier, by air or by truck.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
-    let parts = prop::collection::vec(prop::option::of(0..2usize), 4);
+    let parts = prop::collection::vec(prop::option::of((0..2usize, 5..=6i32)), 4);
     let partsupps = prop::collection::vec(prop::option::of(0..2i32), 8);
-    let lines = prop::collection::vec(prop::option::of((0..4i64, 0..2i64)), 6);
+    let lines = prop::collection::vec(prop::option::of((0..4i64, 0..2i64, any::<bool>())), 6);
     (parts, partsupps, lines).prop_map(|(parts, partsupps, lines)| {
         let mut state = Reference::default();
         let mut change = Change::default();
         for (key, part_type) in parts.into_iter().enumerate() {
-            if let Some(part_type) = part_type {
-                change
-                    .parts
-                    .push((part(key as i64, ["A", "B"][part_type]), true));
+            if let Some((part_type, size)) = part_type {
+                let part = packed_part(key as i64, ["A", "B"][part_type], "SM BOX", size);
+                change.parts.push((part, true));
             }
         }
         for (slot, available) in partsupps.into_iter().enumerate() {
@@ -279,14 +429,15 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
             }
         }
         for (slot, owner) in lines.into_iter().enumerate() {
-            if let Some((part_key, supplier_key)) = owner {
+            if let Some((part_key, supplier_key, by_air)) = owner {
                 // Orderkeys fall as `slot` rises, so a later supplier's line
                 // can carry a smaller orderkey.
                 let order_key = 10 - slot as i64 / 2;
-                change.lines.push((
-                    line(order_key, slot as i32 % 2, part_key, supplier_key),
-                    true,
-                ));
+                let line = line(order_key, slot as i32 % 2, part_key, supplier_key);
+                let mode = if by_air { "AIR" } else { "TRUCK" };
+                change
+                    .lines
+                    .push((shipped(line, "DELIVER IN PERSON", mode), true));
             }
         }
         state.apply(&change);

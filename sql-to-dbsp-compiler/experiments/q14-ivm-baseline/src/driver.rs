@@ -1,7 +1,7 @@
 //! The driver: loads dbgen's base files, then runs a list of refreshes, in the
 //! mode the build selects, and times each refresh's phases (`Timings`).
-//! Loading is setup and is not measured. With verification on, `V` is checked
-//! against `Reference` after loading and after each refresh, outside the
+//! Loading is setup and is not measured. With verification on, every view is
+//! checked against `Reference` after loading and after each refresh, outside the
 //! timers; a measured run passes `--no-verify`.
 //!
 //! As in the Q3 driver, the work can be split into two programs that meet at
@@ -17,6 +17,7 @@
 //! In every program the refreshes evict the base tables' blocks from the
 //! buffer cache after each base transaction (`Pipeline::set_evict_base`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -30,8 +31,9 @@ use feldera_types::checkpoint::CheckpointMetadata;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::data::{difference, Change, Reference};
+use crate::data::{Change, Reference};
 use crate::pipeline::{Pipeline, Timings};
+use crate::views;
 use crate::workload::{self, BaseFiles, Refresh};
 
 const USAGE: &str = "usage: q14-ivm-baseline \
@@ -67,7 +69,8 @@ pub struct Config {
     /// Reopen the image in this directory and run only the refreshes: the
     /// refresh program.
     pub from_image: Option<PathBuf>,
-    /// Whether to check `V` against `Reference`, which holds every base row.
+    /// Whether to check the views against `Reference`, which holds every base
+    /// row.
     pub verify: bool,
     /// Where to write the JSON report.
     pub report: Option<PathBuf>,
@@ -239,6 +242,8 @@ const MIB: usize = 1024 * 1024;
 #[serde(deny_unknown_fields)]
 struct ImageSettings {
     mode: String,
+    /// The views that the image's circuit maintains (`views::built`).
+    views: Vec<String>,
     front_code_byte_keys: bool,
     elide_value_headers: bool,
 }
@@ -247,6 +252,7 @@ impl ImageSettings {
     fn of(config: &Config) -> Self {
         Self {
             mode: mode().to_owned(),
+            views: views::names().into_iter().map(str::to_owned).collect(),
             front_code_byte_keys: config.front_code_byte_keys,
             elide_value_headers: config.elide_value_headers,
         }
@@ -272,7 +278,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 2;
+    const FORMAT: u32 = 3;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -312,12 +318,25 @@ impl ImageManifest {
 struct LoadRecord {
     rows: usize,
     transactions: usize,
-    /// `V`'s rows after loading.
-    view_rows: i64,
+    /// Each view's rows after loading, by its name.
+    view_rows: BTreeMap<String, i64>,
     elapsed_ms: f64,
     background_merge_wait_ms: f64,
     /// The storage directory after the merges: `{bytes, files}`.
     observed_storage: Value,
+}
+
+/// What one refresh changed in one view.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ViewChange {
+    /// The rows that the view gained and lost.
+    pub inserted: i64,
+    pub deleted: i64,
+    /// The view's rows after the refresh: the load's, plus every refresh's
+    /// change. A measured run does not read the views, since `V14` is as large
+    /// as Lineitem; a verified run checks the views themselves against the
+    /// reference.
+    pub rows: i64,
 }
 
 /// What one refresh changed.
@@ -326,13 +345,8 @@ pub struct RefreshSummary {
     pub phase: &'static str,
     /// The rows of the refresh's change: line items inserted or deleted.
     pub rows: usize,
-    /// The rows that `V` gained and lost.
-    pub view_inserted: i64,
-    pub view_deleted: i64,
-    /// `V`'s rows after the refresh: the load's, plus every refresh's
-    /// change. A measured run does not read `V`, which is as large as
-    /// Lineitem; a verified run checks `V` itself against the reference.
-    pub view_rows: i64,
+    /// The change of each view of this build, by its name.
+    pub views: BTreeMap<String, ViewChange>,
 }
 
 /// One refresh: what it changed, and how long its phases took.
@@ -352,23 +366,25 @@ pub struct RefreshReport {
     pub device_reads: Value,
     /// What the scan session read from the index (reconstructed mode).
     pub session_reads: Option<SessionReads>,
+    /// What each partner reader did, with each view's own requests
+    /// (reconstructed mode; null natively).
+    pub reader_counts: Value,
     /// DBSP's memory pressure before and after the refresh.
     pub memory_pressure: Value,
 }
 
 impl RefreshReport {
     /// The report's record of refresh `number`. `base_ms` includes
-    /// `index_ms`, and `ivm_ms` is `delta_ms + q14_ms`; base and IVM are
-    /// always reported side by side.
+    /// `index_ms`, and `ivm_ms` is `delta_ms + views_ms`; base and IVM
+    /// are always reported side by side. The views share one transaction, so
+    /// `views_ms` is the cost of all of them.
     fn json(&self, number: usize) -> Value {
         let (summary, timings) = (&self.summary, &self.timings);
         json!({
             "refresh": number,
             "phase": summary.phase,
             "rows": summary.rows,
-            "view_inserted": summary.view_inserted,
-            "view_deleted": summary.view_deleted,
-            "view_rows": summary.view_rows,
+            "views": summary.views,
             "total_ms": milliseconds(self.total),
             "discovery_ms": milliseconds(self.discovery),
             "preparation_ms": milliseconds(timings.preparation),
@@ -379,13 +395,14 @@ impl RefreshReport {
             "base_evicted_bytes": self.base_evicted_bytes,
             "ivm_ms": milliseconds(timings.ivm()),
             "delta_ms": milliseconds(timings.delta),
-            "q14_ms": milliseconds(timings.view),
+            "views_ms": milliseconds(timings.view),
             "publication_ms": milliseconds(timings.publication),
             "memory_pressure": self.memory_pressure,
             "device_reads": self.device_reads,
             "session": self.session_reads.map(|reads| json!({
                 "counts": reads.counts,
                 "index_run_reads": reads.run_reads,
+                "readers": self.reader_counts,
             })),
         })
     }
@@ -569,7 +586,12 @@ pub fn run(config: &Config) -> Result<Vec<RefreshReport>> {
     let refreshes = workload::read_refreshes(refresh_list)?;
     pipeline.set_evict_base(true);
     let peak_reset = reset_peak_rss();
-    let reports = run_refreshes(&mut pipeline, refreshes, reference.as_mut(), load.view_rows)?;
+    let reports = run_refreshes(
+        &mut pipeline,
+        refreshes,
+        reference.as_mut(),
+        &load.view_rows,
+    )?;
     let window_peak_rss = peak_reset.then(peak_rss_bytes).flatten();
 
     let end_storage = observed_storage(storage.as_deref())?;
@@ -579,6 +601,7 @@ pub fn run(config: &Config) -> Result<Vec<RefreshReport>> {
             "mode": mode(),
             "configuration": {
                 "workers": 1,
+                "views": views::names(),
                 "batch": config.batch,
                 "file_backed": storage.is_some(),
                 "cache_bytes": config.cache_bytes,
@@ -636,22 +659,28 @@ fn load(
     })?;
     let merge_wait = wait_for_merges(pipeline)?;
     let elapsed = started.elapsed();
-    let (_, view) = pipeline.view_output()?;
+    let (_, rows_of_views) = pipeline.view_output()?;
     if let Some(reference) = &reference {
-        if view != reference.evaluate() {
-            bail!("after loading, V differs from the reference");
+        if rows_of_views != reference.evaluate() {
+            bail!("after loading, a view differs from the reference");
         }
     }
+    let view_rows: BTreeMap<String, i64> = views::built()
+        .map(|view| {
+            let rows = rows_of_views.weights(view).iter().sum();
+            (view.name().to_owned(), rows)
+        })
+        .collect();
     let record = LoadRecord {
         rows,
         transactions,
-        view_rows: view.values().sum(),
+        view_rows,
         elapsed_ms: milliseconds(elapsed),
         background_merge_wait_ms: milliseconds(merge_wait),
         observed_storage: observed_storage(storage)?,
     };
     println!(
-        "mode={} phase=load rows={rows} transactions={transactions} view_rows={} \
+        "mode={} phase=load rows={rows} transactions={transactions} view_rows={:?} \
          merge_wait_ms={:.3} storage={} verified={}",
         mode(),
         record.view_rows,
@@ -663,7 +692,7 @@ fn load(
 }
 
 /// Reopens the image in `directory` and republishes its state with one empty
-/// transaction, which must leave `V` unchanged. Returns the pipeline, the
+/// transaction, which must leave the views unchanged. Returns the pipeline, the
 /// image's manifest, and the time both took.
 fn reopen(config: &Config, directory: &Path) -> Result<(Pipeline, ImageManifest, Duration)> {
     let manifest = ImageManifest::read(directory)?;
@@ -680,19 +709,20 @@ fn reopen(config: &Config, directory: &Path) -> Result<(Pipeline, ImageManifest,
     // A reopened pipeline's outputs are empty until a transaction runs.
     pipeline.transact(Change::default(), false)?;
     if !pipeline.view_delta()?.is_empty() {
-        bail!("an empty transaction changed the reopened image's V");
+        bail!("an empty transaction changed a view of the reopened image");
     }
     Ok((pipeline, manifest, started.elapsed()))
 }
 
-/// Runs the refreshes in order, from a `V` of `view_rows` rows, checking
+/// Runs the refreshes in order, from views of `loaded_rows` rows, checking
 /// each against `reference` if given.
 fn run_refreshes(
     pipeline: &mut Pipeline,
     refreshes: Vec<Refresh>,
     mut reference: Option<&mut Reference>,
-    mut view_rows: i64,
+    loaded_rows: &BTreeMap<String, i64>,
 ) -> Result<Vec<RefreshReport>> {
+    let mut view_rows = loaded_rows.clone();
     let mut reports = Vec::with_capacity(refreshes.len());
     for (number, refresh) in refreshes.into_iter().enumerate() {
         let phase = refresh.phase();
@@ -724,31 +754,35 @@ fn run_refreshes(
 
         let delta = match (reference.as_deref_mut(), verifying) {
             (Some(reference), Some((before, change))) => {
-                let (delta, view) = pipeline.view_output()?;
+                let (delta, rows) = pipeline.view_output()?;
                 reference.apply(&change);
                 let after = reference.evaluate();
-                if delta != difference(&before, &after) || view != after {
-                    bail!("refresh {}: V differs from the reference", number + 1);
+                if delta != after.since(&before) || rows != after {
+                    bail!("refresh {}: a view differs from the reference", number + 1);
                 }
                 delta
             }
             _ => pipeline.view_delta()?,
         };
-        view_rows += delta.values().sum::<i64>();
+        let views = views::built()
+            .map(|view| {
+                let name = view.name().to_owned();
+                let rows = view_rows
+                    .get_mut(&name)
+                    .with_context(|| format!("the load has no row count of {name}"))?;
+                let change = view_change(&delta.weights(view), rows);
+                Ok((name, change))
+            })
+            .collect::<Result<_>>()?;
         let report = RefreshReport {
-            summary: RefreshSummary {
-                phase,
-                rows,
-                view_inserted: delta.values().filter(|w| **w > 0).sum(),
-                view_deleted: -delta.values().filter(|w| **w < 0).sum::<i64>(),
-                view_rows,
-            },
+            summary: RefreshSummary { phase, rows, views },
             discovery,
             timings,
             total,
             base_evicted_bytes: committed.base_evicted_bytes,
             device_reads: device_reads_json(&reads),
             session_reads: committed.session_reads,
+            reader_counts: committed.reader_counts,
             memory_pressure: json!({
                 "before": pressure_before,
                 "after": pipeline.memory_pressure(),
@@ -756,12 +790,12 @@ fn run_refreshes(
         };
         let (read_operations, read_bytes) = total_reads(&reads);
         println!(
-            "mode={} refresh={} phase={phase} rows={rows} view_rows={} total_ms={:.3} \
-             base_ms={:.3} index_ms={:.3} ivm_ms={:.3} delta_ms={:.3} q14_ms={:.3} \
+            "mode={} refresh={} phase={phase} rows={rows} view_rows={:?} total_ms={:.3} \
+             base_ms={:.3} index_ms={:.3} ivm_ms={:.3} delta_ms={:.3} views_ms={:.3} \
              reads={read_operations} read_bytes={read_bytes}",
             mode(),
             number + 1,
-            report.summary.view_rows,
+            view_rows,
             milliseconds(total),
             milliseconds(timings.base()),
             milliseconds(timings.index),
@@ -774,11 +808,23 @@ fn run_refreshes(
     Ok(reports)
 }
 
+/// The change of a view whose delta has `weights`, and adds it to the view's
+/// count of `rows`.
+fn view_change(weights: &[i64], rows: &mut i64) -> ViewChange {
+    *rows += weights.iter().sum::<i64>();
+    ViewChange {
+        inserted: weights.iter().filter(|weight| **weight > 0).sum(),
+        deleted: -weights.iter().filter(|weight| **weight < 0).sum::<i64>(),
+        rows: *rows,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::views::View;
 
     fn arguments(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
@@ -852,7 +898,7 @@ mod tests {
     }
 
     fn line(order: i64, number: i32, part: i64) -> String {
-        format!("{order}|{part}|10|{number}|1|10.00|0.05|0.01|N|O|1996-01-02|d|d|i|m|c|\n")
+        format!("{order}|{part}|10|{number}|1|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|AIR|c|\n")
     }
 
     fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
@@ -861,9 +907,10 @@ mod tests {
         path
     }
 
-    /// Three parts (part 12 has no line items) and four orders; RF1 adds order
-    /// 5 and a line item of absent part 9; RF2 deletes orders 1 and 5 and
-    /// absent order 7. Loading takes three transactions. The run is verified,
+    /// Three parts (part 12 has no line items; only part 1 passes V19's
+    /// predicate) and four orders; RF1 adds order 5, with a line item each of
+    /// parts 1 and 2 and of absent part 9; RF2 deletes orders 1 and 5 and absent
+    /// order 7. Loading takes three transactions. The run is verified,
     /// file-backed, and writes its report into `directory`.
     fn small_run(directory: &Path) -> Config {
         let lines: String = [(1, 1, 1), (1, 2, 2), (2, 1, 1), (3, 1, 2), (4, 1, 1)]
@@ -873,7 +920,7 @@ mod tests {
         write(
             directory,
             "lineitem.tbl.u1",
-            &(line(5, 1, 2) + &line(5, 2, 9)),
+            &(line(5, 1, 2) + &line(5, 2, 9) + &line(5, 3, 1)),
         );
         write(directory, "delete.1", "1|\n5|\n7|\n");
         Config {
@@ -881,7 +928,7 @@ mod tests {
                 part: write(
                     directory,
                     "part.tbl",
-                    "1|n|m|b|A|1|c|1.00|x|\n2|n|m|b|B|1|c|1.00|x|\n12|n|m|b|C|1|c|1.00|x|\n",
+                    "1|n|m|b|A|1|SM BOX|1.00|x|\n2|n|m|b|B|1|c|1.00|x|\n12|n|m|b|C|1|c|1.00|x|\n",
                 ),
                 partsupp: write(
                     directory,
@@ -916,6 +963,31 @@ mod tests {
             .collect()
     }
 
+    /// The changes `(inserted, deleted, rows)` of V14 and V19, without a view
+    /// that this build leaves out.
+    fn changes(v14: (i64, i64, i64), v19: (i64, i64, i64)) -> BTreeMap<String, ViewChange> {
+        [(View::V14, v14), (View::V19, v19)]
+            .into_iter()
+            .filter(|(view, _)| view.is_built())
+            .map(|(view, (inserted, deleted, rows))| {
+                let change = ViewChange {
+                    inserted,
+                    deleted,
+                    rows,
+                };
+                (view.name().to_owned(), change)
+            })
+            .collect()
+    }
+
+    /// The views' rows after loading `small_run`'s base files.
+    fn loaded_rows() -> BTreeMap<String, i64> {
+        changes((0, 0, 5), (0, 0, 3))
+            .into_iter()
+            .map(|(view, change)| (view, change.rows))
+            .collect()
+    }
+
     #[test]
     fn a_run_loads_and_refreshes_in_agreement_with_the_reference() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -927,17 +999,13 @@ mod tests {
             [
                 RefreshSummary {
                     phase: "rf1",
-                    rows: 2,
-                    view_inserted: 1,
-                    view_deleted: 0,
-                    view_rows: 6,
+                    rows: 3,
+                    views: changes((2, 0, 7), (1, 0, 4)),
                 },
                 RefreshSummary {
                     phase: "rf2",
-                    rows: 4,
-                    view_inserted: 0,
-                    view_deleted: 3,
-                    view_rows: 3,
+                    rows: 5,
+                    views: changes((0, 4, 3), (0, 2, 2)),
                 },
             ]
         );
@@ -958,17 +1026,30 @@ mod tests {
         }
         let written: Value = serde_json::from_slice(&std::fs::read(path.join("report.json"))?)?;
         assert_eq!(written["mode"], mode());
-        assert_eq!(written["load"]["view_rows"], 5);
+        assert_eq!(written["load"]["view_rows"], json!(loaded_rows()));
+        assert_eq!(written["configuration"]["views"], json!(views::names()));
         assert!(written["image"].is_null());
         assert_eq!(written["refreshes"][1]["phase"], "rf2");
-        assert_eq!(written["refreshes"][1]["view_deleted"], 3);
+        for view in views::built() {
+            let deleted = match view {
+                View::V14 => 4,
+                View::V19 => 2,
+            };
+            assert_eq!(
+                written["refreshes"][1]["views"][view.name()]["deleted"],
+                deleted
+            );
+        }
         assert!(written["refreshes"][1]["memory_pressure"]["after"].is_string());
         assert!(written["observed_storage_after_refreshes"]["files"].is_u64());
         assert!(written["refreshes"][0]["device_reads"].is_object());
-        assert_eq!(
-            written["refreshes"][0]["session"].is_object(),
-            cfg!(feature = "merged-index")
-        );
+        // Each reader reports the requests of every built view.
+        let session = &written["refreshes"][0]["session"];
+        assert_eq!(session.is_object(), cfg!(feature = "merged-index"));
+        if cfg!(feature = "merged-index") {
+            let sources = session["readers"][0]["sources"].as_object().unwrap();
+            assert!(sources.keys().eq(views::names()));
+        }
         // A second run may not reuse the storage directory.
         assert!(run(&config).is_err());
         Ok(())
@@ -994,7 +1075,7 @@ mod tests {
         };
         assert!(run(&loader)?.is_empty());
         let manifest = ImageManifest::read(&image)?;
-        assert_eq!(manifest.load.view_rows, 5);
+        assert_eq!(manifest.load.view_rows, loaded_rows());
         assert_eq!(manifest.settings, ImageSettings::of(&single));
         // The image directory must be new.
         assert!(run(&loader).is_err());
@@ -1012,6 +1093,10 @@ mod tests {
             ..refresher.clone()
         };
         assert!(run(&other_format).is_err());
+        // An image holds the state of its own views only.
+        let mut other_views = ImageManifest::read(&image)?;
+        other_views.settings.views.push("V99".into());
+        assert!(other_views.check(&refresher).is_err());
         let reports = run(&refresher)?;
         assert_eq!(summaries(&reports), expected);
         // Every run of the reopened index is a file with a prefix filter. RF1's
@@ -1022,7 +1107,7 @@ mod tests {
             assert!(reads.run_reads.filtered_prefix_probes > 0, "{reads:?}");
         }
         let written: Value = serde_json::from_slice(&std::fs::read(path.join("from-image.json"))?)?;
-        assert_eq!(written["load"]["view_rows"], 5);
+        assert_eq!(written["load"]["view_rows"], json!(loaded_rows()));
         assert!(written["image"]["restore_ms"].is_f64());
         Ok(())
     }

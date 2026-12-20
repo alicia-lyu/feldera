@@ -55,8 +55,23 @@ fn fold_rows(
         .collect()
 }
 
-/// The partner reads of the Q14 view circuit.
+/// The driving deltas that the views share.
+pub mod mip_deltas;
+
+/// The transaction state of every view, and the partner reads they share.
+pub mod mip_views;
+
+/// Q14's view and its join.
 pub mod q14;
+
+/// Q19's view: its predicates, its request sources, and its join.
+pub mod q19;
+
+/// Placeholder payloads for tests.
+pub mod placeholder;
+
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 mod tests;

@@ -1,13 +1,18 @@
--- Tables of the MI_P merged index (Part > Partsupp > Lineitem), and the
--- predicate-free maintained input to TPC-H Q14's residual computation.
+-- Tables of the MI_P merged index (Part > Partsupp > Lineitem).
 --
 -- Each table holds its primary key, the columns MI_P's key trie uses, and the
--- columns its payloads carry. The payloads serve Q14 for now; adding a query
--- adds its columns here and in mi_p.mi, then regenerates src/generated.rs.
+-- columns its payloads carry: the union of the columns that the built views, Q14's
+-- and Q19's, read. Adding a query adds its columns here and in mi_p.mi, then
+-- regenerates src/generated.rs. The views themselves are defined with the circuits,
+-- in ../q14-ivm-baseline/views/; the compiler needs one view over the tables, which
+-- V is.
 
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL PRIMARY KEY,
-    p_type VARCHAR NOT NULL
+    p_brand VARCHAR NOT NULL,
+    p_type VARCHAR NOT NULL,
+    p_size INTEGER NOT NULL,
+    p_container VARCHAR NOT NULL
 );
 
 CREATE TABLE Partsupp (
@@ -22,14 +27,16 @@ CREATE TABLE Lineitem (
     l_linenumber INTEGER NOT NULL,
     l_partkey BIGINT NOT NULL,
     l_suppkey BIGINT NOT NULL,
+    l_quantity DECIMAL(15, 2) NOT NULL,
     l_extendedprice DECIMAL(15, 2) NOT NULL,
     l_discount DECIMAL(4, 2) NOT NULL,
     l_shipdate DATE NOT NULL,
+    l_shipinstruct VARCHAR NOT NULL,
+    l_shipmode VARCHAR NOT NULL,
     PRIMARY KEY (l_orderkey, l_linenumber)
 );
 
 CREATE MATERIALIZED VIEW V AS
-SELECT p.p_partkey, p.p_type,
-       l.l_orderkey, l.l_linenumber, l.l_extendedprice, l.l_discount, l.l_shipdate
+SELECT p.p_partkey, l.l_orderkey, l.l_linenumber
 FROM Part AS p
 JOIN Lineitem AS l ON p.p_partkey = l.l_partkey;
