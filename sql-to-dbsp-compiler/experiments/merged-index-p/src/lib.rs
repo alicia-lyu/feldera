@@ -61,6 +61,9 @@ pub mod mip_deltas;
 /// The transaction state of every view, and the partner reads they share.
 pub mod mip_views;
 
+/// Q9's view: its readers and their hook, and its second join.
+pub mod q9;
+
 /// Q14's view and its join.
 pub mod q14;
 

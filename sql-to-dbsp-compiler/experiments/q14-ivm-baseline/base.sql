@@ -3,8 +3,8 @@
 -- net delta is what the view circuit (views/) and the merged index receive. Compile with
 -- --alltables, because no view reads the tables. The first three tables are MI_P's, with the columns
 -- of ../merged-index-p/schema.sql. The others lie outside the index and carry every dbgen column, as the
--- tables outside COL do in ../col-ivm/base.sql. Nation and Region are assumed unchanging; Supplier may
--- change.
+-- tables outside COL do in ../col-ivm/base.sql. Nation and Region are assumed unchanging; Orders and
+-- Supplier may change.
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL PRIMARY KEY,
     p_name VARCHAR NOT NULL,
@@ -35,6 +35,18 @@ CREATE TABLE Lineitem (
     l_shipinstruct VARCHAR NOT NULL,
     l_shipmode VARCHAR NOT NULL,
     PRIMARY KEY (l_orderkey, l_linenumber)
+);
+
+CREATE TABLE Orders (
+    o_orderkey BIGINT NOT NULL PRIMARY KEY,
+    o_custkey BIGINT NOT NULL,
+    o_orderstatus VARCHAR NOT NULL,
+    o_totalprice DECIMAL(15, 2) NOT NULL,
+    o_orderdate DATE NOT NULL,
+    o_orderpriority VARCHAR NOT NULL,
+    o_clerk VARCHAR NOT NULL,
+    o_shippriority INTEGER NOT NULL,
+    o_comment VARCHAR NOT NULL
 );
 
 CREATE TABLE Supplier (

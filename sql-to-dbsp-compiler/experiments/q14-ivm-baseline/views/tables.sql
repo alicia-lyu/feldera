@@ -32,6 +32,11 @@ CREATE TABLE Lineitem (
     l_shipmode VARCHAR NOT NULL
 );
 
+CREATE TABLE Orders (
+    o_orderkey BIGINT NOT NULL,
+    o_orderdate DATE NOT NULL
+);
+
 CREATE TABLE Supplier (
     s_suppkey BIGINT NOT NULL,
     s_name VARCHAR NOT NULL,

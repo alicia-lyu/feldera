@@ -10,11 +10,12 @@
 //! for the rows of `ΔPS` ([`SuppliesDriving`](crate::mip_deltas::SuppliesDriving))
 //! and `PS⁻` for those of `ΔP` ([`PartsDriving`](crate::mip_deltas::PartsDriving)).
 //!
-//! Q16's and Q2's views start with the same join, so the three views share it, with
-//! the union of their columns ([`SuppliedPart`]), as V3 and V10 share COL's chain
-//! (`docs/design/merged-index/view-sharing.md`). Each takes its own columns out of
-//! the join's change. What V16 and V2 do with Supplier, Nation and Region is stock
-//! DBSP above a sort boundary, so it is the circuit's, not this library's.
+//! Q16's, Q2's and Q9's views start with the same join, so the four views share it,
+//! with the union of their columns ([`SuppliedPart`]), as V3 and V10 share COL's
+//! chain (`docs/design/merged-index/view-sharing.md`). Each takes its own columns out
+//! of the join's change. V9 joins it to the lines, in this library too
+//! ([`crate::q9`]). What V16 and V2 do with Supplier, Nation and Region is stock DBSP
+//! above a sort boundary, so it is the circuit's, not this library's.
 
 use dbsp::{circuit::RootCircuit, utils::Tup3, DBData, OrdZSet, Stream};
 
@@ -23,8 +24,8 @@ use crate::{
     mip_views::MipViews,
 };
 
-/// A row of `W = PS ⋈ P`, the pipeline of V20, V16 and V2: the part, its supply, and
-/// the part's columns.
+/// A row of `W = PS ⋈ P`, the pipeline of V20, V16 and V2 and the first join of V9:
+/// the part, its supply, and the part's columns.
 pub type SuppliedPart = Tup3<PartNode, SupplyRow, PartColumns>;
 
 /// `W = PS ⋈ P` on `partkey`, with both historical operands read from the

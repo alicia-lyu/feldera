@@ -1,9 +1,10 @@
 //! The driver's inputs: dbgen's base files, loaded in transactions of a
 //! bounded size, and the refreshes, read into memory before any of them runs.
 //!
-//! The views read no Orders table, so TPC-H's refreshes reach them only through
-//! Lineitem: RF1 inserts the line items of `lineitem.tbl.uN`, and RF2 deletes
-//! every line item of the orders that `delete.N` names.
+//! RF1 inserts the orders of `orders.tbl.uN` and their line items, of
+//! `lineitem.tbl.uN`. RF2 deletes the orders that `delete.N` names, with every line
+//! item of theirs. Of the views, only V9 reads Orders; the base circuit holds it for
+//! every view set.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -13,7 +14,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::data::{delete_order_key, Change, Line, Nation, Part, Partsupp, Region, Supplier};
+use crate::data::{
+    delete_order_key, Change, Line, Nation, Order, Part, Partsupp, Region, Supplier,
+};
 
 /// dbgen's base files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,11 +27,12 @@ pub struct BaseFiles {
     pub supplier: PathBuf,
     pub part: PathBuf,
     pub partsupp: PathBuf,
+    pub orders: PathBuf,
     pub lineitem: PathBuf,
 }
 
 /// Loads the base files in transactions of at most `batch` rows: the suppliers,
-/// the parts, the Partsupp rows, then the line items. The first transaction also
+/// the parts, the Partsupp rows, the orders, then the line items. The first transaction also
 /// holds all of Region and Nation, whatever `batch` is, since `Pipeline::transact`
 /// refuses them in a later one. MI_P needs no owner for a row,
 /// so a transaction may cut anywhere. Returns the number of rows.
@@ -58,6 +62,7 @@ pub fn load(
     loader.file(&files.partsupp, Partsupp::from_tbl, |change| {
         &mut change.partsupps
     })?;
+    loader.file(&files.orders, Order::from_tbl, |change| &mut change.orders)?;
     loader.file(&files.lineitem, Line::from_tbl, |change| &mut change.lines)?;
     loader.flush()?;
     Ok(loader.rows)
@@ -128,9 +133,7 @@ fn rows<T>(path: &Path, parse: impl Fn(&str) -> Result<T>) -> Result<Vec<T>> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshItem {
-    /// RF1's orders. No view reads Orders, so the driver does not read it.
-    #[serde(default, rename = "rf1_orders")]
-    _rf1_orders: Option<PathBuf>,
+    rf1_orders: Option<PathBuf>,
     rf1_lines: Option<PathBuf>,
     rf2: Option<PathBuf>,
 }
@@ -138,17 +141,17 @@ struct RefreshItem {
 /// A refresh, read into memory so that running it reads no file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Refresh {
-    /// RF1: the line items to insert.
-    Rf1(Vec<Line>),
-    /// RF2: the orders whose line items to delete. The line items are found
-    /// when the refresh runs, in the base tables' state at that time.
+    /// RF1: the orders to insert, and their line items.
+    Rf1(Vec<Order>, Vec<Line>),
+    /// RF2: the keys of the orders to delete, with their line items. The rows are
+    /// found when the refresh runs, in the base tables' state at that time.
     Rf2(BTreeSet<i64>),
 }
 
 impl Refresh {
     pub fn phase(&self) -> &'static str {
         match self {
-            Self::Rf1(_) => "rf1",
+            Self::Rf1(..) => "rf1",
             Self::Rf2(_) => "rf2",
         }
     }
@@ -164,15 +167,23 @@ pub fn read_refreshes(path: &Path) -> Result<Vec<Refresh>> {
     items
         .into_iter()
         .enumerate()
-        .map(|(number, item)| match (item.rf1_lines, item.rf2) {
-            (Some(lines), None) => Ok(Refresh::Rf1(rows(&directory.join(lines), Line::from_tbl)?)),
-            (None, Some(keys)) => Ok(Refresh::Rf2(
-                rows(&directory.join(keys), delete_order_key)?
-                    .into_iter()
-                    .collect(),
-            )),
-            _ => bail!("refresh {}: needs either rf1_lines or rf2", number + 1),
-        })
+        .map(
+            |(number, item)| match (item.rf1_orders, item.rf1_lines, item.rf2) {
+                (Some(orders), Some(lines), None) => Ok(Refresh::Rf1(
+                    rows(&directory.join(orders), Order::from_tbl)?,
+                    rows(&directory.join(lines), Line::from_tbl)?,
+                )),
+                (None, None, Some(keys)) => Ok(Refresh::Rf2(
+                    rows(&directory.join(keys), delete_order_key)?
+                        .into_iter()
+                        .collect(),
+                )),
+                _ => bail!(
+                    "refresh {}: needs either rf1_orders and rf1_lines, or rf2",
+                    number + 1
+                ),
+            },
+        )
         .collect()
 }
 
@@ -185,6 +196,10 @@ mod tests {
     const SUPPLIER: &str = "10|n|a|1|p|1.00|x|\n";
     const PART: &str = "1|n|m|b|TYPE A|1|c|1.00|x|\n2|n|m|b|TYPE B|1|c|1.00|x|\n";
     const PARTSUPP: &str = "1|10|5|1.00|x|\n2|10|5|1.00|x|\n";
+
+    fn order(key: i64) -> String {
+        format!("{key}|1|O|1.00|1996-01-01|2-HIGH|clerk|0|c|\n")
+    }
 
     fn line(order: i64, number: i32, part: i64) -> String {
         format!("{order}|{part}|10|{number}|1|10.00|0.05|0.01|N|O|1996-01-02|d|d|i|m|c|\n")
@@ -204,6 +219,7 @@ mod tests {
             supplier: write(directory, "supplier.tbl", SUPPLIER),
             part: write(directory, "part.tbl", PART),
             partsupp: write(directory, "partsupp.tbl", PARTSUPP),
+            orders: write(directory, "orders.tbl", &(order(1) + &order(2))),
             lineitem: write(directory, "lineitem.tbl", &lines),
         }
     }
@@ -216,18 +232,21 @@ mod tests {
             transactions.push(change);
             Ok(())
         })?;
-        assert_eq!(rows, 12);
+        assert_eq!(rows, 14);
         assert_eq!(
             transactions.iter().map(Change::len).collect::<Vec<_>>(),
-            [5, 3, 3, 1]
+            [5, 3, 3, 3]
         );
         // The first transaction holds all of Region and Nation, past the bound, and
-        // the supplier; the second the parts and a Partsupp row.
+        // the supplier; the second the parts and a Partsupp row; the third another, and
+        // the orders.
         assert_eq!(transactions[0].regions.len(), 2);
         assert_eq!(transactions[0].nations.len(), 2);
         assert_eq!(transactions[0].suppliers.len(), 1);
         assert_eq!(transactions[1].parts.len(), 2);
         assert_eq!(transactions[1].partsupps.len(), 1);
+        assert_eq!(transactions[2].orders.len(), 2);
+        assert_eq!(transactions[3].lines.len(), 3);
         assert!(load(&base_files(directory.path()), 0, |_| Ok(())).is_err());
         Ok(())
     }
@@ -248,6 +267,7 @@ mod tests {
     #[test]
     fn a_refresh_list_reads_rf1_and_rf2_relative_to_itself() -> Result<()> {
         let directory = tempfile::tempdir()?;
+        write(directory.path(), "orders.tbl.u1", &order(9));
         write(directory.path(), "lineitem.tbl.u1", &line(9, 1, 1));
         write(directory.path(), "delete.1", "1|\n3|\n1|\n");
         let list = write(
@@ -258,7 +278,10 @@ mod tests {
         );
         let refreshes = read_refreshes(&list)?;
         assert_eq!(refreshes.len(), 2);
-        assert!(matches!(&refreshes[0], Refresh::Rf1(lines) if lines.len() == 1));
+        assert!(matches!(
+            &refreshes[0],
+            Refresh::Rf1(orders, lines) if orders.len() == 1 && lines.len() == 1
+        ));
         assert_eq!(refreshes[1], Refresh::Rf2([1, 3].into()));
         Ok(())
     }
@@ -267,12 +290,16 @@ mod tests {
     fn a_refresh_list_refuses_what_q14_cannot_run() -> Result<()> {
         let directory = tempfile::tempdir()?;
         write(directory.path(), "delete.1", "1|\n");
+        write(directory.path(), "orders.tbl.u1", &order(9));
+        write(directory.path(), "lineitem.tbl.u1", &line(9, 1, 1));
         for (name, text) in [
             ("neither.json", r#"[{}]"#),
             (
                 "both.json",
-                r#"[{"rf1_lines": "delete.1", "rf2": "delete.1"}]"#,
+                r#"[{"rf1_orders": "orders.tbl.u1", "rf1_lines": "lineitem.tbl.u1", "rf2": "delete.1"}]"#,
             ),
+            ("no-orders.json", r#"[{"rf1_lines": "lineitem.tbl.u1"}]"#),
+            ("no-lines.json", r#"[{"rf1_orders": "orders.tbl.u1"}]"#),
             (
                 "cut.json",
                 r#"[{"rf2": "delete.1", "transaction_orders": [1]}]"#,

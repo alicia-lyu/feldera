@@ -9,8 +9,8 @@
 //! * Reconstructed (`merged-index`): the net delta is folded into the index's
 //!   `Dlt` and appended (base maintenance); `MipViews` publishes `Old` and
 //!   `Dlt`, collects once, and hands the driving deltas to the hand-written
-//!   circuit's input handles. The changes of Supplier, Nation and Region,
-//!   which are outside the index, go to their own input handles.
+//!   circuit's input handles. The changes of Supplier, Nation, Region and
+//!   Orders, which are outside the index, go to their own input handles.
 //!
 //! A pipeline can be checkpointed into an image and reopened from it, the
 //! merged index included (`write_checkpoint`, `reopen`), and can evict the
@@ -30,11 +30,11 @@ use dbsp::circuit::checkpointer::Checkpointer;
 use dbsp::trace::merged_index::Pass;
 use dbsp::trace::merged_index::SessionReads;
 #[cfg(feature = "merged-index")]
-use dbsp::utils::{Tup1, Tup6};
+use dbsp::utils::Tup6;
 use dbsp::{
     circuit::{CircuitConfig, CircuitConstructor},
     dynamic::Erase,
-    utils::Tup2,
+    utils::{Tup1, Tup2},
     DBSPHandle, RootCircuit, Runtime,
 };
 use dbsp_adapters::{Catalog, CircuitCatalog, DeCollectionStream, RecordFormat};
@@ -45,22 +45,24 @@ use feldera_types::program_schema::SqlIdentifier;
 #[cfg(feature = "merged-index")]
 use merged_index_p::mip_views::{MipViews, NamedReaderCounts};
 #[cfg(feature = "merged-index")]
-use q14_trie_view_circuit::off_trie::{NationVector, OffTrieDeltas, RegionVector, SupplierVector};
+use q14_trie_view_circuit::off_trie::{
+    NationVector, OffTrieDeltas, OrdersVector, RegionVector, SupplierVector,
+};
 #[cfg(feature = "merged-index")]
 use serde_json::json;
 use serde_json::Value;
 
 use crate::data::{
-    Change, Line, Nation, Part, Partsupp, Region, Row, Supplier, V14Row, V16Row, V17Row, V19Row,
-    V20Row, V2Row, ViewRows,
+    Change, Line, Nation, Order, Part, Partsupp, Region, Row, Supplier, V14Row, V16Row, V17Row,
+    V19Row, V20Row, V2Row, V9Row, ViewRows,
 };
 #[cfg(feature = "merged-index")]
-use crate::index::{decimal, index_rows, ManualIndex};
+use crate::index::{date, decimal, index_rows, ManualIndex};
 use crate::views::{names, View};
 
 /// The base tables, by their catalog names.
-const BASE_TABLES: [&str; 6] = [
-    "REGION", "NATION", "SUPPLIER", "PART", "PARTSUPP", "LINEITEM",
+const BASE_TABLES: [&str; 7] = [
+    "REGION", "NATION", "SUPPLIER", "PART", "PARTSUPP", "ORDERS", "LINEITEM",
 ];
 
 /// How a deletion names its row.
@@ -82,6 +84,7 @@ struct Inputs {
     suppliers: Option<Box<dyn DeCollectionStream>>,
     parts: Option<Box<dyn DeCollectionStream>>,
     partsupps: Option<Box<dyn DeCollectionStream>>,
+    orders: Option<Box<dyn DeCollectionStream>>,
     lines: Option<Box<dyn DeCollectionStream>>,
     deletes: DeleteStyle,
 }
@@ -104,6 +107,7 @@ impl Inputs {
             suppliers: input("SUPPLIER")?,
             parts: input("PART")?,
             partsupps: input("PARTSUPP")?,
+            orders: input("ORDERS")?,
             lines: input("LINEITEM")?,
             deletes,
         })
@@ -116,6 +120,7 @@ impl Inputs {
         submit(&mut self.suppliers, &change.suppliers, self.deletes)?;
         submit(&mut self.parts, &change.parts, self.deletes)?;
         submit(&mut self.partsupps, &change.partsupps, self.deletes)?;
+        submit(&mut self.orders, &change.orders, self.deletes)?;
         submit(&mut self.lines, &change.lines, self.deletes)
     }
 }
@@ -246,15 +251,15 @@ pub struct Pipeline {
     #[cfg(feature = "merged-index")]
     session_pass: Pass,
     /// Whether Nation and Region may still load. They are assumed unchanging
-    /// (decision of 2026-12-14), and V2 keeps no integral of its pipeline side to
-    /// answer a change to them. A reopened image is loaded already.
+    /// (decision of 2026-12-14), and V2 and V9 keep no integral to answer a change to
+    /// them. A reopened image is loaded already.
     unchanging_tables_open: bool,
     /// Whether each transaction evicts the base tables' blocks after the
     /// base circuit's transaction.
     evict_base: bool,
-    /// The base Lineitem snapshot that the last transaction's eviction took,
-    /// for `order_lines`; reading a base snapshot consumes it.
-    base_lines: Option<Arc<dyn SerBatchReader>>,
+    /// The base tables' snapshots that the last transaction's eviction took, for
+    /// `orders_and_lines`; reading a base snapshot consumes it.
+    base_snapshots: BTreeMap<&'static str, Arc<dyn SerBatchReader>>,
 }
 
 impl Pipeline {
@@ -324,7 +329,7 @@ impl Pipeline {
             session_pass: Pass::Seek,
             unchanging_tables_open: true,
             evict_base: false,
-            base_lines: None,
+            base_snapshots: BTreeMap::new(),
         })
     }
 
@@ -410,15 +415,15 @@ impl Pipeline {
         if changes_unchanging_tables && !self.unchanging_tables_open {
             bail!(
                 "Nation or Region changed after Nation, Region, a supply or a line item had been \
-                 loaded: they are assumed unchanging, and V2 keeps no integral of its pipeline \
-                 side to answer a change to them"
+                 loaded: they are assumed unchanging, and V2 and V9 keep no integral to answer a \
+                 change to them"
             );
         }
         if changes_unchanging_tables || !change.partsupps.is_empty() || !change.lines.is_empty() {
             self.unchanging_tables_open = false;
         }
         let mut timings = Timings::default();
-        self.base_lines = None;
+        self.base_snapshots.clear();
         let steps = change.steps(stepped);
         let base_inputs = &mut self.base_inputs;
         let started = Instant::now();
@@ -449,8 +454,8 @@ impl Pipeline {
     }
 
     /// Takes the base tables' snapshots, evicts every block of their files
-    /// from the runtime's buffer cache in one pass, and keeps the Lineitem
-    /// snapshot for `order_lines`. Returns the cache cost freed.
+    /// from the runtime's buffer cache in one pass, and keeps the snapshots for
+    /// `orders_and_lines`. Returns the cache cost freed.
     fn evict_base_blocks(&mut self) -> Result<usize> {
         let mut files = HashSet::new();
         for name in BASE_TABLES {
@@ -462,9 +467,7 @@ impl Pipeline {
                     .filter_map(|batch| batch.file_reader())
                     .map(|file| file.file_id()),
             );
-            if name == "LINEITEM" {
-                self.base_lines = Some(snapshot);
-            }
+            self.base_snapshots.insert(name, snapshot);
         }
         Ok(self
             .base
@@ -566,6 +569,7 @@ impl Pipeline {
             suppliers: self.delta_rows("SUPPLIER", Supplier::parse)?,
             parts: self.delta_rows("PART", Part::parse)?,
             partsupps: self.delta_rows("PARTSUPP", Partsupp::parse)?,
+            orders: self.delta_rows("ORDERS", Order::parse)?,
             lines: self.delta_rows("LINEITEM", Line::parse)?,
         })
     }
@@ -589,35 +593,53 @@ impl Pipeline {
             .collect()
     }
 
-    /// The line items of the orders in `order_keys`, from the base circuit's
-    /// Lineitem after the last transaction: RF2's rows. Both modes find them
-    /// here, since MI_P is keyed by part and cannot find an order's line
-    /// items. The reads go through the runtime's buffer cache.
+    /// The orders in `order_keys` that exist and their line items, from the base
+    /// circuit's Orders and Lineitem after the last transaction: RF2's rows. Both
+    /// modes find them here, since MI_P is keyed by part and cannot find an order's
+    /// line items. The reads go through the runtime's buffer cache.
     ///
-    /// It uses the snapshot that the last transaction's base eviction took, or
-    /// else takes one. Taking a base snapshot consumes it, so call this at
+    /// It uses the snapshots that the last transaction's base eviction took, or
+    /// else takes them. Taking a base snapshot consumes it, so call this at
     /// most once per transaction.
-    pub fn order_lines(&mut self, order_keys: &BTreeSet<i64>) -> Result<Vec<Line>> {
-        let lines = match self.base_lines.take() {
-            Some(lines) => lines,
-            None => self.base_snapshot("LINEITEM")?,
-        };
+    pub fn orders_and_lines(
+        &mut self,
+        order_keys: &BTreeSet<i64>,
+    ) -> Result<(Vec<Order>, Vec<Line>)> {
+        let orders = self.take_base_snapshot("ORDERS")?;
+        let lines = self.take_base_snapshot("LINEITEM")?;
         self.base.runtime().with_buffer_cache(0, || {
-            let mut cursor = lines.cursor(RecordFormat::Json(Default::default()))?;
-            let mut found = Vec::new();
+            let mut order_cursor = orders.cursor(RecordFormat::Json(Default::default()))?;
+            let mut line_cursor = lines.cursor(RecordFormat::Json(Default::default()))?;
+            let (mut found_orders, mut found_lines) = (Vec::new(), Vec::new());
             for &order_key in order_keys {
-                cursor.seek_key(Tup2(order_key, i32::MIN).erase());
-                while cursor.key_valid() {
-                    let line = Line::parse(&cursor.val_to_json()?)?;
+                order_cursor.seek_key(Tup1(order_key).erase());
+                if order_cursor.key_valid() {
+                    let order = Order::parse(&order_cursor.val_to_json()?)?;
+                    if order.key == order_key {
+                        found_orders.push(order);
+                    }
+                }
+                line_cursor.seek_key(Tup2(order_key, i32::MIN).erase());
+                while line_cursor.key_valid() {
+                    let line = Line::parse(&line_cursor.val_to_json()?)?;
                     if line.order_key != order_key {
                         break;
                     }
-                    found.push(line);
-                    cursor.step_key();
+                    found_lines.push(line);
+                    line_cursor.step_key();
                 }
             }
-            Ok(found)
+            Ok((found_orders, found_lines))
         })
+    }
+
+    /// The snapshot of the base relation `name` that the last transaction's base
+    /// eviction took, or else a new one.
+    fn take_base_snapshot(&mut self, name: &'static str) -> Result<Arc<dyn SerBatchReader>> {
+        match self.base_snapshots.remove(name) {
+            Some(snapshot) => Ok(snapshot),
+            None => self.base_snapshot(name),
+        }
     }
 
     /// The last transaction's change of every view, and the views after it.
@@ -626,6 +648,7 @@ impl Pipeline {
     pub fn view_output(&self) -> Result<(ViewRows, ViewRows)> {
         let rows = ViewRows {
             v2: self.view_rows(View::V2, V2Row::parse)?,
+            v9: self.view_rows(View::V9, V9Row::parse)?,
             v14: self.view_rows(View::V14, V14Row::parse)?,
             v16: self.view_rows(View::V16, V16Row::parse)?,
             v17: self.view_rows(View::V17, V17Row::parse)?,
@@ -640,6 +663,7 @@ impl Pipeline {
     pub fn view_delta(&self) -> Result<ViewRows> {
         Ok(ViewRows {
             v2: self.view_changes(View::V2, V2Row::parse)?,
+            v9: self.view_changes(View::V9, V9Row::parse)?,
             v14: self.view_changes(View::V14, V14Row::parse)?,
             v16: self.view_changes(View::V16, V16Row::parse)?,
             v17: self.view_changes(View::V17, V17Row::parse)?,
@@ -709,10 +733,15 @@ fn off_trie_deltas(net_delta: &Change) -> Result<OffTrieDeltas> {
         let columns = Tup1::new(region.name.as_str().into());
         Ok(Tup2(Tup1::new(region.key), columns))
     })?;
+    let orders = weighted(&net_delta.orders, |order| {
+        let columns = Tup1::new(date(&order.date)?);
+        Ok(Tup2(Tup1::new(order.key), columns))
+    })?;
     Ok(OffTrieDeltas {
         suppliers: SupplierVector::from_tuples((), suppliers),
         nations: NationVector::from_tuples((), nations),
         regions: RegionVector::from_tuples((), regions),
+        orders: OrdersVector::from_tuples((), orders),
     })
 }
 

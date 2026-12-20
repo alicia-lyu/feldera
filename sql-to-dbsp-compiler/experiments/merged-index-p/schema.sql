@@ -2,7 +2,7 @@
 --
 -- Each table holds its primary key, the columns MI_P's key trie uses, and the
 -- columns its payloads carry: the union of the columns that the built views, those of
--- Q2, Q14, Q16, Q17, Q19 and Q20, read. Adding a query adds its columns here and in mi_p.mi, then
+-- Q2, Q9, Q14, Q16, Q17, Q19 and Q20, read. Adding a query adds its columns here and in mi_p.mi, then
 -- regenerates src/generated.rs. The views themselves are defined with the circuits,
 -- in ../q14-ivm-baseline/views/; the compiler needs one view over the tables, which
 -- V is.

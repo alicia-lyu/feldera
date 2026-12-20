@@ -64,21 +64,23 @@ The chain's `C⁺` and `O⁻`, V4's `N⁺` and `D⁻`, and V18's `S⁺` and `Q�
 
 ### MI_P's shared readers
 
-V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both of its readers. V17 starts from the same two reads and names V14's sources, as V5 names V3's on COL. V19's constant predicates are its sources' filters and its join's residual test, as V12's are on COL. V20, V16 and V2 are `PS ⋈ P` on `partkey`, so they share `P⁺` with the others: the reads agree on the stream, the state, and the depth, and differ only in what drives them. Code: `merged_index_p::mip_views`.
+V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both of its readers. V17 starts from the same two reads and names V14's sources, as V5 names V3's on COL. V19's constant predicates are its sources' filters and its join's residual test, as V12's are on COL. V20, V16 and V2 are `PS ⋈ P` on `partkey`, and V9 starts with it, so they share `P⁺` with the others: the reads agree on the stream, the state, and the depth, and differ only in what drives them. Code: `merged_index_p::mip_views`.
 
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
-| `P⁺` | Part, `After`, 1 | V14 and V17: one stream source on `ΔL`, every line. V19: a stream source on `ΔL` with Q19's line predicate. V2, V16 and V20: one stream source on `ΔPS`, every row. |
+| `P⁺` | Part, `After`, 1 | V14 and V17: one stream source on `ΔL`, every line. V19: a stream source on `ΔL` with Q19's line predicate. V2, V9, V16 and V20: one stream source on `ΔPS`, every row. |
 | `L⁻` | Lineitem, `Before`, 1 | V14 and V17: one stream source on `ΔP`, every row. V17: a second on `ΔL`, every line, since a changed line can move the average that its part's other lines are compared with. V19: a stream source on `ΔP` with Q19's part predicate. |
-| `PS⁻` | Partsupp, `Before`, 1 | V2, V16 and V20: one stream source on `ΔP`, every row. |
+| `PS⁻` | Partsupp, `Before`, 1 | V2, V9, V16 and V20: one stream source on `ΔP`, every row. |
 
 V17's `S⁺`, `A⁻` and `J⁺`, which its hook builds, have no second consumer; `A⁻` serves both the aggregate's upsert and the join with Part.
 
-V2, V16 and V20 also share the pipeline itself, `W = PS ⋈ P`: the circuit has one join, whose row holds the three views' columns (`q20::SuppliedPart`). V20 projects `ΔW`.
+V9's `J⁺` and `L⁻`, both of depth 2, have no second consumer either. Its `L⁻` agrees with the shared one on the stream and the state but not on the depth: it asks for the lines of single supplies, and a depth-1 reader would keep those of whole parts.
 
-**V2 and V16 share the stored `W` too.** Both join Supplier on `ps_suppkey` above the boundary, so `ΔW` is re-indexed once, with the union of their columns, and its integral is stored once. V16's antijoin and V2's join both reuse it, and both read one Supplier input with the union of their columns. V16 alone stores the brand, the type and the size; V2 adds the part's key and manufacturer and the supply's cost.
+V2, V9, V16 and V20 also share the join itself, `W = PS ⋈ P`: the circuit has one, whose row holds the four views' columns (`q20::SuppliedPart`). V20 projects `ΔW`, and V9 joins it to the lines (`q9::join_lineitems_supplies`).
 
-Native shares indexes too, but not the join. V2, V14, V16, V17 and V20 read one Part index, V16 and V20 one Partsupp index, and V14 and V17 one Lineitem index, each widened to the union of their columns. V16 and V20 each have their own `PS ⋈ P`, and V2, which joins Supplier first, has none. The compiler pushes V19's predicates below its join, so V19 has two filtered traces of its own.
+**V2 and V16 share the stored `W` too.** Both join Supplier on `ps_suppkey` above the boundary, so `ΔW` is re-indexed once, with the union of their columns, and its integral is stored once. V16's antijoin and V2's join both reuse it, and both read one Supplier input with the union of their columns. V16 alone stores the brand, the type and the size; V2 adds the part's key and manufacturer and the supply's cost. V9's stored `W` is another: it has a row per line item, keyed by `l_orderkey`. V9 shares Supplier's input and trace with V2 and V16, and Nation's with V2.
+
+Native shares indexes too, but not the join. V2, V9, V14, V16, V17 and V20 read one Part index, V9, V16 and V20 one Partsupp index, and V14 and V17 one Lineitem index, each widened to the union of their columns. V9, V16 and V20 each have their own `PS ⋈ P`, and V2, which joins Supplier first, has none. The compiler pushes V19's predicates below its join, so V19 has two filtered traces of its own.
 
 ### V5 shares V3's every-line source
 

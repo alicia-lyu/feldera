@@ -12,7 +12,7 @@ use dbsp::trace::merged_index::Pass;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
-use crate::data::{Change, Line, Nation, Part, Partsupp, Reference, Region, Supplier};
+use crate::data::{Change, Line, Nation, Order, Part, Partsupp, Reference, Region, Supplier};
 use crate::pipeline::Pipeline;
 use crate::views;
 
@@ -100,6 +100,21 @@ fn partsupp(part_key: i64, supplier_key: i64, available: i32) -> Partsupp {
     }
 }
 
+/// An order of `day` in March 1996.
+fn order(key: i64, day: u32) -> Order {
+    Order {
+        key,
+        customer_key: 1,
+        status: "O".into(),
+        total_cents: 100,
+        date: format!("1996-03-{day:02}"),
+        priority: "1-URGENT".into(),
+        clerk: "clerk".into(),
+        ship_priority: 0,
+        comment: "order".into(),
+    }
+}
+
 /// A line item that V19 keeps.
 fn line(order_key: i64, number: i32, part_key: i64, supplier_key: i64) -> Line {
     Line {
@@ -163,6 +178,8 @@ fn general_fixtures() -> Vec<Fixture> {
                     partsupp(2, 10, 5),
                     partsupp(3, 10, 5),
                 ]),
+                // Orders 103 and later do not exist yet.
+                orders: inserted((99..=102).map(|key| order(key, 1))),
                 // Part 1's second supplier carries a smaller orderkey; part 9
                 // does not exist yet, so its line joins nothing.
                 lines: inserted([
@@ -532,6 +549,104 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             true,
         ),
+        // The rest only V9 tells apart. Supplier 10 sells parts 2, 3 and 8, and their
+        // lines wait for their orders, but for line (101, 1), whose order was loaded.
+        (
+            "orders-arrive-for-waiting-lines",
+            Change {
+                orders: inserted([105, 107, 110, 112].map(|key| order(key, 2))),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Line (110, 1) moves to another part's supply, and (113, 1) changes its
+        // quantity while its order arrives; order 101 changes its date, and 105 a column
+        // that V9 does not read.
+        (
+            "lines-and-their-orders-change",
+            Change {
+                orders: inserted([
+                    order(113, 3),
+                    order(101, 4),
+                    Order {
+                        comment: "another".into(),
+                        ..order(105, 2)
+                    },
+                ]),
+                lines: inserted([line(110, 1, 8, 30), of_quantity(line(113, 1, 8, 10), 2)]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Part 8 is renamed while one of its supplies changes its cost, and one of that
+        // supply's lines its quantity.
+        (
+            "a-part-its-supply-and-its-line-change-at-once",
+            Change {
+                parts: inserted([Part {
+                    name: "renamed".into(),
+                    ..part(8, "H")
+                }]),
+                partsupps: inserted([Partsupp {
+                    cost_cents: 11,
+                    ..partsupp(8, 10, 3)
+                }]),
+                lines: inserted([of_quantity(line(112, 1, 8, 10), 49)]),
+                ..Change::default()
+            },
+            true,
+        ),
+        // The lines of supply (3, 10) and of order 112 stay, and leave V9.
+        (
+            "a-supply-and-an-order-go-while-their-lines-stay",
+            Change {
+                partsupps: deleted([partsupp(3, 10, 5)]),
+                orders: deleted([order(112, 2)]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Every table of V9 that may change does. The supply returns at another cost, its
+        // part with another name, and the order with another date; supplier 10 moves to
+        // another nation; line (105, 1) goes; and (107, 1) moves to a supply that arrives
+        // with it, and for which line (102, 1) has waited.
+        (
+            "every-table-of-v9-changes-at-once",
+            Change {
+                suppliers: inserted([of_nation(supplier(10, "quiet"), 1)]),
+                parts: inserted([Part {
+                    name: "renamed too".into(),
+                    ..packed_part(3, "CC", "JUMBO PKG", 6)
+                }]),
+                partsupps: inserted([partsupp(3, 10, 8), partsupp(3, 20, 1)]),
+                orders: inserted([order(112, 5)]),
+                lines: [(line(105, 1, 3, 10), false), (line(107, 1, 3, 20), true)].into(),
+                ..Change::default()
+            },
+            true,
+        ),
+        // As RF1 and RF2 do: an order comes or goes with its lines.
+        (
+            "orders-come-and-go-with-their-lines",
+            Change {
+                orders: [
+                    (order(113, 3), false),
+                    (order(101, 4), false),
+                    (order(120, 6), true),
+                ]
+                .into(),
+                lines: [
+                    (line(113, 1, 8, 10), false),
+                    (line(101, 1, 3, 10), false),
+                    (line(120, 1, 3, 10), true),
+                    (line(120, 2, 8, 30), true),
+                    (line(120, 3, 8, 99), true),
+                ]
+                .into(),
+                ..Change::default()
+            },
+            false,
+        ),
     ]
 }
 
@@ -702,6 +817,36 @@ fn v17_cuts_the_average_to_hundredths() -> Result<()> {
     Ok(())
 }
 
+/// Each of V9's fixtures changes it, and the one before them leaves it with the one line
+/// whose order was loaded: a fixture that another's edit emptied would test nothing.
+#[test]
+fn the_fixtures_of_v9_change_it() {
+    let mut reference = Reference::default();
+    let mut sizes = Vec::new();
+    let fixtures = general_fixtures();
+    let first_of_v9 = fixtures
+        .iter()
+        .position(|(name, ..)| *name == "orders-arrive-for-waiting-lines")
+        .unwrap();
+    for (number, (name, change, _)) in fixtures.iter().enumerate() {
+        let before = reference.evaluate().v9;
+        reference.apply(change);
+        let after = reference.evaluate().v9;
+        if number >= first_of_v9 && views::View::V9.is_built() {
+            assert_ne!(before, after, "{name}");
+        }
+        if number + 1 >= first_of_v9 {
+            sizes.push(after.len());
+        }
+    }
+    let wanted = if views::View::V9.is_built() {
+        [1, 5, 6, 6, 2, 6, 6]
+    } else {
+        [0; 7]
+    };
+    assert_eq!(sizes, wanted);
+}
+
 /// The base circuit's net delta: an upsert is a deletion of the old row and an
 /// insertion of the new one, and a deletion carries the whole row.
 #[test]
@@ -711,6 +856,7 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
         Change {
             suppliers: inserted([supplier(10, "old"), supplier(20, "gone")]),
             parts: inserted([part(1, "A")]),
+            orders: inserted([order(100, 1), order(101, 1)]),
             lines: inserted([line(100, 1, 1, 10)]),
             ..Change::default()
         },
@@ -725,6 +871,7 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
                 ]
                 .into(),
                 parts: inserted([part(1, "B")]),
+                orders: [(order(100, 2), true), (order(101, 9), false)].into(),
                 lines: deleted([Line {
                     // A deletion by key: the other columns do not matter.
                     part_key: 0,
@@ -749,7 +896,46 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
     let mut parts = net_delta.parts;
     parts.sort();
     assert_eq!(parts, [(part(1, "A"), false), (part(1, "B"), true)]);
+    let mut orders = net_delta.orders;
+    orders.sort();
+    assert_eq!(
+        orders,
+        [
+            (order(100, 1), false),
+            (order(100, 2), true),
+            (order(101, 1), false),
+        ]
+    );
     assert_eq!(net_delta.lines, [(line(100, 1, 1, 10), false)]);
+    Ok(())
+}
+
+/// RF2's rows: the orders that exist among the keys, and the line items of every key,
+/// whether or not the order exists. The lookup works with the snapshots that the base
+/// eviction took and without them.
+#[test]
+fn orders_and_lines_finds_the_rows_of_the_keys_that_exist() -> Result<()> {
+    for evict_base in [false, true] {
+        let mut pipeline = Pipeline::new(config())?;
+        pipeline.set_evict_base(evict_base);
+        let change = Change {
+            orders: inserted([order(1, 1), order(2, 2), order(5, 3)]),
+            lines: inserted([
+                line(1, 1, 1, 10),
+                line(1, 2, 2, 10),
+                line(3, 1, 1, 10),
+                line(5, 1, 1, 10),
+            ]),
+            ..Change::default()
+        };
+        pipeline.transact(change, false)?;
+        let (orders, lines) = pipeline.orders_and_lines(&[0, 1, 2, 3, 4, 9].into())?;
+        assert_eq!(orders, [order(1, 1), order(2, 2)]);
+        assert_eq!(
+            lines,
+            [line(1, 1, 1, 10), line(1, 2, 2, 10), line(3, 1, 1, 10)]
+        );
+    }
     Ok(())
 }
 
@@ -824,7 +1010,8 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
 /// every state; 2 suppliers, each absent or with a comment that V16 looks for or not,
 /// in any nation, or in one that does not exist; 4 parts (each absent or of 2 types, and within or
 /// past V19's largest size), all of one brand, so that they share groups of V16;
-/// Partsupp rows over the 2 suppliers; and 6 line items, each absent or on a random
+/// Partsupp rows over the 2 suppliers; 3 orders, each absent or of one of 2 dates; and 6
+/// line items of them, each absent or on a random
 /// part and supplier, by air or by truck, and light or heavy.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
     let suppliers = prop::collection::vec(prop::option::of((any::<bool>(), 1..=4i64)), 2);
@@ -837,8 +1024,9 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
         prop::sample::select(vec![1, 9, 50]),
     );
     let lines = prop::collection::vec(prop::option::of(line_slot), 6);
-    let tables = (suppliers, parts, partsupps, lines);
-    tables.prop_map(|(suppliers, parts, partsupps, lines)| {
+    let orders = prop::collection::vec(prop::option::of(1..=2u32), 3);
+    let tables = (suppliers, parts, partsupps, lines, orders);
+    tables.prop_map(|(suppliers, parts, partsupps, lines, orders)| {
         let mut state = Reference::default();
         let mut change = Change {
             regions: regions(),
@@ -867,6 +1055,12 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
                 change
                     .partsupps
                     .push((partsupp(part_key, supplier_key, available), true));
+            }
+        }
+        // The orderkeys of the line items, below.
+        for (key, day) in (8..).zip(orders) {
+            if let Some(day) = day {
+                change.orders.push((order(key, day), true));
             }
         }
         for (slot, owner) in lines.into_iter().enumerate() {
@@ -910,6 +1104,7 @@ fn change_between(before: &Reference, after: &Reference) -> Change {
         suppliers: rows(&before.suppliers, &after.suppliers),
         parts: rows(&before.parts, &after.parts),
         partsupps: rows(&before.partsupps, &after.partsupps),
+        orders: rows(&before.orders, &after.orders),
         lines: rows(&before.lines, &after.lines),
     }
 }

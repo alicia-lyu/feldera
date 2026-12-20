@@ -37,19 +37,21 @@ use crate::views;
 use crate::workload::{self, BaseFiles, Refresh};
 
 const USAGE: &str = "usage: q14-ivm-baseline \
-    [--region FILE --nation FILE --supplier FILE --part FILE --partsupp FILE --lineitem FILE | \
+    [--region FILE --nation FILE --supplier FILE --part FILE --partsupp FILE --orders FILE \
+     --lineitem FILE | \
      --from-image DIR] \
     [--refresh-list FILE | --write-image DIR] [--batch ROWS] [--storage-path DIR] \
     [--cache-bytes BYTES] [--memory-target-bytes BYTES] [--session-pass seek|step] \
     [--front-code-byte-keys] [--elide-value-headers] [--report FILE] [--no-verify]";
 
 /// The flags that name the base files, which go together.
-const BASE_FLAGS: [&str; 6] = [
+const BASE_FLAGS: [&str; 7] = [
     "--region",
     "--nation",
     "--supplier",
     "--part",
     "--partsupp",
+    "--orders",
     "--lineitem",
 ];
 
@@ -123,17 +125,18 @@ impl Config {
             }
         }
         config.base = match base {
-            [Some(region), Some(nation), Some(supplier), Some(part), Some(partsupp), Some(lineitem)] => {
+            [Some(region), Some(nation), Some(supplier), Some(part), Some(partsupp), Some(orders), Some(lineitem)] => {
                 Some(BaseFiles {
                     region,
                     nation,
                     supplier,
                     part,
                     partsupp,
+                    orders,
                     lineitem,
                 })
             }
-            [None, None, None, None, None, None] => None,
+            [None, None, None, None, None, None, None] => None,
             _ => bail!("{} go together\n{USAGE}", BASE_FLAGS.join(", ")),
         };
         config.check()?;
@@ -293,7 +296,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 6;
+    const FORMAT: u32 = 7;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -743,16 +746,17 @@ fn run_refreshes(
         let phase = refresh.phase();
         let pressure_before = pipeline.memory_pressure();
         let reads_before = read_snapshot();
-        // RF2's discovery is the lookup of its line items; RF1 has none.
-        let (lines, insert, discovery) = match refresh {
-            Refresh::Rf1(lines) => (lines, true, Duration::ZERO),
+        // RF2's discovery is the lookup of its orders and line items; RF1 has none.
+        let ((orders, lines), insert, discovery) = match refresh {
+            Refresh::Rf1(orders, lines) => ((orders, lines), true, Duration::ZERO),
             Refresh::Rf2(order_keys) => {
                 let started = Instant::now();
-                let lines = pipeline.order_lines(&order_keys)?;
-                (lines, false, started.elapsed())
+                let rows = pipeline.orders_and_lines(&order_keys)?;
+                (rows, false, started.elapsed())
             }
         };
         let change = Change {
+            orders: orders.into_iter().map(|order| (order, insert)).collect(),
             lines: lines.into_iter().map(|line| (line, insert)).collect(),
             ..Change::default()
         };
@@ -846,9 +850,10 @@ mod tests {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
-    const BASE: &str = "--region r --nation n --supplier s --part p --partsupp ps --lineitem l";
+    const BASE: &str =
+        "--region r --nation n --supplier s --part p --partsupp ps --orders o --lineitem l";
     const REQUIRED: &str =
-        "--region r --nation n --supplier s --part p --partsupp ps --lineitem l --refresh-list r";
+        "--region r --nation n --supplier s --part p --partsupp ps --orders o --lineitem l --refresh-list r";
 
     #[test]
     fn the_command_line_takes_the_files_and_checks_the_numbers() -> Result<()> {
@@ -872,7 +877,7 @@ mod tests {
 
         for bad in [
             BASE,
-            "--region r --nation n --supplier s --part p --lineitem l --refresh-list r",
+            "--region r --nation n --supplier s --part p --partsupp ps --lineitem l --refresh-list r",
             &format!("{REQUIRED} --batch 0"),
             &format!("{REQUIRED} --batch"),
             &format!("{REQUIRED} --storage-path s --cache-bytes 1000"),
@@ -919,6 +924,10 @@ mod tests {
         format!("{order}|{part}|10|{number}|{quantity}|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|AIR|c|\n")
     }
 
+    fn order(key: i64) -> String {
+        format!("{key}|1|O|1.00|1996-01-01|2-HIGH|clerk|0|c|\n")
+    }
+
     fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
         let path = directory.join(name);
         std::fs::write(&path, text).unwrap();
@@ -930,7 +939,7 @@ mod tests {
     /// part 5 has a complaint) and four orders; RF1 adds order 5, with a line item each of
     /// parts 1 and 2 and of absent part 9, all heavy enough to bring the parts'
     /// other lines into V17; RF2 deletes orders 1 and 5 and absent
-    /// order 7. Loading takes four transactions. The run is verified,
+    /// order 7. Loading takes five transactions. The run is verified,
     /// file-backed, and writes its report into `directory`.
     fn small_run(directory: &Path) -> Config {
         let lines: String = [(1, 1, 1), (1, 2, 2), (2, 1, 1), (3, 1, 2), (4, 1, 1)]
@@ -942,6 +951,7 @@ mod tests {
             "lineitem.tbl.u1",
             &(line(5, 1, 2) + &line(5, 2, 9) + &line(5, 3, 1)),
         );
+        write(directory, "orders.tbl.u1", &order(5));
         write(directory, "delete.1", "1|\n5|\n7|\n");
         Config {
             base: Some(BaseFiles {
@@ -962,12 +972,18 @@ mod tests {
                     "partsupp.tbl",
                     "1|10|5|1.00|x|\n2|10|5|1.00|x|\n5|20|5|1.00|x|\n",
                 ),
+                orders: write(
+                    directory,
+                    "orders.tbl",
+                    &(1..=4).map(order).collect::<String>(),
+                ),
                 lineitem: write(directory, "lineitem.tbl", &lines),
             }),
             refresh_list: Some(write(
                 directory,
                 "list.json",
-                r#"[{"rf1_lines": "lineitem.tbl.u1"}, {"rf2": "delete.1"}]"#,
+                r#"[{"rf1_orders": "orders.tbl.u1", "rf1_lines": "lineitem.tbl.u1"},
+                    {"rf2": "delete.1"}]"#,
             )),
             batch: 4,
             storage_path: Some(directory.join("storage")),
@@ -991,12 +1007,15 @@ mod tests {
     }
 
     /// The changes `(inserted, deleted, rows)` of V14, V17 and V19, without a view
-    /// that this build leaves out. V16 keeps the two groups, and V2 and V20 the
-    /// three supplies, that were loaded: TPC-H's refreshes change none of their tables.
+    /// that this build leaves out. V9 changes as V14 does: every line of an existing
+    /// part has its supply, its order, its supplier and its nation. V16 keeps the two
+    /// groups, and V2 and V20 the three supplies, that were loaded: TPC-H's refreshes
+    /// change none of their tables.
     fn changes([v14, v17, v19]: [(i64, i64, i64); 3]) -> BTreeMap<String, ViewChange> {
         let (v2, v16, v20) = ((0, 0, 3), (0, 0, 2), (0, 0, 3));
         [
             (View::V2, v2),
+            (View::V9, v14),
             (View::V14, v14),
             (View::V16, v16),
             (View::V17, v17),
@@ -1035,12 +1054,12 @@ mod tests {
             [
                 RefreshSummary {
                     phase: "rf1",
-                    rows: 3,
+                    rows: 3 + 1,
                     views: changes([(2, 0, 7), (5, 0, 5), (1, 0, 4)]),
                 },
                 RefreshSummary {
                     phase: "rf2",
-                    rows: 5,
+                    rows: 5 + 2,
                     views: changes([(0, 4, 3), (0, 5, 0), (0, 2, 2)]),
                 },
             ]
@@ -1068,7 +1087,7 @@ mod tests {
         assert_eq!(written["refreshes"][1]["phase"], "rf2");
         for view in views::built() {
             let deleted = match view {
-                View::V14 => 4,
+                View::V9 | View::V14 => 4,
                 View::V17 => 5,
                 View::V19 => 2,
                 View::V2 | View::V16 | View::V20 => 0,

@@ -76,7 +76,7 @@ Q16's view on MI_P ([decisions.md](decisions.md#2026-12-20-q16-is-the-fifth-view
 
 - **The pipeline** is `W = PS ⋈ P` on `partkey`, which V16 shares with V20.
 - **The boundary** re-indexes `ΔW` by `ps_suppkey`. V16 reads the brand, the type, and the size.
-- **The antijoin** is DBSP's: `W − W ⋈ distinct(keys of σ(S))`. Its join keeps both inputs, so `W` is stored, in `stored_w`, for the term that a change of Supplier drives. DBSP's trace cache hands the join that trace, and a test asserts it (`the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline`).
+- **The antijoin** is DBSP's: `W − W ⋈ distinct(keys of σ(S))`. Its join keeps both inputs, so `W` is stored, in `stored_w`, for the term that a change of Supplier drives. DBSP's trace cache hands the join that trace, and a test asserts it (`the_graph_holds_one_trace_of_each_w_and_none_in_the_trie_pipeline`).
 - **The count** is a stock `distinct` over the pairs of group and supplier, since a supplier counts once however many parts of the group it supplies, and a stock count of each group's pairs. Both keep their own state. The group `(p_brand, p_type, p_size)` is not a node of the trie, so the index cannot supply it.
 
 Native plans the antijoin as a left join that keeps the unmatched rows, and computes the same `distinct` and count.
@@ -90,6 +90,18 @@ Q2's view on MI_P ([decisions.md](decisions.md#2026-12-20-q2-is-the-sixth-view-o
 - **Nation and Region** are index nested loops, as in V5, with the guard below.
 
 Native joins Supplier with Partsupp first, then the nations with their regions, then Part, and keeps both inputs of each join.
+
+### V9: two partners that can change
+
+Q9's view on MI_P ([decisions.md](decisions.md#2026-12-20-q9-is-the-seventh-view-over-mi_p)) joins each line item to its order and its supplier, which can both change, and the supplier to its nation.
+
+- **The pipeline** is `W = L ⋈ (PS ⋈ P)`, two joins on the trie. The first is the one that V2, V16 and V20 share.
+- **The boundary** re-indexes `ΔW` by `l_orderkey`, and its integral is the stored `W`, in `stored_w`.
+- **Two stock joins follow.** The join with Orders reads the stored `W` and Orders' trace. Its output is re-indexed by `l_suppkey` for the join with Supplier, which keeps that input too, as any stock join does. So the state above the boundary holds two copies of `W`'s rows, in two orders. One copy per partner that can change is what DBSP's join rule costs.
+- **The order of the two** follows the appendix's table (O, S, N). The refreshes change Orders and never Supplier.
+- **Nation** is an index nested loop, as in V2.
+
+Native joins Orders with Lineitem, and Nation with Supplier, then those two on `suppkey`, and last `PS ⋈ P` on `(partkey, suppkey)`. It keeps both inputs of each join.
 
 ### An unchanging partner needs no stored `W`
 

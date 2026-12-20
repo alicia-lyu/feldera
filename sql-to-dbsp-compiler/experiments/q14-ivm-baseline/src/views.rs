@@ -14,6 +14,7 @@
 
 #[cfg(not(any(
     feature = "view-v2",
+    feature = "view-v9",
     feature = "view-v14",
     feature = "view-v16",
     feature = "view-v17",
@@ -26,6 +27,7 @@ compile_error!("the program maintains at least one view: enable `view-v14` or a 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum View {
     V2,
+    V9,
     V14,
     V16,
     V17,
@@ -35,8 +37,9 @@ pub enum View {
 
 impl View {
     /// Every view, in the order of the report and the transcripts.
-    pub const ALL: [View; 6] = [
+    pub const ALL: [View; 7] = [
         View::V2,
+        View::V9,
         View::V14,
         View::V16,
         View::V17,
@@ -48,6 +51,7 @@ impl View {
     pub const fn name(self) -> &'static str {
         match self {
             View::V2 => "V2",
+            View::V9 => "V9",
             View::V14 => "V14",
             View::V16 => "V16",
             View::V17 => "V17",
@@ -60,6 +64,7 @@ impl View {
     pub const fn is_built(self) -> bool {
         match self {
             View::V2 => cfg!(feature = "view-v2"),
+            View::V9 => cfg!(feature = "view-v9"),
             View::V14 => cfg!(feature = "view-v14"),
             View::V16 => cfg!(feature = "view-v16"),
             View::V17 => cfg!(feature = "view-v17"),
