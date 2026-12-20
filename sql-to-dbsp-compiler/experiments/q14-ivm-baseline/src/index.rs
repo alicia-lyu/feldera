@@ -4,7 +4,8 @@
 //! The thread follows the Q3 harness's `ManualIndex`, reduced to what the
 //! harness needs (a snapshot, an append, whether background merges are idle,
 //! and saving into and restoring from an image's checkpoint): no compaction
-//! request, no prefix-filter arm.
+//! request. The index's files always carry a prefix filter over the part group,
+//! the setting decided for Q3 on 2026-12-03, so there is no arm without it.
 //!
 //! Every MI_P path is made of its own row's columns (a line item's part and
 //! supplier are its `l_partkey` and `l_suppkey`), so the net delta folds row by
@@ -16,20 +17,19 @@ use std::sync::{mpsc, Arc};
 use anyhow::{Context, Result};
 use crossbeam::sync::{Parker, Unparker};
 use dbsp::{
-    dynamic::DynData,
     storage::attribution::{with_write_owner, Component},
     trace::{
-        merged_index::MergedIndexBatch, BatchReaderFactories, OrdIndexedWSetFactories, Spine,
-        SpineSnapshot, Trace, TraceRole, WithSnapshot,
+        merged_index::{batch::index_factories, MergedIndexBatch},
+        Spine, SpineSnapshot, Trace, TraceRole, WithSnapshot,
     },
-    DynZWeight, Runtime, ZWeight,
+    Runtime, ZWeight,
 };
 use feldera_sqllib::{Date, SqlDecimal};
 use feldera_storage::StoragePath;
 use merged_index_p::{
     build_batch_in, Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
     LineitemByPartkeySuppkeyOrderkeyLinenumberPayload, PartByPartkeyKey, PartByPartkeyPayload,
-    PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload, Payload, StoredPayload,
+    PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload, Payload, StoredPayload, TRIE,
 };
 
 use crate::data::{Change, Line, Part, Partsupp};
@@ -84,11 +84,10 @@ impl ManualIndex {
                     if refused {
                         return;
                     }
-                    let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
-                        Vec<u8>,
-                        StoredPayload,
-                        ZWeight,
-                    >();
+                    // Every file run gets a filter over the part group, which
+                    // the scan session's group seeks probe, in place of the
+                    // whole-key filter.
+                    let factories = index_factories::<StoredPayload>(&TRIE);
                     let mut trace = Spine::<MergedIndexBatch>::new(
                         &factories,
                         Arc::new(SPINE_NAME.to_owned()),
