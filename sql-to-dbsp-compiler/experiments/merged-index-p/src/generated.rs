@@ -119,6 +119,7 @@ pub struct PartByPartkeyKey {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PartByPartkeyPayload {
     pub p_name: SqlString,
+    pub p_mfgr: SqlString,
     pub p_brand: SqlString,
     pub p_type: SqlString,
     pub p_size: i32,
@@ -130,6 +131,7 @@ impl PartByPartkeyPayload {
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
             .field(&self.p_name)
+            .field(&self.p_mfgr)
             .field(&self.p_brand)
             .field(&self.p_type)
             .field(&self.p_size)
@@ -142,6 +144,7 @@ impl PartByPartkeyPayload {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
             p_name: fields.field()?,
+            p_mfgr: fields.field()?,
             p_brand: fields.field()?,
             p_type: fields.field()?,
             p_size: fields.field()?,
@@ -163,6 +166,7 @@ pub struct PartsuppByPartkeySuppkeyKey {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PartsuppByPartkeySuppkeyPayload {
     pub ps_availqty: i32,
+    pub ps_supplycost: SqlDecimal<15, 2>,
 }
 
 impl PartsuppByPartkeySuppkeyPayload {
@@ -170,6 +174,7 @@ impl PartsuppByPartkeySuppkeyPayload {
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
             .field(&self.ps_availqty)
+            .field(&self.ps_supplycost)
             .finish()
     }
 
@@ -178,6 +183,7 @@ impl PartsuppByPartkeySuppkeyPayload {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
             ps_availqty: fields.field()?,
+            ps_supplycost: fields.field()?,
         };
         fields.finish()?;
         Ok(payload)

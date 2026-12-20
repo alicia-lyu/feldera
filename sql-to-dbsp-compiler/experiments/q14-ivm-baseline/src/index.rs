@@ -200,7 +200,7 @@ pub fn index_rows(net_delta: &Change) -> Result<Vec<IndexRow>> {
         rows.push(part_row(part, weight(*insert)));
     }
     for (partsupp, insert) in &net_delta.partsupps {
-        rows.push(partsupp_row(partsupp, weight(*insert)));
+        rows.push(partsupp_row(partsupp, weight(*insert))?);
     }
     for (line, insert) in &net_delta.lines {
         rows.push(line_row(line, weight(*insert))?);
@@ -213,6 +213,7 @@ fn part_row(part: &Part, weight: ZWeight) -> IndexRow {
         Key::PartByPartkey(PartByPartkeyKey { partkey: part.key }),
         Payload::PartByPartkey(PartByPartkeyPayload {
             p_name: part.name.as_str().into(),
+            p_mfgr: part.manufacturer.as_str().into(),
             p_brand: part.brand.as_str().into(),
             p_type: part.part_type.as_str().into(),
             p_size: part.size,
@@ -222,17 +223,18 @@ fn part_row(part: &Part, weight: ZWeight) -> IndexRow {
     )
 }
 
-fn partsupp_row(partsupp: &Partsupp, weight: ZWeight) -> IndexRow {
-    (
+fn partsupp_row(partsupp: &Partsupp, weight: ZWeight) -> Result<IndexRow> {
+    Ok((
         Key::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyKey {
             partkey: partsupp.part_key,
             suppkey: partsupp.supplier_key,
         }),
         Payload::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyPayload {
             ps_availqty: partsupp.available,
+            ps_supplycost: decimal(partsupp.cost_cents)?,
         }),
         weight,
-    )
+    ))
 }
 
 fn line_row(line: &Line, weight: ZWeight) -> Result<IndexRow> {
@@ -260,7 +262,9 @@ fn line_row(line: &Line, weight: ZWeight) -> Result<IndexRow> {
     ))
 }
 
-fn decimal<const P: usize, const S: usize>(hundredths: i64) -> Result<SqlDecimal<P, S>> {
+/// A decimal of scale 2, as the index's payloads and the hand-written circuit's
+/// inputs take it.
+pub(crate) fn decimal<const P: usize, const S: usize>(hundredths: i64) -> Result<SqlDecimal<P, S>> {
     SqlDecimal::<P, S>::new(i128::from(hundredths), 2)
         .context("a decimal outside its SQL precision")
 }

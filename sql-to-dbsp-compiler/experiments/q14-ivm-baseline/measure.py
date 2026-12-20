@@ -32,12 +32,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODES = {"native": [], "reconstructed": ["merged-index"]}
-ALL_VIEWS = ["V14", "V16", "V17", "V19", "V20"]
+ALL_VIEWS = ["V2", "V14", "V16", "V17", "V19", "V20"]
 # The sets of views that generate.sh and the driver's features take, every view first.
 VIEW_SETS = [",".join(views) for size in range(len(ALL_VIEWS), 0, -1)
              for views in itertools.combinations(ALL_VIEWS, size)]
 # The base tables that the load program reads, each from its own file.
-TABLES = ["supplier", "part", "partsupp", "lineitem"]
+TABLES = ["region", "nation", "supplier", "part", "partsupp", "lineitem"]
 TOOLCHAIN = "+1.96.1"
 GIB = 1 << 30
 MIB = 1 << 20

@@ -41,7 +41,7 @@ trap 'exit 143' TERM
 # The program maintains a build-time set of views (decision of 2026-12-14). These builds each have
 # one view; their transcripts are compared with the full set's below. They run first, so that the
 # native circuit is left with every view.
-for view in V14 V16 V17 V19 V20; do
+for view in V2 V14 V16 V17 V19 V20; do
   subset="view-$(tr 'V' 'v' <<< "${view}")"
   run_check "${view}-native-generation" "${experiment_dir}/generate.sh" --views "${view}"
   for mode in native reconstructed; do
@@ -87,7 +87,7 @@ view, full, subset = sys.argv[1:]
 wanted = [{**entry, "views": {view: entry["views"][view]}} for entry in json.load(open(full))]
 sys.exit(None if json.load(open(subset)) == wanted else f"{subset} is not {full} with {view} alone")
 '
-for view in V14 V16 V17 V19 V20; do
+for view in V2 V14 V16 V17 V19 V20; do
   for mode in native reconstructed; do
     run_check "${view}-${mode}-transcript" python3 -c "${only_this_view}" "${view}" \
       "${artifacts}/native-general.json" "${artifacts}/${view}-${mode}-general.json"

@@ -5,6 +5,7 @@
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL,
     p_name VARCHAR NOT NULL,
+    p_mfgr VARCHAR NOT NULL,
     p_brand VARCHAR NOT NULL,
     p_type VARCHAR NOT NULL,
     p_size INTEGER NOT NULL,
@@ -14,7 +15,8 @@ CREATE TABLE Part (
 CREATE TABLE Partsupp (
     ps_partkey BIGINT NOT NULL,
     ps_suppkey BIGINT NOT NULL,
-    ps_availqty INTEGER NOT NULL
+    ps_availqty INTEGER NOT NULL,
+    ps_supplycost DECIMAL(15, 2) NOT NULL
 );
 
 CREATE TABLE Lineitem (
@@ -32,5 +34,21 @@ CREATE TABLE Lineitem (
 
 CREATE TABLE Supplier (
     s_suppkey BIGINT NOT NULL,
+    s_name VARCHAR NOT NULL,
+    s_address VARCHAR NOT NULL,
+    s_nationkey BIGINT NOT NULL,
+    s_phone VARCHAR NOT NULL,
+    s_acctbal DECIMAL(15, 2) NOT NULL,
     s_comment VARCHAR NOT NULL
+);
+
+CREATE TABLE Nation (
+    n_nationkey BIGINT NOT NULL,
+    n_name VARCHAR NOT NULL,
+    n_regionkey BIGINT NOT NULL
+);
+
+CREATE TABLE Region (
+    r_regionkey BIGINT NOT NULL,
+    r_name VARCHAR NOT NULL
 );

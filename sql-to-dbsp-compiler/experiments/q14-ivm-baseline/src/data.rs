@@ -18,6 +18,23 @@ pub trait Row {
     fn key_json(&self) -> Value;
 }
 
+/// A region. Like Nation, it lies outside the index and is assumed unchanging: it
+/// loads first, and `Pipeline::transact` refuses a later change.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct Region {
+    pub key: i64,
+    pub name: String,
+    pub comment: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct Nation {
+    pub key: i64,
+    pub name: String,
+    pub region_key: i64,
+    pub comment: String,
+}
+
 /// A supplier. Its table lies outside the index, and its row has every dbgen
 /// column. The native view circuit's table takes the ones that its views read.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -35,6 +52,7 @@ pub struct Supplier {
 pub struct Part {
     pub key: i64,
     pub name: String,
+    pub manufacturer: String,
     pub brand: String,
     pub part_type: String,
     pub size: i32,
@@ -46,6 +64,7 @@ pub struct Partsupp {
     pub part_key: i64,
     pub supplier_key: i64,
     pub available: i32,
+    pub cost_cents: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -60,6 +79,69 @@ pub struct Line {
     pub ship_date: String,
     pub ship_instruction: String,
     pub ship_mode: String,
+}
+
+impl Row for Region {
+    fn json(&self) -> Value {
+        json!({"r_regionkey": self.key, "r_name": self.name, "r_comment": self.comment})
+    }
+
+    fn key_json(&self) -> Value {
+        json!({"r_regionkey": self.key})
+    }
+}
+
+impl Region {
+    /// A row of dbgen's `region.tbl`.
+    pub fn from_tbl(row: &str) -> Result<Self> {
+        let f = tbl_fields(row, 3)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            comment: f[2].to_owned(),
+        })
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "r_regionkey")?,
+            name: string(row, "r_name")?,
+            comment: string(row, "r_comment")?,
+        })
+    }
+}
+
+impl Row for Nation {
+    fn json(&self) -> Value {
+        json!({"n_nationkey": self.key, "n_name": self.name, "n_regionkey": self.region_key,
+            "n_comment": self.comment})
+    }
+
+    fn key_json(&self) -> Value {
+        json!({"n_nationkey": self.key})
+    }
+}
+
+impl Nation {
+    /// A row of dbgen's `nation.tbl`.
+    pub fn from_tbl(row: &str) -> Result<Self> {
+        let f = tbl_fields(row, 4)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            region_key: f[2].parse()?,
+            comment: f[3].to_owned(),
+        })
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "n_nationkey")?,
+            name: string(row, "n_name")?,
+            region_key: integer(row, "n_regionkey")?,
+            comment: string(row, "n_comment")?,
+        })
+    }
 }
 
 impl Row for Supplier {
@@ -115,8 +197,8 @@ impl Supplier {
 
 impl Row for Part {
     fn json(&self) -> Value {
-        json!({"p_partkey": self.key, "p_name": self.name, "p_brand": self.brand,
-            "p_type": self.part_type, "p_size": self.size, "p_container": self.container})
+        json!({"p_partkey": self.key, "p_name": self.name, "p_mfgr": self.manufacturer,
+            "p_brand": self.brand, "p_type": self.part_type, "p_size": self.size, "p_container": self.container})
     }
 
     fn key_json(&self) -> Value {
@@ -131,6 +213,7 @@ impl Part {
         Ok(Self {
             key: f[0].parse()?,
             name: f[1].to_owned(),
+            manufacturer: f[2].to_owned(),
             brand: f[3].to_owned(),
             part_type: f[4].to_owned(),
             size: f[5].parse()?,
@@ -142,6 +225,7 @@ impl Part {
         Ok(Self {
             key: integer(row, "p_partkey")?,
             name: string(row, "p_name")?,
+            manufacturer: string(row, "p_mfgr")?,
             brand: string(row, "p_brand")?,
             part_type: string(row, "p_type")?,
             size: i32::try_from(integer(row, "p_size")?)?,
@@ -153,7 +237,7 @@ impl Part {
 impl Row for Partsupp {
     fn json(&self) -> Value {
         json!({"ps_partkey": self.part_key, "ps_suppkey": self.supplier_key,
-            "ps_availqty": self.available})
+            "ps_availqty": self.available, "ps_supplycost": decimal_string(self.cost_cents)})
     }
 
     fn key_json(&self) -> Value {
@@ -169,6 +253,7 @@ impl Partsupp {
             part_key: f[0].parse()?,
             supplier_key: f[1].parse()?,
             available: f[2].parse()?,
+            cost_cents: parse_hundredths(f[3])?,
         })
     }
 
@@ -177,6 +262,7 @@ impl Partsupp {
             part_key: integer(row, "ps_partkey")?,
             supplier_key: integer(row, "ps_suppkey")?,
             available: i32::try_from(integer(row, "ps_availqty")?)?,
+            cost_cents: hundredths(row, "ps_supplycost")?,
         })
     }
 }
@@ -237,6 +323,8 @@ impl Line {
 /// replaces it.
 #[derive(Clone, Debug, Default)]
 pub struct Change {
+    pub regions: Vec<(Region, bool)>,
+    pub nations: Vec<(Nation, bool)>,
     pub suppliers: Vec<(Supplier, bool)>,
     pub parts: Vec<(Part, bool)>,
     pub partsupps: Vec<(Partsupp, bool)>,
@@ -245,7 +333,12 @@ pub struct Change {
 
 impl Change {
     pub fn len(&self) -> usize {
-        self.suppliers.len() + self.parts.len() + self.partsupps.len() + self.lines.len()
+        self.regions.len()
+            + self.nations.len()
+            + self.suppliers.len()
+            + self.parts.len()
+            + self.partsupps.len()
+            + self.lines.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -253,12 +346,21 @@ impl Change {
     }
 
     /// The change as a transaction's steps: with `stepped`, one for each table
-    /// (suppliers, parts, Partsupp rows, then line items); otherwise one in all.
+    /// (regions, nations, suppliers, parts, Partsupp rows, then line items);
+    /// otherwise one in all.
     pub fn steps(self, stepped: bool) -> Vec<Change> {
         if !stepped {
             return vec![self];
         }
         vec![
+            Change {
+                regions: self.regions,
+                ..Change::default()
+            },
+            Change {
+                nations: self.nations,
+                ..Change::default()
+            },
             Change {
                 suppliers: self.suppliers,
                 ..Change::default()
@@ -276,6 +378,70 @@ impl Change {
                 ..Change::default()
             },
         ]
+    }
+}
+
+/// A row of `V2`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct V2Row {
+    pub part_key: i64,
+    pub manufacturer: String,
+    pub part_type: String,
+    pub size: i32,
+    pub supplier_key: i64,
+    pub cost_cents: i64,
+    pub supplier_name: String,
+    pub address: String,
+    pub phone: String,
+    pub balance_cents: i64,
+    pub comment: String,
+    pub nation: String,
+    pub region: String,
+}
+
+impl V2Row {
+    /// The row of a supply with its part, its supplier, and the supplier's nation and
+    /// region: V2 keeps every combination.
+    fn of(
+        part: &Part,
+        supply: &Partsupp,
+        supplier: &Supplier,
+        nation: &Nation,
+        region: &Region,
+    ) -> Self {
+        Self {
+            part_key: part.key,
+            manufacturer: part.manufacturer.clone(),
+            part_type: part.part_type.clone(),
+            size: part.size,
+            supplier_key: supplier.key,
+            cost_cents: supply.cost_cents,
+            supplier_name: supplier.name.clone(),
+            address: supplier.address.clone(),
+            phone: supplier.phone.clone(),
+            balance_cents: supplier.balance_cents,
+            comment: supplier.comment.clone(),
+            nation: nation.name.clone(),
+            region: region.name.clone(),
+        }
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            part_key: integer(row, "p_partkey")?,
+            manufacturer: string(row, "p_mfgr")?,
+            part_type: string(row, "p_type")?,
+            size: i32::try_from(integer(row, "p_size")?)?,
+            supplier_key: integer(row, "s_suppkey")?,
+            cost_cents: hundredths(row, "ps_supplycost")?,
+            supplier_name: string(row, "s_name")?,
+            address: string(row, "s_address")?,
+            phone: string(row, "s_phone")?,
+            balance_cents: hundredths(row, "s_acctbal")?,
+            comment: string(row, "s_comment")?,
+            nation: string(row, "n_name")?,
+            region: string(row, "r_name")?,
+        })
     }
 }
 
@@ -465,6 +631,7 @@ impl V20Row {
 /// this build's set has none.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewRows {
+    pub v2: BTreeMap<V2Row, i64>,
     pub v14: BTreeMap<V14Row, i64>,
     pub v16: BTreeMap<V16Row, i64>,
     pub v17: BTreeMap<V17Row, i64>,
@@ -476,6 +643,7 @@ impl ViewRows {
     /// The change from `before` to these rows.
     pub fn since(&self, before: &Self) -> Self {
         Self {
+            v2: difference(&before.v2, &self.v2),
             v14: difference(&before.v14, &self.v14),
             v16: difference(&before.v16, &self.v16),
             v17: difference(&before.v17, &self.v17),
@@ -493,6 +661,7 @@ impl ViewRows {
     /// The weights of `view`'s rows.
     pub fn weights(&self, view: View) -> Vec<i64> {
         match view {
+            View::V2 => self.v2.values().copied().collect(),
             View::V14 => self.v14.values().copied().collect(),
             View::V16 => self.v16.values().copied().collect(),
             View::V17 => self.v17.values().copied().collect(),
@@ -504,6 +673,7 @@ impl ViewRows {
     /// `view`'s rows as an array of `[row, weight]`, in row order.
     pub fn json(&self, view: View) -> Value {
         match view {
+            View::V2 => json!(self.v2.iter().collect::<Vec<_>>()),
             View::V14 => json!(self.v14.iter().collect::<Vec<_>>()),
             View::V16 => json!(self.v16.iter().collect::<Vec<_>>()),
             View::V17 => json!(self.v17.iter().collect::<Vec<_>>()),
@@ -516,6 +686,8 @@ impl ViewRows {
 /// The base tables by primary key, the tests' in-memory oracle.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Reference {
+    pub regions: BTreeMap<i64, Region>,
+    pub nations: BTreeMap<i64, Nation>,
     pub suppliers: BTreeMap<i64, Supplier>,
     pub parts: BTreeMap<i64, Part>,
     pub partsupps: BTreeMap<(i64, i64), Partsupp>,
@@ -524,6 +696,20 @@ pub struct Reference {
 
 impl Reference {
     pub fn apply(&mut self, change: &Change) {
+        for (row, insert) in &change.regions {
+            if *insert {
+                self.regions.insert(row.key, row.clone());
+            } else {
+                self.regions.remove(&row.key);
+            }
+        }
+        for (row, insert) in &change.nations {
+            if *insert {
+                self.nations.insert(row.key, row.clone());
+            } else {
+                self.nations.remove(&row.key);
+            }
+        }
         for (row, insert) in &change.suppliers {
             if *insert {
                 self.suppliers.insert(row.key, row.clone());
@@ -556,12 +742,21 @@ impl Reference {
         }
     }
 
-    /// The views of this build: each line item, or each supply for V16 and V20,
-    /// joined with its part, if the part exists and the view keeps the pair. V16
-    /// then counts the suppliers of each group of parts.
+    /// The views of this build: each line item, or each supply for V2, V16 and V20,
+    /// joined with its part, if the part exists and the view keeps the pair. V2 goes
+    /// on to the supplier, its nation and its region, and V16 counts the suppliers of
+    /// each group of parts.
     pub fn evaluate(&self) -> ViewRows {
         let averages = self.average_quantities();
         ViewRows {
+            v2: count_rows(View::V2, || {
+                self.supplied_parts().filter_map(|(part, supply)| {
+                    let supplier = self.suppliers.get(&supply.supplier_key)?;
+                    let nation = self.nations.get(&supplier.nation_key)?;
+                    let region = self.regions.get(&nation.region_key)?;
+                    Some(V2Row::of(part, supply, supplier, nation, region))
+                })
+            }),
             v14: self.join_lines(View::V14, V14Row::of),
             v16: count_rows(View::V16, || self.supplier_counts()),
             v17: self.join_lines(View::V17, |part, line| {
@@ -750,6 +945,25 @@ mod tests {
     #[test]
     fn dbgen_rows_parse_with_exact_field_counts() {
         assert_eq!(
+            Region::from_tbl("3|EUROPE|a comment|").unwrap(),
+            Region {
+                key: 3,
+                name: "EUROPE".into(),
+                comment: "a comment".into(),
+            }
+        );
+        assert_eq!(
+            Nation::from_tbl("6|FRANCE|3|a comment|").unwrap(),
+            Nation {
+                key: 6,
+                name: "FRANCE".into(),
+                region_key: 3,
+                comment: "a comment".into(),
+            }
+        );
+        assert!(Region::from_tbl("3|EUROPE|").is_err());
+        assert!(Nation::from_tbl("6|FRANCE|x|a comment|").is_err());
+        assert_eq!(
             Supplier::from_tbl("7|Supplier#7|address|15|25-989-741-2988|-283.84|a comment|")
                 .unwrap(),
             Supplier {
@@ -771,6 +985,7 @@ mod tests {
             Part {
                 key: 7,
                 name: "name".into(),
+                manufacturer: "Manufacturer#1".into(),
                 brand: "Brand#13".into(),
                 part_type: "PROMO BRUSHED TIN".into(),
                 size: 7,
@@ -782,7 +997,8 @@ mod tests {
             Partsupp {
                 part_key: 7,
                 supplier_key: 8,
-                available: 9
+                available: 9,
+                cost_cents: 150,
             }
         );
         assert_eq!(
@@ -833,6 +1049,7 @@ mod tests {
         let part = |container: &str, size| Part {
             key: 1,
             name: "name".into(),
+            manufacturer: "Manufacturer#1".into(),
             brand: "Brand#12".into(),
             part_type: "T".into(),
             size,

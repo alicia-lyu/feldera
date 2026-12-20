@@ -37,13 +37,21 @@ use crate::views;
 use crate::workload::{self, BaseFiles, Refresh};
 
 const USAGE: &str = "usage: q14-ivm-baseline \
-    [--supplier FILE --part FILE --partsupp FILE --lineitem FILE | --from-image DIR] \
+    [--region FILE --nation FILE --supplier FILE --part FILE --partsupp FILE --lineitem FILE | \
+     --from-image DIR] \
     [--refresh-list FILE | --write-image DIR] [--batch ROWS] [--storage-path DIR] \
     [--cache-bytes BYTES] [--memory-target-bytes BYTES] [--session-pass seek|step] \
     [--front-code-byte-keys] [--elide-value-headers] [--report FILE] [--no-verify]";
 
 /// The flags that name the base files, which go together.
-const BASE_FLAGS: [&str; 4] = ["--supplier", "--part", "--partsupp", "--lineitem"];
+const BASE_FLAGS: [&str; 6] = [
+    "--region",
+    "--nation",
+    "--supplier",
+    "--part",
+    "--partsupp",
+    "--lineitem",
+];
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -115,13 +123,17 @@ impl Config {
             }
         }
         config.base = match base {
-            [Some(supplier), Some(part), Some(partsupp), Some(lineitem)] => Some(BaseFiles {
-                supplier,
-                part,
-                partsupp,
-                lineitem,
-            }),
-            [None, None, None, None] => None,
+            [Some(region), Some(nation), Some(supplier), Some(part), Some(partsupp), Some(lineitem)] => {
+                Some(BaseFiles {
+                    region,
+                    nation,
+                    supplier,
+                    part,
+                    partsupp,
+                    lineitem,
+                })
+            }
+            [None, None, None, None, None, None] => None,
             _ => bail!("{} go together\n{USAGE}", BASE_FLAGS.join(", ")),
         };
         config.check()?;
@@ -281,7 +293,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 5;
+    const FORMAT: u32 = 6;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -827,14 +839,16 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::data::Nation;
     use crate::views::View;
 
     fn arguments(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
-    const BASE: &str = "--supplier s --part p --partsupp ps --lineitem l";
-    const REQUIRED: &str = "--supplier s --part p --partsupp ps --lineitem l --refresh-list r";
+    const BASE: &str = "--region r --nation n --supplier s --part p --partsupp ps --lineitem l";
+    const REQUIRED: &str =
+        "--region r --nation n --supplier s --part p --partsupp ps --lineitem l --refresh-list r";
 
     #[test]
     fn the_command_line_takes_the_files_and_checks_the_numbers() -> Result<()> {
@@ -858,7 +872,7 @@ mod tests {
 
         for bad in [
             BASE,
-            "--supplier s --part p --lineitem l --refresh-list r",
+            "--region r --nation n --supplier s --part p --lineitem l --refresh-list r",
             &format!("{REQUIRED} --batch 0"),
             &format!("{REQUIRED} --batch"),
             &format!("{REQUIRED} --storage-path s --cache-bytes 1000"),
@@ -931,6 +945,8 @@ mod tests {
         write(directory, "delete.1", "1|\n5|\n7|\n");
         Config {
             base: Some(BaseFiles {
+                region: write(directory, "region.tbl", "1|EUROPE|x|\n"),
+                nation: write(directory, "nation.tbl", "1|FRANCE|1|x|\n"),
                 supplier: write(
                     directory,
                     "supplier.tbl",
@@ -975,11 +991,12 @@ mod tests {
     }
 
     /// The changes `(inserted, deleted, rows)` of V14, V17 and V19, without a view
-    /// that this build leaves out. V16 keeps the two groups and V20 the three
-    /// supplies that were loaded: TPC-H's refreshes change none of their tables.
+    /// that this build leaves out. V16 keeps the two groups, and V2 and V20 the
+    /// three supplies, that were loaded: TPC-H's refreshes change none of their tables.
     fn changes([v14, v17, v19]: [(i64, i64, i64); 3]) -> BTreeMap<String, ViewChange> {
-        let (v16, v20) = ((0, 0, 2), (0, 0, 3));
+        let (v2, v16, v20) = ((0, 0, 3), (0, 0, 2), (0, 0, 3));
         [
+            (View::V2, v2),
             (View::V14, v14),
             (View::V16, v16),
             (View::V17, v17),
@@ -1054,7 +1071,7 @@ mod tests {
                 View::V14 => 4,
                 View::V17 => 5,
                 View::V19 => 2,
-                View::V16 | View::V20 => 0,
+                View::V2 | View::V16 | View::V20 => 0,
             };
             assert_eq!(
                 written["refreshes"][1]["views"][view.name()]["deleted"],
@@ -1071,7 +1088,9 @@ mod tests {
             let sources = session["readers"][0]["sources"].as_object().unwrap();
             let mut served: Vec<_> = sources.keys().flat_map(|views| views.split('+')).collect();
             served.sort();
-            assert_eq!(served, views::names());
+            let mut built = views::names();
+            built.sort();
+            assert_eq!(served, built);
         }
         // A second run may not reuse the storage directory.
         assert!(run(&config).is_err());
@@ -1133,6 +1152,35 @@ mod tests {
         let written: Value = serde_json::from_slice(&std::fs::read(path.join("from-image.json"))?)?;
         assert_eq!(written["load"]["view_rows"], json!(loaded_rows()));
         assert!(written["image"]["restore_ms"].is_f64());
+        Ok(())
+    }
+
+    /// A reopened image is loaded, so it refuses a change of Nation even if its
+    /// loader had put in no supply, line item or nation.
+    #[test]
+    fn a_reopened_image_refuses_a_change_of_nation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = small_run(directory.path());
+        let storage = directory.path().join("storage");
+        new_directory(&storage)?;
+        let nation = Nation {
+            key: 1,
+            name: "FRANCE".into(),
+            region_key: 1,
+            comment: "x".into(),
+        };
+        let change = || Change {
+            nations: vec![(nation.clone(), true)],
+            ..Change::default()
+        };
+
+        let mut loader = Pipeline::new(config.circuit_config(Some(&storage))?)?;
+        loader.transact(Change::default(), false)?;
+        let checkpoint = loader.write_checkpoint()?;
+        drop(loader);
+        let mut reopened = Pipeline::reopen(config.circuit_config(Some(&storage))?, &checkpoint)?;
+        let error = reopened.transact(change(), false).err().unwrap();
+        assert!(error.to_string().contains("assumed unchanging"), "{error}");
         Ok(())
     }
 }

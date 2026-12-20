@@ -9,8 +9,8 @@
 //! * Reconstructed (`merged-index`): the net delta is folded into the index's
 //!   `Dlt` and appended (base maintenance); `MipViews` publishes `Old` and
 //!   `Dlt`, collects once, and hands the driving deltas to the hand-written
-//!   circuit's input handles. The changes of Supplier, which is outside the
-//!   index, go to their own input handle.
+//!   circuit's input handles. The changes of Supplier, Nation and Region,
+//!   which are outside the index, go to their own input handles.
 //!
 //! A pipeline can be checkpointed into an image and reopened from it, the
 //! merged index included (`write_checkpoint`, `reopen`), and can evict the
@@ -30,7 +30,7 @@ use dbsp::circuit::checkpointer::Checkpointer;
 use dbsp::trace::merged_index::Pass;
 use dbsp::trace::merged_index::SessionReads;
 #[cfg(feature = "merged-index")]
-use dbsp::utils::Tup1;
+use dbsp::utils::{Tup1, Tup6};
 use dbsp::{
     circuit::{CircuitConfig, CircuitConstructor},
     dynamic::Erase,
@@ -45,20 +45,23 @@ use feldera_types::program_schema::SqlIdentifier;
 #[cfg(feature = "merged-index")]
 use merged_index_p::mip_views::{MipViews, NamedReaderCounts};
 #[cfg(feature = "merged-index")]
-use q14_trie_view_circuit::off_trie::{OffTrieDeltas, SupplierVector};
+use q14_trie_view_circuit::off_trie::{NationVector, OffTrieDeltas, RegionVector, SupplierVector};
 #[cfg(feature = "merged-index")]
 use serde_json::json;
 use serde_json::Value;
 
 use crate::data::{
-    Change, Line, Part, Partsupp, Row, Supplier, V14Row, V16Row, V17Row, V19Row, V20Row, ViewRows,
+    Change, Line, Nation, Part, Partsupp, Region, Row, Supplier, V14Row, V16Row, V17Row, V19Row,
+    V20Row, V2Row, ViewRows,
 };
 #[cfg(feature = "merged-index")]
-use crate::index::{index_rows, ManualIndex};
+use crate::index::{decimal, index_rows, ManualIndex};
 use crate::views::{names, View};
 
 /// The base tables, by their catalog names.
-const BASE_TABLES: [&str; 4] = ["SUPPLIER", "PART", "PARTSUPP", "LINEITEM"];
+const BASE_TABLES: [&str; 6] = [
+    "REGION", "NATION", "SUPPLIER", "PART", "PARTSUPP", "LINEITEM",
+];
 
 /// How a deletion names its row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +77,8 @@ enum DeleteStyle {
 /// no input for a table that no view of the build reads: the compiler leaves it
 /// out, and the table's changes go nowhere.
 struct Inputs {
+    regions: Option<Box<dyn DeCollectionStream>>,
+    nations: Option<Box<dyn DeCollectionStream>>,
     suppliers: Option<Box<dyn DeCollectionStream>>,
     parts: Option<Box<dyn DeCollectionStream>>,
     partsupps: Option<Box<dyn DeCollectionStream>>,
@@ -94,6 +99,8 @@ impl Inputs {
             }
         };
         Ok(Self {
+            regions: input("REGION")?,
+            nations: input("NATION")?,
             suppliers: input("SUPPLIER")?,
             parts: input("PART")?,
             partsupps: input("PARTSUPP")?,
@@ -104,6 +111,8 @@ impl Inputs {
 
     /// Queues `change` for the circuit's next step.
     fn push(&mut self, change: &Change) -> Result<()> {
+        submit(&mut self.regions, &change.regions, self.deletes)?;
+        submit(&mut self.nations, &change.nations, self.deletes)?;
         submit(&mut self.suppliers, &change.suppliers, self.deletes)?;
         submit(&mut self.parts, &change.parts, self.deletes)?;
         submit(&mut self.partsupps, &change.partsupps, self.deletes)?;
@@ -236,6 +245,10 @@ pub struct Pipeline {
     index_views: MipViews,
     #[cfg(feature = "merged-index")]
     session_pass: Pass,
+    /// Whether Nation and Region may still load. They are assumed unchanging
+    /// (decision of 2026-12-14), and V2 keeps no integral of its pipeline side to
+    /// answer a change to them. A reopened image is loaded already.
+    unchanging_tables_open: bool,
     /// Whether each transaction evicts the base tables' blocks after the
     /// base circuit's transaction.
     evict_base: bool,
@@ -309,6 +322,7 @@ impl Pipeline {
             index_views,
             #[cfg(feature = "merged-index")]
             session_pass: Pass::Seek,
+            unchanging_tables_open: true,
             evict_base: false,
             base_lines: None,
         })
@@ -323,7 +337,8 @@ impl Pipeline {
             .as_mut()
             .context("reopening an image needs file storage")?
             .init_checkpoint = Some(image.uuid);
-        let pipeline = Self::new(config)?;
+        let mut pipeline = Self::new(config)?;
+        pipeline.unchanging_tables_open = false;
         #[cfg(feature = "merged-index")]
         pipeline
             .index
@@ -386,7 +401,22 @@ impl Pipeline {
     /// `stepped`, each circuit's transaction has a step for each table
     /// (`Change::steps`); the view circuit takes the net delta in the same
     /// steps.
+    ///
+    /// Refuses a change of Nation or Region once they, a supply or a line item have
+    /// been loaded, before either circuit sees it, and in both modes, so that their
+    /// transcripts stay comparable.
     pub fn transact(&mut self, change: Change, stepped: bool) -> Result<Committed> {
+        let changes_unchanging_tables = !change.nations.is_empty() || !change.regions.is_empty();
+        if changes_unchanging_tables && !self.unchanging_tables_open {
+            bail!(
+                "Nation or Region changed after Nation, Region, a supply or a line item had been \
+                 loaded: they are assumed unchanging, and V2 keeps no integral of its pipeline \
+                 side to answer a change to them"
+            );
+        }
+        if changes_unchanging_tables || !change.partsupps.is_empty() || !change.lines.is_empty() {
+            self.unchanging_tables_open = false;
+        }
         let mut timings = Timings::default();
         self.base_lines = None;
         let steps = change.steps(stepped);
@@ -505,7 +535,7 @@ impl Pipeline {
             .saturating_sub(collection.delta_preparation);
         let started = Instant::now();
         self.view_inputs
-            .set(collection.driving, off_trie_deltas(net_delta));
+            .set(collection.driving, off_trie_deltas(net_delta)?);
         timings.delta = collection.delta_preparation + started.elapsed();
 
         // The inputs are already set: each step pushes nothing.
@@ -531,6 +561,8 @@ impl Pipeline {
     /// deletion of the old row and an insertion of the new one.
     fn net_delta(&self) -> Result<Change> {
         Ok(Change {
+            regions: self.delta_rows("REGION", Region::parse)?,
+            nations: self.delta_rows("NATION", Nation::parse)?,
             suppliers: self.delta_rows("SUPPLIER", Supplier::parse)?,
             parts: self.delta_rows("PART", Part::parse)?,
             partsupps: self.delta_rows("PARTSUPP", Partsupp::parse)?,
@@ -593,6 +625,7 @@ impl Pipeline {
     /// views.
     pub fn view_output(&self) -> Result<(ViewRows, ViewRows)> {
         let rows = ViewRows {
+            v2: self.view_rows(View::V2, V2Row::parse)?,
             v14: self.view_rows(View::V14, V14Row::parse)?,
             v16: self.view_rows(View::V16, V16Row::parse)?,
             v17: self.view_rows(View::V17, V17Row::parse)?,
@@ -606,6 +639,7 @@ impl Pipeline {
     /// left unread, and the next transaction replaces them.
     pub fn view_delta(&self) -> Result<ViewRows> {
         Ok(ViewRows {
+            v2: self.view_changes(View::V2, V2Row::parse)?,
             v14: self.view_changes(View::V14, V14Row::parse)?,
             v16: self.view_changes(View::V16, V16Row::parse)?,
             v17: self.view_changes(View::V17, V17Row::parse)?,
@@ -655,19 +689,43 @@ impl Pipeline {
 /// The net delta's rows of the tables outside the index, as the hand-written
 /// circuit takes them.
 #[cfg(feature = "merged-index")]
-fn off_trie_deltas(net_delta: &Change) -> OffTrieDeltas {
-    let weight = |insert: bool| if insert { 1 } else { -1 };
-    let suppliers = net_delta
-        .suppliers
-        .iter()
-        .map(|(supplier, insert)| {
-            let columns = Tup1::new(supplier.comment.as_str().into());
-            Tup2(Tup2(Tup1::new(supplier.key), columns), weight(*insert))
-        })
-        .collect();
-    OffTrieDeltas {
+fn off_trie_deltas(net_delta: &Change) -> Result<OffTrieDeltas> {
+    let suppliers = weighted(&net_delta.suppliers, |supplier| {
+        let columns = Tup6::new(
+            supplier.comment.as_str().into(),
+            supplier.name.as_str().into(),
+            supplier.address.as_str().into(),
+            supplier.nation_key,
+            supplier.phone.as_str().into(),
+            decimal(supplier.balance_cents)?,
+        );
+        Ok(Tup2(Tup1::new(supplier.key), columns))
+    })?;
+    let nations = weighted(&net_delta.nations, |nation| {
+        let columns = Tup2(nation.name.as_str().into(), nation.region_key);
+        Ok(Tup2(Tup1::new(nation.key), columns))
+    })?;
+    let regions = weighted(&net_delta.regions, |region| {
+        let columns = Tup1::new(region.name.as_str().into());
+        Ok(Tup2(Tup1::new(region.key), columns))
+    })?;
+    Ok(OffTrieDeltas {
         suppliers: SupplierVector::from_tuples((), suppliers),
-    }
+        nations: NationVector::from_tuples((), nations),
+        regions: RegionVector::from_tuples((), regions),
+    })
+}
+
+/// Each row of `rows` as `convert` gives it, with its weight: +1 for an insertion,
+/// -1 for a deletion.
+#[cfg(feature = "merged-index")]
+fn weighted<T, R>(
+    rows: &[(T, bool)],
+    convert: impl Fn(&T) -> Result<R>,
+) -> Result<Vec<Tup2<R, i64>>> {
+    rows.iter()
+        .map(|(row, insert)| Ok(Tup2(convert(row)?, if *insert { 1 } else { -1 })))
+        .collect()
 }
 
 /// Fails unless the view circuit in `catalog` maintains exactly the views of

@@ -43,6 +43,7 @@ fn part_payload(part_type: &str) -> Payload {
 fn partsupp_payload(available: i32) -> Payload {
     Payload::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyPayload {
         ps_availqty: available,
+        ..placeholder::partsupp()
     })
 }
 
@@ -388,16 +389,22 @@ fn packed_payloads_have_golden_bytes() {
     assert_eq!(
         encode_payload(&Payload::PartByPartkey(PartByPartkeyPayload {
             p_name: "forest azure".into(),
+            p_mfgr: "Manufacturer#1".into(),
             p_brand: "Brand#13".into(),
             p_type: "PROMO BRUSHED".into(),
             p_size: 7,
             p_container: "SM BOX".into(),
         })),
-        b"\x0cforest azure\x08Brand#13\x0dPROMO BRUSHED\x07\0\0\0\x06SM BOX"
+        b"\x0cforest azure\x0eManufacturer#1\x08Brand#13\x0dPROMO BRUSHED\x07\0\0\0\x06SM BOX"
     );
     assert_eq!(
-        encode_payload(&partsupp_payload(-2)),
-        [0xfe, 0xff, 0xff, 0xff]
+        encode_payload(&Payload::PartsuppByPartkeySuppkey(
+            PartsuppByPartkeySuppkeyPayload {
+                ps_availqty: -2,
+                ps_supplycost: SqlDecimal::<15, 2>::new(300, 2).unwrap(),
+            }
+        )),
+        b"\xfe\xff\xff\xff\x2c\x01\0\0\0\0\0\0"
     );
     // The quantity and the price take 8 bytes (precision 15), the discount 2
     // (precision 4), a date 4; nothing is padded and nothing is tagged.
@@ -468,7 +475,7 @@ fn packed_payloads_reject_truncated_trailing_and_out_of_range_bytes() {
     // Strings: a padded length, invalid UTF-8, and a length past the input, in
     // the last field, `p_container`.
     let part = part_key(1);
-    let with_container = |container: &[u8]| [&b"\0\0\0\0\0\0\0"[..], container].concat();
+    let with_container = |container: &[u8]| [&b"\0\0\0\0\0\0\0\0"[..], container].concat();
     assert!(decode_payload(&part, &with_container(b"\x01A")).is_ok());
     assert!(decode_payload(&part, &with_container(b"\x81\x00A")).is_err());
     assert!(decode_payload(&part, &with_container(b"\x01\xff")).is_err());

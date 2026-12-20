@@ -20,7 +20,7 @@ use dbsp::{
     utils::{Tup1, Tup2, Tup4, Tup6, Tup7, Tup8},
     DBData, DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
-use feldera_sqllib::{Date, SqlDecimal};
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 use merged_index_p::{
     build_batch,
     mip_views::{MipView, MipViews, ViewSet},
@@ -31,9 +31,9 @@ use merged_index_p::{
 use proptest::prelude::*;
 
 use super::{
-    off_trie::{OffTrieDeltas, SupplierVector},
-    views, TrieInputs, V14Tuple, V16Tuple, V17Tuple, V19Tuple, V20Tuple, STORED_W_REGION,
-    TRIE_PIPELINE_REGION,
+    off_trie::{NationVector, OffTrieDeltas, RegionVector, SupplierVector},
+    views, TrieInputs, Tup13, V14Tuple, V16Tuple, V17Tuple, V19Tuple, V20Tuple, V2Tuple,
+    STORED_W_REGION, TRIE_PIPELINE_REGION,
 };
 
 type Row = (Key, Payload);
@@ -41,8 +41,14 @@ type Row = (Key, Payload);
 /// A state of MI_P's base tables, as the index stores it: each row once.
 type State = BTreeMap<Row, i64>;
 
-/// A state of Supplier: each supplier's comment.
-type Suppliers = BTreeMap<i64, &'static str>;
+/// A state of Supplier: each supplier's nation and comment.
+type Suppliers = BTreeMap<i64, (i64, &'static str)>;
+
+/// Nation and Region, which the first transaction loads and nothing changes:
+/// `(n_nationkey, n_name, n_regionkey)` and `(r_regionkey, r_name)`. Nation 3's
+/// region does not exist.
+const NATIONS: [(i64, &str, i64); 3] = [(1, "FRANCE", 7), (2, "CHINA", 8), (3, "ATLANTIS", 9)];
+const REGIONS: [(i64, &str); 2] = [(7, "EUROPE"), (8, "ASIA")];
 
 /// A state of every table.
 #[derive(Clone, Debug, Default)]
@@ -61,6 +67,7 @@ fn packed_part(partkey: i64, part_type: &str, (container, size): (&str, i32)) ->
         Key::PartByPartkey(PartByPartkeyKey { partkey }),
         Payload::PartByPartkey(PartByPartkeyPayload {
             p_name: format!("{part_type} name").as_str().into(),
+            p_mfgr: format!("{part_type} maker").as_str().into(),
             p_brand: "Brand#12".into(),
             p_type: part_type.into(),
             p_size: size,
@@ -79,6 +86,7 @@ fn partsupp(partkey: i64, suppkey: i64, available: i32) -> Row {
         Key::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyKey { partkey, suppkey }),
         Payload::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyPayload {
             ps_availqty: available,
+            ps_supplycost: cost(available),
         }),
     )
 }
@@ -132,6 +140,7 @@ fn state(rows: impl IntoIterator<Item = Row>) -> State {
 /// The rows of every view.
 #[derive(Debug, Default, PartialEq)]
 struct Views {
+    v2: BTreeMap<V2Tuple, i64>,
     v14: BTreeMap<V14Tuple, i64>,
     v16: BTreeMap<V16Tuple, i64>,
     v17: BTreeMap<V17Tuple, i64>,
@@ -160,6 +169,68 @@ fn average_quantities(state: &State) -> BTreeMap<i64, i128> {
         .collect()
 }
 
+/// The supply cost of the tests' supplies: it follows `ps_availqty`.
+fn cost(available: i32) -> SqlDecimal<15, 2> {
+    SqlDecimal::new(i128::from(available), 2).unwrap()
+}
+
+/// A supplier's name, address, phone and balance in the tests: they follow its
+/// nation, so that a supplier that moves changes them all.
+fn supplier_details(nationkey: i64) -> (SqlString, SqlString, SqlString, SqlDecimal<15, 2>) {
+    let text = |column: &str| SqlString::from(format!("{column} in {nationkey}").as_str());
+    let balance = SqlDecimal::new(-i128::from(nationkey), 2).unwrap();
+    (text("name"), text("address"), text("phone"), balance)
+}
+
+/// `V2` by nested loops over the supplies, the parts, and the tables outside the
+/// index.
+fn brute_force_v2(tables: &Tables) -> BTreeMap<V2Tuple, i64> {
+    let mut v2 = BTreeMap::new();
+    for (supply_key, supply_payload) in tables.indexed.keys() {
+        let (Key::PartsuppByPartkeySuppkey(ps), Payload::PartsuppByPartkeySuppkey(psp)) =
+            (supply_key, supply_payload)
+        else {
+            continue;
+        };
+        for (part_key, part_payload) in tables.indexed.keys() {
+            let (Key::PartByPartkey(p), Payload::PartByPartkey(pp)) = (part_key, part_payload)
+            else {
+                continue;
+            };
+            for (suppkey, (nationkey, comment)) in &tables.suppliers {
+                for (n_nationkey, n_name, n_regionkey) in NATIONS {
+                    for (r_regionkey, r_name) in REGIONS {
+                        if p.partkey == ps.partkey
+                            && *suppkey == ps.suppkey
+                            && *nationkey == n_nationkey
+                            && n_regionkey == r_regionkey
+                        {
+                            let (name, address, phone, balance) = supplier_details(*nationkey);
+                            let row = Tup13::new(
+                                p.partkey,
+                                pp.p_mfgr.clone(),
+                                pp.p_type.clone(),
+                                pp.p_size,
+                                *suppkey,
+                                psp.ps_supplycost,
+                                name,
+                                address,
+                                phone,
+                                balance,
+                                (*comment).into(),
+                                n_name.into(),
+                                r_name.into(),
+                            );
+                            *v2.entry(row).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v2
+}
+
 /// `V16` and `V20` by nested loops over the supplies and the parts of `tables`.
 /// The only comment with complaints in the tests is [`COMPLAINTS`].
 fn brute_force_supply_views(tables: &Tables) -> (BTreeMap<V16Tuple, i64>, BTreeMap<V20Tuple, i64>) {
@@ -180,7 +251,8 @@ fn brute_force_supply_views(tables: &Tables) -> (BTreeMap<V16Tuple, i64>, BTreeM
             if p.partkey == ps.partkey {
                 let row = Tup4::new(p.partkey, pp.p_name.clone(), ps.suppkey, psp.ps_availqty);
                 *v20.entry(row).or_default() += supply_weight * part_weight;
-                if tables.suppliers.get(&ps.suppkey) != Some(&COMPLAINTS) {
+                let supplier = tables.suppliers.get(&ps.suppkey);
+                if supplier.is_none_or(|(_, comment)| *comment != COMPLAINTS) {
                     suppliers_of_groups
                         .entry((pp.p_brand.clone(), pp.p_type.clone(), pp.p_size))
                         .or_default()
@@ -207,6 +279,7 @@ fn brute_force_views(tables: &Tables) -> Views {
     let averages = average_quantities(state);
     let (v16, v20) = brute_force_supply_views(tables);
     let mut views = Views {
+        v2: brute_force_v2(tables),
         v16,
         v20,
         ..Views::default()
@@ -300,22 +373,33 @@ fn rows_of<T: DBData>(output: &Option<OutputHandle<OrdZSet<T>>>) -> BTreeMap<T, 
     rows
 }
 
-/// The change of the tables outside the index from `before` to `after`.
-fn off_trie_deltas(before: &Tables, after: &Tables) -> OffTrieDeltas {
-    let rows = |tables: &Tables| -> BTreeMap<(i64, &'static str), i64> {
+/// The change of the tables outside the index from `before` to `after`, with Nation
+/// and Region if this is the `first` transaction.
+fn off_trie_deltas(before: &Tables, after: &Tables, first: bool) -> OffTrieDeltas {
+    let rows = |tables: &Tables| -> BTreeMap<_, i64> {
         let suppliers = tables.suppliers.iter();
-        suppliers
-            .map(|(key, comment)| ((*key, *comment), 1))
-            .collect()
+        suppliers.map(|(key, row)| ((*key, *row), 1)).collect()
     };
     let suppliers = difference(&rows(before), &rows(after))
         .into_iter()
-        .map(|((key, comment), weight)| {
-            Tup2(Tup2(Tup1::new(key), Tup1::new(comment.into())), weight)
+        .map(|((key, (nationkey, comment)), weight)| {
+            let (name, address, phone, balance) = supplier_details(nationkey);
+            let columns = Tup6::new(comment.into(), name, address, nationkey, phone, balance);
+            Tup2(Tup2(Tup1::new(key), columns), weight)
         })
         .collect();
+    let nations = NATIONS
+        .map(|(key, name, regionkey)| Tup2(Tup2(Tup1::new(key), Tup2(name.into(), regionkey)), 1));
+    let regions = REGIONS.map(|(key, name)| Tup2(Tup2(Tup1::new(key), Tup1::new(name.into())), 1));
+    let unchanging = if first {
+        (nations.into(), regions.into())
+    } else {
+        Default::default()
+    };
     OffTrieDeltas {
         suppliers: SupplierVector::from_tuples((), suppliers),
+        nations: NationVector::from_tuples((), unchanging.0),
+        regions: RegionVector::from_tuples((), unchanging.1),
     }
 }
 
@@ -327,15 +411,16 @@ fn check(states: &[Tables], set: ViewSet, pass: Pass) -> Result<(), String> {
     let state = MipViews::new(set);
     state.enable_contract_check();
     let build_state = state.clone();
-    let (mut circuit, (inputs, v14, v16, v17, v19, v20)) =
+    let (mut circuit, (inputs, v2, v14, v16, v17, v19, v20)) =
         Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
             let (inputs, views): (TrieInputs, _) = views(circuit, build_state.clone());
+            let v2 = views.v2.map(|view| view.output());
             let v14 = views.v14.map(|view| view.output());
             let v16 = views.v16.map(|view| view.output());
             let v17 = views.v17.map(|view| view.output());
             let v19 = views.v19.map(|view| view.output());
             let v20 = views.v20.map(|view| view.output());
-            Ok((inputs, v14, v16, v17, v19, v20))
+            Ok((inputs, v2, v14, v16, v17, v19, v20))
         })
         .map_err(|error| error.to_string())?;
 
@@ -356,12 +441,13 @@ fn check(states: &[Tables], set: ViewSet, pass: Pass) -> Result<(), String> {
         state.publish(old, dlt)?;
         inputs.set(
             state.collect(pass)?.driving,
-            off_trie_deltas(&before, after),
+            off_trie_deltas(&before, after, number == 0),
         );
         circuit.transaction().map_err(|error| error.to_string())?;
         state.finish()?;
 
         let observed = Views {
+            v2: rows_of(&v2),
             v14: rows_of(&v14),
             v16: rows_of(&v16),
             v17: rows_of(&v17),
@@ -370,6 +456,9 @@ fn check(states: &[Tables], set: ViewSet, pass: Pass) -> Result<(), String> {
         };
         let (old, new) = (brute_force_views(&before), brute_force_views(after));
         let mut wanted = Views::default();
+        if set.contains(MipView::V2) {
+            wanted.v2 = difference(&old.v2, &new.v2);
+        }
         if set.contains(MipView::V14) {
             wanted.v14 = difference(&old.v14, &new.v14);
         }
@@ -395,8 +484,9 @@ fn check(states: &[Tables], set: ViewSet, pass: Pass) -> Result<(), String> {
     Ok(())
 }
 
-const VIEW_SETS: [ViewSet; 6] = [
+const VIEW_SETS: [ViewSet; 7] = [
     ViewSet::ALL,
+    ViewSet::NONE.with(MipView::V2, true),
     ViewSet::NONE.with(MipView::V14, true),
     ViewSet::NONE.with(MipView::V16, true),
     ViewSet::NONE.with(MipView::V17, true),
@@ -491,7 +581,7 @@ fn general_deltas_match_the_brute_force_join() {
     ];
     check_every_set_and_pass(&states.map(|indexed| Tables {
         indexed,
-        suppliers: Suppliers::from([(10, "quiet"), (20, COMPLAINTS)]),
+        suppliers: Suppliers::from([(10, (1, "quiet")), (20, (2, COMPLAINTS))]),
     }));
 }
 
@@ -510,10 +600,12 @@ fn supplier_changes_match_the_brute_force_antijoin() {
     ]);
     let mut one_supply_less = indexed.clone();
     one_supply_less.remove(&partsupp(2, 10, 5));
-    let suppliers = |rows: &[(i64, &'static str)]| rows.iter().copied().collect::<Suppliers>();
-    let tables = |indexed: &State, rows: &[(i64, &'static str)]| Tables {
+    let tables = |indexed: &State, comments: &[(i64, &'static str)]| Tables {
         indexed: indexed.clone(),
-        suppliers: suppliers(rows),
+        suppliers: comments
+            .iter()
+            .map(|(key, comment)| (*key, (1, *comment)))
+            .collect(),
     };
     let states = [
         tables(&indexed, &[]),
@@ -530,6 +622,47 @@ fn supplier_changes_match_the_brute_force_antijoin() {
         .collect();
     let wanted: [&[i64]; 6] = [&[2], &[2], &[1], &[1], &[2], &[]];
     assert_eq!(counts, wanted);
+    check_every_set_and_pass(&states);
+}
+
+/// What only V2 sees: a supplier moves to another nation, to one whose region does
+/// not exist, to one that does not exist, and back, while its supply changes its
+/// cost and then its part changes.
+#[test]
+fn v2_follows_the_supplier_to_its_nation_and_region() {
+    let supplied = |part_type: &str, available| {
+        state([
+            part(1, part_type),
+            partsupp(1, 10, available),
+            partsupp(1, 20, 5),
+        ])
+    };
+    let tables = |indexed: State, nationkey| Tables {
+        indexed,
+        suppliers: Suppliers::from([(10, (nationkey, "quiet")), (20, (1, "quiet"))]),
+    };
+    let states = [
+        tables(supplied("A", 5), 1),
+        tables(supplied("A", 5), 2),
+        tables(supplied("A", 6), 3),
+        tables(supplied("A", 6), 4),
+        tables(supplied("B", 7), 2),
+    ];
+    let regions: Vec<Vec<_>> = states
+        .iter()
+        .map(|tables| {
+            let rows = brute_force_v2(tables).into_keys();
+            rows.map(|row| row.12.str().to_owned()).collect()
+        })
+        .collect();
+    let wanted: [&[&str]; 5] = [
+        &["EUROPE", "EUROPE"],
+        &["ASIA", "EUROPE"],
+        &["EUROPE"],
+        &["EUROPE"],
+        &["ASIA", "EUROPE"],
+    ];
+    assert_eq!(regions, wanted);
     check_every_set_and_pass(&states);
 }
 
@@ -559,8 +692,8 @@ fn clusters_with_enclosing_regions(graph_json: &str) -> Vec<(String, Vec<String>
     found
 }
 
-/// The stored `W` is the only integral of `ΔW`: V16's antijoin reuses it through
-/// DBSP's trace cache instead of building a second one. The trie pipeline keeps no
+/// The stored `W` is the only integral of `ΔW`: V16's antijoin and V2's join reuse it
+/// through DBSP's trace cache instead of building others. The trie pipeline keeps no
 /// trace.
 #[test]
 fn the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline() {
@@ -569,6 +702,7 @@ fn the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline() {
         Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
             let (inputs, views) = views(circuit, state.clone());
             views.v16.expect("the test builds every view").output();
+            views.v2.expect("the test builds every view").output();
             Ok(inputs)
         })
         .unwrap();
@@ -588,17 +722,32 @@ fn the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline() {
     // The antijoin's own two are the suppliers with complaints: their distinct
     // keys, and the join's trace of those.
     assert_eq!(within("antijoin"), 2, "{traces:#?}");
+    let named = |name: &str, enclosing: &[&str]| {
+        traces
+            .iter()
+            .filter(|(trace, regions)| trace == name && *regions == enclosing)
+            .count()
+    };
+    // V2's join has one of its own, Supplier's. Nation and Region are plain
+    // integrals, since a change of theirs never comes.
+    assert_eq!(
+        named("shard_accumulate_trace", &["root", "join"]),
+        1,
+        "{traces:#?}"
+    );
+    assert_eq!(named("integrate", &["root"]), 2, "{traces:#?}");
 }
 
-/// One random state of small tables: 2 suppliers, each absent or with a comment
-/// that V16 looks for or not; 4 parts (each absent or of 2 types, and within or past
+/// One random state of small tables: 2 suppliers, each absent or in some nation and
+/// with a comment that V16 looks for or not; 4 parts (each absent or of 2 types, and within or past
 /// V19's largest size), their Partsupp rows over the 2 suppliers, and 6 line items
 /// over them, by air or by truck and light or heavy. A line's
 /// primary key is not its index key, so moving it to another part or supplier
 /// deletes it at one key and inserts it at another.
 fn arbitrary_state() -> impl Strategy<Value = Tables> {
+    // Nation 3 has no region, and nation 4 does not exist.
     let comment = prop::sample::select(vec!["quiet", COMPLAINTS]);
-    let suppliers = prop::collection::vec(prop::option::of(comment), 2);
+    let suppliers = prop::collection::vec(prop::option::of((1..=4i64, comment)), 2);
     let parts = prop::collection::vec(prop::option::of((0..2usize, 10..=11i32)), 4);
     let partsupps = prop::collection::vec(prop::option::of(0..2i32), 8);
     // A line item per primary key `(orderkey, linenumber)`: its part,
@@ -634,7 +783,7 @@ fn arbitrary_state() -> impl Strategy<Value = Tables> {
         Tables {
             indexed: state(rows),
             suppliers: suppliers
-                .filter_map(|(key, comment)| Some((key, comment?)))
+                .filter_map(|(key, supplier)| Some((key, supplier?)))
                 .collect(),
         }
     })
