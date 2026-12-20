@@ -67,6 +67,9 @@ pub mod q14;
 /// Q19's view: its predicates, its request sources, and its join.
 pub mod q19;
 
+/// Q20's view and its join.
+pub mod q20;
+
 /// Placeholder payloads for tests.
 pub mod placeholder;
 

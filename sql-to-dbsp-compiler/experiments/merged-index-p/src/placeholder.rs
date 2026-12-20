@@ -18,6 +18,7 @@ fn decimal<const P: usize>() -> SqlDecimal<P, 2> {
 /// A `Part` payload of placeholders.
 pub fn part() -> PartByPartkeyPayload {
     PartByPartkeyPayload {
+        p_name: string(),
         p_brand: string(),
         p_type: string(),
         p_size: 0,

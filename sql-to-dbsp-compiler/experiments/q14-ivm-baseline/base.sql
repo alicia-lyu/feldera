@@ -5,6 +5,7 @@
 -- ../merged-index-p/schema.sql.
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL PRIMARY KEY,
+    p_name VARCHAR NOT NULL,
     p_brand VARCHAR NOT NULL,
     p_type VARCHAR NOT NULL,
     p_size INTEGER NOT NULL,

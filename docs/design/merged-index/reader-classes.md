@@ -21,7 +21,7 @@ A `ReaderDefinition` names its class (`type Class: ReaderClass<Self::Key, Self::
 
 | Class | `Batch<K, V>` | `Weight` | Readers |
 | --- | --- | --- | --- |
-| `JoinPartner` | `OrdIndexedZSet<K, V>` | `ZWeight` | `C⁺`, `O⁻`, `J⁺`, `O⁺`, `L⁻`, `D⁻` and `Q⁻` (the output integral of an aggregate's upsert, which a join also reads), MI_P's `P⁺` and `L⁻`, and the readers of the tests |
+| `JoinPartner` | `OrdIndexedZSet<K, V>` | `ZWeight` | `C⁺`, `O⁻`, `J⁺`, `O⁺`, `L⁻`, `D⁻` and `Q⁻` (the output integral of an aggregate's upsert, which a join also reads), MI_P's `P⁺`, `L⁻` and `PS⁻`, and the readers of the tests |
 | `AggregateInput<W>` | `OrdWSet<K, W, DynWeight>` (`V = ()`) | `W` | `N⁺` (`W = ZWeight`) and `S⁺` (`W = Tup3<SqlDecimal<38, 2>, i64, i64>`) |
 
 `AggregateInput<W>` is native's own type for an aggregate's input integral (`IncAggregateLinearFactories::aggregate_factories` is an `IncAggregateFactories<OrdWSet<I::Key, R>, …>`, and the typed `weigh` returns an `OrdWSet<Z::Key, T, DynWeight>`). It holds no value, so the class accepts only a unit `V`: Rust's trait system refuses a definition that pairs `AggregateInput` with another value type.

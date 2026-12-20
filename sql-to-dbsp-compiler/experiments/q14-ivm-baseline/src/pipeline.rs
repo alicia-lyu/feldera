@@ -45,7 +45,7 @@ use merged_index_p::mip_views::{MipViews, NamedReaderCounts};
 use serde_json::json;
 use serde_json::Value;
 
-use crate::data::{Change, Line, Part, Partsupp, Row, V14Row, V19Row, ViewRows};
+use crate::data::{Change, Line, Part, Partsupp, Row, V14Row, V19Row, V20Row, ViewRows};
 #[cfg(feature = "merged-index")]
 use crate::index::{index_rows, ManualIndex};
 use crate::views::{names, View};
@@ -64,29 +64,30 @@ enum DeleteStyle {
 }
 
 /// The JSON input streams of one circuit's tables. The native view circuit has
-/// no Partsupp, since no view reads it.
+/// no input for a table that no view of the build reads: the compiler leaves it
+/// out, and the table's changes go nowhere.
 struct Inputs {
-    parts: Box<dyn DeCollectionStream>,
+    parts: Option<Box<dyn DeCollectionStream>>,
     partsupps: Option<Box<dyn DeCollectionStream>>,
-    lines: Box<dyn DeCollectionStream>,
+    lines: Option<Box<dyn DeCollectionStream>>,
     deletes: DeleteStyle,
 }
 
 impl Inputs {
     fn new(catalog: &Catalog, deletes: DeleteStyle) -> Result<Self> {
-        let input = |name: &str| -> Result<Box<dyn DeCollectionStream>> {
-            Ok(catalog
-                .input_collection_handle(&SqlIdentifier::from(name))
-                .with_context(|| format!("missing input {name}"))?
-                .handle
-                .configure_deserializer(RecordFormat::Json(Default::default()))?)
+        let input = |name: &str| -> Result<Option<Box<dyn DeCollectionStream>>> {
+            match catalog.input_collection_handle(&SqlIdentifier::from(name)) {
+                Some(collection) => {
+                    let format = RecordFormat::Json(Default::default());
+                    Ok(Some(collection.handle.configure_deserializer(format)?))
+                }
+                None if deletes == DeleteStyle::WholeRow => Ok(None),
+                None => bail!("the base circuit has no input {name}"),
+            }
         };
         Ok(Self {
             parts: input("PART")?,
-            partsupps: match deletes {
-                DeleteStyle::ByKey => Some(input("PARTSUPP")?),
-                DeleteStyle::WholeRow => None,
-            },
+            partsupps: input("PARTSUPP")?,
             lines: input("LINEITEM")?,
             deletes,
         })
@@ -94,21 +95,22 @@ impl Inputs {
 
     /// Queues `change` for the circuit's next step.
     fn push(&mut self, change: &Change) -> Result<()> {
-        submit(&mut *self.parts, &change.parts, self.deletes)?;
-        if let Some(partsupps) = &mut self.partsupps {
-            submit(&mut **partsupps, &change.partsupps, self.deletes)?;
-        }
-        submit(&mut *self.lines, &change.lines, self.deletes)
+        submit(&mut self.parts, &change.parts, self.deletes)?;
+        submit(&mut self.partsupps, &change.partsupps, self.deletes)?;
+        submit(&mut self.lines, &change.lines, self.deletes)
     }
 }
 
-/// Queues `rows` on `stream`: insertions as whole rows, deletions as `deletes`
-/// says.
+/// Queues `rows` on `stream`, if the circuit has it: insertions as whole rows,
+/// deletions as `deletes` says.
 fn submit<T: Row>(
-    stream: &mut dyn DeCollectionStream,
+    stream: &mut Option<Box<dyn DeCollectionStream>>,
     rows: &[(T, bool)],
     deletes: DeleteStyle,
 ) -> Result<()> {
+    let Some(stream) = stream else {
+        return Ok(());
+    };
     for (row, insert) in rows {
         let json = match (insert, deletes) {
             (false, DeleteStyle::ByKey) => row.key_json(),
@@ -580,6 +582,7 @@ impl Pipeline {
         let rows = ViewRows {
             v14: self.view_rows(View::V14, V14Row::parse)?,
             v19: self.view_rows(View::V19, V19Row::parse)?,
+            v20: self.view_rows(View::V20, V20Row::parse)?,
         };
         Ok((self.view_delta()?, rows))
     }
@@ -590,6 +593,7 @@ impl Pipeline {
         Ok(ViewRows {
             v14: self.view_changes(View::V14, V14Row::parse)?,
             v19: self.view_changes(View::V19, V19Row::parse)?,
+            v20: self.view_changes(View::V20, V20Row::parse)?,
         })
     }
 

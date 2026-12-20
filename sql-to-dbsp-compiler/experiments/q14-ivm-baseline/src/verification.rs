@@ -16,10 +16,12 @@ use crate::data::{Change, Line, Part, Partsupp, Reference};
 use crate::pipeline::Pipeline;
 use crate::views;
 
-/// A part that V19 keeps: `SM BOX` of the largest size of its arm.
+/// A part that V19 keeps: `SM BOX` of the largest size of its arm. Its name
+/// follows its type, so a part that is retyped changes in V20 too.
 fn part(key: i64, part_type: &str) -> Part {
     Part {
         key,
+        name: format!("{part_type} {key}"),
         brand: format!("Brand#{key}"),
         part_type: part_type.into(),
         size: 5,
@@ -224,6 +226,42 @@ fn general_fixtures() -> Vec<Fixture> {
                 ..Change::default()
             },
             true,
+        ),
+        // The rest only V20 tells apart. Part 2 is renamed, and nothing else of
+        // it changes, while its supplier returns; supplies of absent part 8 wait.
+        (
+            "rename-a-part-and-supply-an-absent-one",
+            Change {
+                parts: inserted([Part {
+                    name: "renamed".into(),
+                    ..packed_part(2, "B", "LG PKG", 15)
+                }]),
+                partsupps: inserted([partsupp(2, 10, 7), partsupp(8, 10, 1), partsupp(8, 20, 2)]),
+                ..Change::default()
+            },
+            true,
+        ),
+        // Part 8 arrives while one of its supplies changes, one goes, and one
+        // joins them; part 1 goes while one of its supplies changes and the
+        // other stays.
+        (
+            "parts-and-their-supplies-change-at-once",
+            Change {
+                parts: [
+                    (part(8, "H"), true),
+                    (packed_part(1, "AA", "MED BAG", 6), false),
+                ]
+                .into(),
+                partsupps: [
+                    (partsupp(8, 10, 3), true),
+                    (partsupp(8, 20, 2), false),
+                    (partsupp(8, 30, 4), true),
+                    (partsupp(1, 10, 9), true),
+                ]
+                .into(),
+                ..Change::default()
+            },
+            false,
         ),
     ]
 }

@@ -121,7 +121,7 @@ fn the_sources_request_only_for_rows_that_pass() {
     for (views, sources, kept_parts, kept_lines) in [
         (v19_only, vec![("V19", v19)], vec![1], vec![2, 4]),
         (
-            ViewSet::ALL,
+            v19_only.with(MipView::V14, true),
             vec![("V14", v14), ("V19", v19)],
             vec![1, 3],
             vec![2, 3, 4],
@@ -149,11 +149,11 @@ fn the_sources_request_only_for_rows_that_pass() {
 
         let published = state.published().unwrap();
         let readers = published.collected().unwrap();
-        let parts: Vec<_> = tuples(&readers.parts_after.partner())
+        let parts: Vec<_> = tuples(&readers.parts_after.reader.partner())
             .into_iter()
             .map(|(part, ..)| part.0)
             .collect();
-        let lines: Vec<_> = tuples(&readers.lines_before.partner())
+        let lines: Vec<_> = tuples(&readers.lines_before.reader.partner())
             .into_iter()
             .map(|(part, ..)| part.0)
             .collect();
