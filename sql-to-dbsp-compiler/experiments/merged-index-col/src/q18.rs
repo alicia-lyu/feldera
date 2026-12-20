@@ -71,7 +71,7 @@ use super::{
         OrderTotals, PerOrderAggregate, PerOrderReaders,
     },
     q3::{ChainJoined, JoinedByCustkeyOrderkeyVector},
-    CustomerOrdersLineitemDefinition as Definition, LineitemByCustkeyOrderkeyLinenumberPayload,
+    CustomerOrdersLineitemDefinition as Definition,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
@@ -113,13 +113,9 @@ impl PerOrderAggregate for Q18Aggregate {
     const TOTALS: &'static str = "Q18 S⁺";
     const OUTPUTS: &'static str = "Q18 Q⁻";
 
-    /// Every line takes part.
-    fn takes_part(_line: &LineRow) -> bool {
-        true
-    }
-
-    fn contribution(line: &LineitemByCustkeyOrderkeyLinenumberPayload) -> QuantityTotal {
-        weigh_quantity(&line.l_quantity)
+    /// Every line takes part, so there is no filter; a line contributes its quantity.
+    fn contribution(line: &LineRow) -> QuantityTotal {
+        weigh_quantity(&line.9)
     }
 
     fn count(total: &QuantityTotal) -> i64 {
@@ -275,11 +271,8 @@ where
     OV: DBData,
     F: Fn(&OrderNode, &ChainJoined, &QuantitySum) -> OV + Clone + 'static,
 {
-    // Every line contributes its quantity, one row per line, keyed by order.
-    let quantities = lines.map_index(|(node, line)| (*node, line.9));
-    aggregate_then_join::<Q18Aggregate, _, _, _, _, _, _>(
-        &quantities,
-        weigh_quantity,
+    aggregate_then_join::<Q18Aggregate, _, _, _, _, _>(
+        lines,
         joined,
         state,
         Q18_READERS,

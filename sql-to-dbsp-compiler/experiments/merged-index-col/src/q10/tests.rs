@@ -455,11 +455,7 @@ fn j_plus_holds_one_every_line_source_for_v3_and_v5_labelled_by_the_built_ones()
             .into_iter()
             .chain(v10.then_some("V10"))
             .collect();
-        let labels: Vec<&str> = joined
-            .requests_by_view
-            .iter()
-            .map(|(label, _)| *label)
-            .collect();
+        let labels: Vec<&str> = joined.sources.iter().map(|(label, _)| *label).collect();
         // One entry for each source, in the order of its first consumer.
         assert_eq!(labels.len(), expected_labels.len(), "{label}: {labels:?}");
         assert_eq!(
@@ -467,10 +463,17 @@ fn j_plus_holds_one_every_line_source_for_v3_and_v5_labelled_by_the_built_ones()
             expected_labels,
             "{label}"
         );
-        // The every-line source asked for both orders, the returned-lines' source for one.
-        for (source_label, requests) in &joined.requests_by_view {
-            let expected = if *source_label == "V10" { 1 } else { 2 };
-            assert_eq!(*requests, expected, "{label}: {source_label}");
+        // The every-line source asked for both orders and filtered nothing; the returned-lines'
+        // source asked for one and filtered the line that is not returned, whichever other views
+        // are built.
+        for (source_label, counts) in &joined.sources {
+            let (requests, filtered) = if *source_label == "V10" {
+                (1, 1)
+            } else {
+                (2, 0)
+            };
+            assert_eq!(counts.requests, requests, "{label}: {source_label}");
+            assert_eq!(counts.entries_filtered, filtered, "{label}: {source_label}");
         }
         let chain_label = match (v3, v10, v5) {
             (true, true, true) => "V3+V10+V5",
@@ -522,8 +525,7 @@ fn a_view_set_without_v10_reads_nothing_for_it() {
         .reader_counts()
         .unwrap()
         .iter()
-        .all(|row| row.consumers == "V3"
-            && row.requests_by_view.iter().all(|(label, _)| *label == "V3")));
+        .all(|row| row.consumers == "V3" && row.sources.iter().all(|(label, _)| *label == "V3")));
     state.finish().unwrap();
 }
 

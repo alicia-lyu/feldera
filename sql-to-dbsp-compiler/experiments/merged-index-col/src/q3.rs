@@ -388,18 +388,18 @@ impl ChainReaders {
 
     /// What each reader did, reported under the views that share the chain (`label`): the work of
     /// a shared reader is shared, so it is not split by view. The chain is one consumer of `C⁺`
-    /// and `O⁻`; `J⁺` also reports what each of its sources asked for, before the union, under the
+    /// and `O⁻`; `J⁺` also reports what each of its sources did, before the union, under the
     /// views that share the source (`V3+V5`, `V10`).
     pub(crate) fn counts(&self, label: &'static str) -> Vec<NamedReaderCounts> {
-        let joined_by_view = self
+        let joined_sources = self
             .line_sources
             .iter()
-            .map(|(label, source)| (*label, self.joined.source_counts(*source).requests))
+            .map(|(label, source)| (*label, self.joined.source_counts(*source)))
             .collect();
         vec![
             NamedReaderCounts::single(label, "C+", self.customers.counts()),
             NamedReaderCounts::single(label, "O-", self.orders.counts()),
-            NamedReaderCounts::new(label, "J+", self.joined.counts(), joined_by_view),
+            NamedReaderCounts::new(label, "J+", self.joined.counts(), joined_sources),
         ]
     }
 }

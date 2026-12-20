@@ -9,7 +9,7 @@ use crate::{
     LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
     OrdersByCustkeyOrderkeyPayload, Payload,
 };
-use dbsp::trace::merged_index::{JoinPartner, ReaderDefinition, SealedReader};
+use dbsp::trace::merged_index::{JoinPartner, ReaderDefinition, SealedReader, SourceCounts};
 use dbsp::utils::{Tup2, Tup3};
 use dbsp::OrdZSet;
 use dbsp::{circuit::CircuitConfig, trace::merged_index::Pass, OutputHandle, Runtime};
@@ -423,7 +423,7 @@ fn late_counts(state: &State) -> BTreeMap<OrderNode, i64> {
             Payload::LineitemByCustkeyOrderkeyLinenumber(_),
         ) = (key, payload)
         {
-            if payload_is_late(payload).unwrap() {
+            if payload_is_late(key, payload).unwrap() {
                 *counts.entry(Tup2(k.custkey, k.orderkey)).or_default() += weight;
             }
         }
@@ -472,7 +472,7 @@ fn check_q4(
     for (key, payload) in consolidated(&[&dlt_rows]).keys() {
         match key {
             Key::LineitemByCustkeyOrderkeyLinenumber(k) => {
-                if payload_is_late(payload).unwrap() {
+                if payload_is_late(key, payload).unwrap() {
                     late_nodes.insert((k.custkey, k.orderkey));
                 }
             }
@@ -786,6 +786,15 @@ fn driving_rows(collection: &Collection) -> Vec<(&'static str, String)> {
 /// reader counts of that state.
 fn collect_worked(views: ViewSet) -> (Vec<(&'static str, String)>, Vec<NamedReaderCounts>) {
     let (old, dlt) = worked_old_and_dlt();
+    collect_transaction(views, old, dlt)
+}
+
+/// Collects the transaction `old` and `dlt` in a state of `views`.
+fn collect_transaction(
+    views: ViewSet,
+    old: Vec<SourceRow>,
+    dlt: Vec<SourceRow>,
+) -> (Vec<(&'static str, String)>, Vec<NamedReaderCounts>) {
     let state = ColViews::new(views);
     assert_eq!(state.view_set(), views);
     state.enable_contract_check();
@@ -868,15 +877,15 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
     }
 }
 
-/// A reader's row names the requests of each built consumer apart, before the union (user
-/// decision of 2026-12-15): a consumer's own requests do not depend on which other views are
-/// built, a single-consumer reader's one entry is its requests, and the union lies between the
-/// largest source and the sum of the sources.
+/// A reader's row names the counts of each built consumer's source apart, before the union (user
+/// decisions of 2026-12-15 and 2026-12-19): a source's own requests and filtered entries do not
+/// depend on which other views are built, a single-consumer reader's one entry is the reader's
+/// counts, and the union lies between the largest source and the sum of the sources.
 #[test]
-fn a_shared_reader_reports_each_consumers_requests_apart() {
+fn a_shared_reader_reports_each_sources_counts_apart() {
     use std::collections::HashMap;
-    // `(reader, consumer label)` to the requests of that source, from the first state to report it.
-    let mut own: HashMap<(&str, &str), u64> = HashMap::new();
+    // `(reader, consumer label)` to the counts of that source, from the first state to report it.
+    let mut own: HashMap<(&str, &str), SourceCounts> = HashMap::new();
     let mut some_source_asked = false;
     for mask in 1u8..1 << ColView::ALL.len() {
         let views = ColView::ALL
@@ -886,18 +895,32 @@ fn a_shared_reader_reports_each_consumers_requests_apart() {
                 set.with(*view, mask >> position & 1 == 1)
             });
         for row in collect_worked(views).1 {
-            let by_view = &row.requests_by_view;
-            let total: u64 = by_view.iter().map(|(_, requests)| requests).sum();
-            let largest = by_view.iter().map(|(_, requests)| *requests).max().unwrap();
+            let sources = &row.sources;
+            let total: u64 = sources.iter().map(|(_, source)| source.requests).sum();
+            let largest = sources
+                .iter()
+                .map(|(_, source)| source.requests)
+                .max()
+                .unwrap();
             assert!(
                 largest <= row.counts.requests && row.counts.requests <= total,
-                "{views:?} {}: the union {} of sources {by_view:?}",
+                "{views:?} {}: the union {} of sources {sources:?}",
                 row.reader,
                 row.counts.requests
             );
+            // The reader's filtered entries are the sources' together.
+            assert_eq!(
+                sources
+                    .iter()
+                    .map(|(_, source)| source.entries_filtered)
+                    .sum::<u64>(),
+                row.counts.entries_filtered,
+                "{views:?} {}: filtered entries of {sources:?}",
+                row.reader
+            );
             // A source of a view outside the set is left out, and each label is a built view
             // (or the chain, which is one consumer).
-            for (label, _) in by_view {
+            for (label, _) in sources {
                 assert!(
                     label.split('+').all(|name| views.contains_name(name)),
                     "{views:?} {}: {label} is not built",
@@ -905,20 +928,72 @@ fn a_shared_reader_reports_each_consumers_requests_apart() {
                 );
             }
             if matches!(row.reader, "C+" | "O-" | "N+" | "D-" | "S+" | "Q-") {
-                assert_eq!(by_view, &vec![(row.consumers, row.counts.requests)]);
+                let own_counts = SourceCounts {
+                    requests: row.counts.requests,
+                    entries_filtered: row.counts.entries_filtered,
+                };
+                assert_eq!(sources, &vec![(row.consumers, own_counts)]);
             }
-            for (label, requests) in by_view {
-                some_source_asked |= *requests > 0;
-                let first = own.entry((row.reader, label)).or_insert(*requests);
+            for (label, counts) in sources {
+                some_source_asked |= counts.requests > 0;
+                let first = own.entry((row.reader, label)).or_insert(*counts);
                 assert_eq!(
-                    *first, *requests,
-                    "{views:?} {}: {label}'s own requests change with the other views",
+                    first, counts,
+                    "{views:?} {}: {label}'s own counts change with the other views",
                     row.reader
                 );
             }
         }
     }
     assert!(some_source_asked, "the worked transaction makes requests");
+}
+
+/// Each source of `O⁺` counts its own filtered entries: with `V12` and `V4` built together, the
+/// per-source counts equal those of each view built alone, so neither filter hides the other.
+///
+/// `ΔL` has a late line that passes both filters, an on-time line that fails both, and a late line
+/// shipped after its commit date, which `V12`'s σ drops and `V4`'s `EXISTS` keeps.
+#[test]
+fn o_plus_counts_each_sources_filtered_entries_apart() {
+    let shipped_on = |mut row: SourceRow, day: i32| {
+        let Payload::LineitemByCustkeyOrderkeyLinenumber(payload) = &mut row.1 else {
+            unreachable!("`line` makes a Lineitem row");
+        };
+        payload.l_shipdate = Date::from_days(day);
+        row
+    };
+    let old = vec![
+        order(2, 20, 100, "1-URGENT", 1),
+        order(3, 30, 101, "2-HIGH", 1),
+    ];
+    let dlt = vec![
+        shipped_on(line(2, 20, 1, LATE, 1), 1),
+        shipped_on(line(2, 20, 2, ON_TIME, 1), 1),
+        shipped_on(line(3, 30, 1, LATE, 1), 15),
+    ];
+    let source_of = |views: ViewSet, label: &str| -> SourceCounts {
+        let (_, counts) = collect_transaction(views, old.clone(), dlt.clone());
+        let orders = counts.iter().find(|row| row.reader == "O+").unwrap();
+        orders
+            .sources
+            .iter()
+            .find(|(source_label, _)| *source_label == label)
+            .map(|(_, source)| *source)
+            .unwrap()
+    };
+    let both = ViewSet::NONE
+        .with(ColView::V12, true)
+        .with(ColView::V4, true);
+    for (view, requests, filtered) in [(ColView::V12, 1, 2), (ColView::V4, 2, 1)] {
+        let alone = source_of(ViewSet::NONE.with(view, true), view.name());
+        let shared = source_of(both, view.name());
+        let expected = SourceCounts {
+            requests,
+            entries_filtered: filtered,
+        };
+        assert_eq!(alone, expected, "{} alone", view.name());
+        assert_eq!(shared, expected, "{} beside the other", view.name());
+    }
 }
 
 #[test]

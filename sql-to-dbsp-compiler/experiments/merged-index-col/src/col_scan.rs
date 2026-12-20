@@ -233,9 +233,9 @@ impl CollectedReaders {
     }
 
     /// What each reader did, under the views that use it: a shared reader's work is shared, so
-    /// it is reported once under the names of its consumers, not split by view. Only
-    /// `requests_by_view` is split: each built consumer's own requests, before the union. The
-    /// chain is one consumer of `L⁻`, labeled by its built views (`V3+V10+V5`).
+    /// it is reported once under the names of its consumers, not split by view. Only `sources`
+    /// is split: each built consumer's own counts, before the union. The chain is one consumer
+    /// of `L⁻`, labeled by its built views (`V3+V10+V5`).
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
         let chain_label = consumers(
             views,
@@ -245,41 +245,41 @@ impl CollectedReaders {
         if let Some(chain) = &self.chain {
             counts.extend(chain.counts(chain_label));
         }
-        let mut orders_by_view = Vec::new();
+        let mut orders_sources = Vec::new();
         if let Some(q12) = &self.q12 {
-            orders_by_view.push((
+            orders_sources.push((
                 ColView::V12.name(),
-                self.orders_after.source_counts(q12.orders).requests,
+                self.orders_after.source_counts(q12.orders),
             ));
         }
         if let Some(q4) = &self.q4 {
-            orders_by_view.push((
+            orders_sources.push((
                 ColView::V4.name(),
-                self.orders_after.source_counts(q4.orders_source).requests,
+                self.orders_after.source_counts(q4.orders_source),
             ));
         }
-        if !orders_by_view.is_empty() {
+        if !orders_sources.is_empty() {
             counts.push(NamedReaderCounts::new(
                 consumers(views, &[ColView::V12, ColView::V4]),
                 "O+",
                 self.orders_after.counts(),
-                orders_by_view,
+                orders_sources,
             ));
         }
-        let mut lines_by_view = Vec::new();
+        let mut lines_sources = Vec::new();
         if let Some(chain) = &self.chain {
-            lines_by_view.push((
+            lines_sources.push((
                 chain_label,
-                self.lines_before.source_counts(chain.lines_source).requests,
+                self.lines_before.source_counts(chain.lines_source),
             ));
         }
         if let Some(q12) = &self.q12 {
-            lines_by_view.push((
+            lines_sources.push((
                 ColView::V12.name(),
-                self.lines_before.source_counts(q12.lines).requests,
+                self.lines_before.source_counts(q12.lines),
             ));
         }
-        if !lines_by_view.is_empty() {
+        if !lines_sources.is_empty() {
             counts.push(NamedReaderCounts::new(
                 consumers(
                     views,
@@ -293,7 +293,7 @@ impl CollectedReaders {
                 ),
                 "L-",
                 self.lines_before.counts(),
-                lines_by_view,
+                lines_sources,
             ));
         }
         if let Some(q4) = &self.q4 {

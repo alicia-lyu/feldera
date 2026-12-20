@@ -85,7 +85,7 @@ use super::{
         aggregate_then_join, OrderAccumulator, OrderLines, OrderOutputBefore, OrderOutputs,
         OrderTotalAfter, OrderTotals, PerOrderAggregate, PerOrderReaders,
     },
-    CustomerOrdersLineitemDefinition as Definition, LineitemByCustkeyOrderkeyLinenumberPayload,
+    CustomerOrdersLineitemDefinition as Definition,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
@@ -110,12 +110,15 @@ impl PerOrderAggregate for Q4Aggregate {
     const TOTALS: &'static str = "Q4 N⁺";
     const OUTPUTS: &'static str = "Q4 D⁻";
 
+    const FILTERS_LINES: bool = true;
+
     fn takes_part(line: &LineRow) -> bool {
         is_late(line)
     }
 
-    fn contribution(line: &LineitemByCustkeyOrderkeyLinenumberPayload) -> ZWeight {
-        ZWeight::from(line.l_commitdate < line.l_receiptdate)
+    /// A late line counts once.
+    fn contribution(_line: &LineRow) -> ZWeight {
+        1
     }
 
     fn count(total: &ZWeight) -> i64 {
@@ -137,10 +140,11 @@ pub type LateOrdersBefore = OrderOutputBefore<Q4Aggregate>;
 /// Q4's request source on `O⁺`: the late lines of `ΔL`, the same request side as `N⁺`'s.
 pub type LateLines = OrderLines<Q4Aggregate>;
 
-/// Whether a decoded line payload is late (the tests' brute force).
+/// Whether a decoded line entry is late (the tests' brute force), by the aggregate's own test.
 #[cfg(test)]
-pub(crate) fn payload_is_late(payload: &crate::Payload) -> Result<bool, String> {
-    Ok(Q4Aggregate::contribution(crate::per_order::line_payload(payload)?) != 0)
+pub(crate) fn payload_is_late(key: &crate::Key, payload: &crate::Payload) -> Result<bool, String> {
+    let (_, line) = crate::col_deltas::unfold_line_row(key, payload)?;
+    Ok(Q4Aggregate::takes_part(&line))
 }
 
 // ---- Q4 as one query of COL's scan ----
@@ -280,7 +284,8 @@ impl ColViews {
 ///
 /// The late test ([`is_late`]) is applied below the aggregate, as the SQL compiler places it for
 /// the native circuit, to `ΔL` before it is weighed, so the contract check sees only the orders
-/// that `N⁺` and `O⁺` requested. `row` builds the row of `V4` from an order's node and its row.
+/// that `N⁺` and `O⁺` requested; [`aggregate_then_join`] applies it, as the aggregate's σ.
+/// `row` builds the row of `V4` from an order's node and its row.
 pub fn view_v4<F, OV>(
     lines: &Stream<RootCircuit, LinesByNodeVector>,
     orders: &Stream<RootCircuit, OrdersByNodeVector>,
@@ -291,11 +296,8 @@ where
     OV: DBData,
     F: Fn(&OrderNode, &Tup2<Date, SqlString>) -> OV + Clone + 'static,
 {
-    // The late lines, one row per line, keyed by order: `s3` of the native plan.
-    let late_lines = lines.flat_map_index(|(node, line)| is_late(line).then_some((*node, ())));
-    aggregate_then_join::<Q4Aggregate, _, _, _, _, _, _>(
-        &late_lines,
-        |_| 1,
+    aggregate_then_join::<Q4Aggregate, _, _, _, _, _>(
+        lines,
         orders,
         state,
         Q4_READERS,

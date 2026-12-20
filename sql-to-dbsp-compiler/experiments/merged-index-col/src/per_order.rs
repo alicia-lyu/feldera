@@ -4,9 +4,14 @@
 //! same operator: DBSP's `weigh`, then incremental `aggregate`, then `Upsert`, whose input and
 //! output integrals the index supplies (decided 2026-12-08 for Q4, extended 2026-12-18 to a sum).
 //! Q21 and Q22 will reuse it. What differs between the views is small, and a [`PerOrderAggregate`]
-//! supplies it:
+//! supplies it. It is a definition only, implemented by field-less types that are never
+//! instantiated: the one statement (decided 2026-12-19) of the aggregate's σ and weight, which the
+//! circuit, the readers, and the hook all use, so each is written once. The data is held
+//! elsewhere: by the hook (the open order's totals), the readers, and DBSP's operators. A
+//! definition supplies:
 //!
-//! - the line filter and what a line contributes ([`PerOrderAggregate::contribution`]);
+//! - the line filter ([`PerOrderAggregate::takes_part`]) and what a line that takes part
+//!   contributes ([`PerOrderAggregate::contribution`]), both over the circuit's row, [`LineRow`];
 //! - the accumulated total, which is the weight of the aggregate's input integral (Q4: a count;
 //!   Q18: `(sum, count, count)`), and the value of the output row computed from it.
 //!
@@ -22,8 +27,8 @@
 //!   both ends of an order: it opens the order at its position, adds each line's contribution
 //!   before (`Old`) and after (`Old` plus `Dlt`) the transaction, and closes the order when the
 //!   next order, the next group, or the end of the scan arrives.
-//! - **The circuit** ([`aggregate_then_join`]): the aggregate over the contributing lines, then
-//!   its join with a delta whose partner is read from the index.
+//! - **The circuit** ([`aggregate_then_join`]): the aggregate over the lines of `ΔL` that take
+//!   part, then its join with a delta whose partner is read from the index.
 //! - **The partner reads** of the two readers ([`ColViews::order_totals_after`] and the two
 //!   output reads).
 
@@ -46,10 +51,9 @@ use dbsp::{
 
 use super::{
     col_deltas::{unfold_line_row, LineRow},
-    col_scan::{CollectedReaders, OrderNode},
+    col_scan::{CollectedReaders, LinesByNodeVector, OrderNode},
     col_views::{order_request, ColViews},
-    CustomerOrdersLineitemDefinition as Definition, Key,
-    LineitemByCustkeyOrderkeyLinenumberPayload as LinePayload, Payload,
+    CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
@@ -65,13 +69,19 @@ pub trait PerOrderAggregate: 'static {
     /// The name of the output reader in errors (`"Q4 D⁻"`).
     const OUTPUTS: &'static str;
 
-    /// Whether a line of `ΔL` can change an order's total, so that its order is requested. The
-    /// same test as [`contribution`](Self::contribution) not being zero, on the delta's row.
-    fn takes_part(line: &LineRow) -> bool;
+    /// Whether the aggregate drops some lines (Q4's `EXISTS` is over the late ones). If it does
+    /// not, its readers run no request filter and the circuit applies no σ.
+    const FILTERS_LINES: bool = false;
 
-    /// What one line adds to its order's total, for a weight of one; zero for a line that takes
-    /// no part.
-    fn contribution(line: &LinePayload) -> Self::Total;
+    /// Whether a line can change an order's total, so that its order is requested, the line is
+    /// weighed in the circuit, and the hook adds it. Only consulted if
+    /// [`FILTERS_LINES`](Self::FILTERS_LINES); every line takes part otherwise.
+    fn takes_part(_line: &LineRow) -> bool {
+        true
+    }
+
+    /// What one line that takes part adds to its order's total, for a weight of one.
+    fn contribution(line: &LineRow) -> Self::Total;
 
     /// The number of lines in a total. An order has an input row if it is not zero, and an
     /// output row before the transaction if it is positive.
@@ -79,14 +89,6 @@ pub trait PerOrderAggregate: 'static {
 
     /// The value of the order's output row.
     fn output(total: &Self::Total) -> Self::Output;
-}
-
-/// The line item of a decoded payload; any other placement is a bug of the caller.
-pub fn line_payload(payload: &Payload) -> Result<&LinePayload, String> {
-    match payload {
-        Payload::LineitemByCustkeyOrderkeyLinenumber(payload) => Ok(payload),
-        other => Err(format!("expected a Lineitem payload, found {other:?}")),
-    }
 }
 
 /// The batch that the aggregate's input integral reads: native's key-only batch, weighed by the
@@ -107,7 +109,7 @@ impl<A: PerOrderAggregate> RequestSource for OrderLines<A> {
     type DeltaVal = LineRow;
     const DRIVING_DELTA: DrivingDelta =
         DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER);
-    const FILTERS_REQUESTS: bool = true;
+    const FILTERS_REQUESTS: bool = A::FILTERS_LINES;
 
     fn requests_row(_node: &Self::DeltaKey, line: &Self::DeltaVal) -> bool {
         A::takes_part(line)
@@ -136,7 +138,7 @@ impl<A: PerOrderAggregate> ReaderDefinition for OrderTotalAfter<A> {
     const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 2;
     const DRIVING_DELTA: DrivingDelta = <OrderLines<A> as RequestSource>::DRIVING_DELTA;
-    const FILTERS_REQUESTS: bool = true;
+    const FILTERS_REQUESTS: bool = <OrderLines<A> as RequestSource>::FILTERS_REQUESTS;
 
     fn requests_row(node: &Self::DeltaKey, line: &Self::DeltaVal) -> bool {
         <OrderLines<A> as RequestSource>::requests_row(node, line)
@@ -283,8 +285,22 @@ impl<A: PerOrderAggregate> OrderAccumulator<A> {
         Ok(())
     }
 
-    /// The line step: adds the contribution of the lines at this position, before (`Old`) and
-    /// after (`Old` plus `Dlt`), to the open order, if the line belongs to it.
+    /// What a line adds to a total, for the line's weight in a run: zero if it takes no part.
+    fn weighed_contribution(
+        key: &Key,
+        payload: &Payload,
+        weight: &ZWeight,
+    ) -> Result<A::Total, String> {
+        let (_, line) = unfold_line_row(key, payload)?;
+        if A::FILTERS_LINES && !A::takes_part(&line) {
+            return Ok(A::Total::zero());
+        }
+        Ok(A::contribution(&line).mul_by_ref(weight))
+    }
+
+    /// The line step: adds the contribution of the lines at this position that take part, before
+    /// (`Old`) and after (`Old` plus `Dlt`), to the open order, if the line belongs to it. This
+    /// is what the circuit's σ then weigh sums over `ΔL`.
     pub(crate) fn line_position(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
@@ -296,16 +312,15 @@ impl<A: PerOrderAggregate> OrderAccumulator<A> {
         if !folded.starts_with(&order.prefix) {
             return Ok(());
         }
+        let key = Definition::unfold(folded)?;
         let mut dlt = A::Total::zero();
         for (payload, weight) in position.dlt() {
-            let weighed = A::contribution(line_payload(payload)?).mul_by_ref(weight);
-            dlt.add_assign_by_ref(&weighed);
+            dlt.add_assign_by_ref(&Self::weighed_contribution(&key, payload, weight)?);
         }
         let mut old = A::Total::zero();
         if position.in_old() {
             for (payload, weight) in &position.decoded()?.old {
-                let weighed = A::contribution(line_payload(payload)?).mul_by_ref(weight);
-                old.add_assign_by_ref(&weighed);
+                old.add_assign_by_ref(&Self::weighed_contribution(&key, payload, weight)?);
             }
         }
         let order = self.open.as_mut().expect("the order was open above");
@@ -386,19 +401,19 @@ impl ColViews {
 /// The aggregate over the contributing lines, joined to another delta of the same orders:
 ///
 /// ```text
-/// ΔT  = weigh(lines)            -- each line weighed by its contribution
+/// ΔT  = weigh(σ(lines))         -- each line that takes part weighed by its contribution
 /// ΔA  = aggregate(ΔT)           -- the upsert: output changes of the touched orders
 /// ΔV  = ΔA ⋈ P⁺ + A⁻ ⋈ ΔP       -- P is the other relation (V4: Orders, V18: the chain's J)
 /// ```
 ///
 /// The aggregate's input and output integrals, and the join's right partner, come from the
 /// collected readers: `readers` names the two of the aggregate, and `partner_after` reads `P⁺` at
-/// the keys of `ΔA`. `lines` must hold one row per line that takes part, so that the contract
-/// check sees only the orders the input reader requested. `weigh` gives a row's contribution.
+/// the keys of `ΔA`. `lines` is `ΔL` keyed by order. The aggregate's σ and weight are `A`'s: only
+/// the lines that take part reach the aggregate, so that the contract check sees only the orders
+/// the input reader requested.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn aggregate_then_join<A, X, V2, OK, OV, P, F>(
-    lines: &Stream<RootCircuit, OrdIndexedZSet<OrderNode, X>>,
-    weigh: impl Fn(&X) -> A::Total + Clone + 'static,
+pub(crate) fn aggregate_then_join<A, V2, OK, OV, P, F>(
+    lines: &Stream<RootCircuit, LinesByNodeVector>,
     other: &Stream<RootCircuit, OrdIndexedZSet<OrderNode, V2>>,
     state: ColViews,
     readers: PerOrderReaders<A>,
@@ -407,7 +422,6 @@ pub(crate) fn aggregate_then_join<A, X, V2, OK, OV, P, F>(
 ) -> Stream<RootCircuit, OrdIndexedZSet<OK, OV>>
 where
     A: PerOrderAggregate,
-    X: DBData,
     V2: DBData,
     OK: DBData,
     OV: DBData,
@@ -421,8 +435,12 @@ where
     let (totals_state, groups_state, partner_state, before_state) =
         (state.clone(), state.clone(), state.clone(), state.clone());
     drop(state);
-    let changed = lines.aggregate_linear_postprocess_with_snapshot_readers(
-        weigh,
+    // The lines that take part, each as its contribution to its order: `s3` of the native plan.
+    let contributions = lines.flat_map_index(|(node, line)| {
+        (!A::FILTERS_LINES || A::takes_part(line)).then(|| (*node, A::contribution(line)))
+    });
+    let changed = contributions.aggregate_linear_postprocess_with_snapshot_readers(
+        |contribution: &A::Total| contribution.clone(),
         |total| A::output(&total),
         move |delta| {
             totals_state

@@ -32,7 +32,9 @@
 use std::{sync::Arc, time::Duration};
 
 use dbsp::{
-    trace::merged_index::{measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts},
+    trace::merged_index::{
+        measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts, SourceCounts,
+    },
     utils::Tup2,
 };
 
@@ -186,14 +188,14 @@ pub struct NamedReaderCounts {
     pub consumers: &'static str,
     /// The reader's name in the delta rules, such as `"C+"` or `"L-"`.
     pub reader: &'static str,
-    /// The shared work: `requests` (the union of the sources), `entries_filtered` (summed over
-    /// the sources), `keys_kept`, and `values_taken`.
+    /// The shared work: `requests` (the union of the sources), `keys_kept`, and `values_taken`.
+    /// Its `entries_filtered` is the sum of the sources' own, so a report leaves it out.
     pub counts: ReaderCounts,
-    /// What each consumer's own source asked for, counted before the union: `(label, requests)`
-    /// per enabled source. The label is a built view, the views that share a source (`J⁺`'s
-    /// every-line source of `"V3+V5"`), or the chain's `"V3+V10+V5"`, which is one consumer. A
-    /// source of a view outside the set is left out.
-    pub requests_by_view: Vec<(&'static str, u64)>,
+    /// What each source asked for, counted before the union: `(label, counts)` per enabled
+    /// source. The label is a built view, the views that share a source (`J⁺`'s every-line
+    /// source of `"V3+V5"`), or the chain's `"V3+V10+V5"`, which is one consumer. A source of a
+    /// view outside the set is left out.
+    pub sources: Vec<(&'static str, SourceCounts)>,
 }
 
 impl NamedReaderCounts {
@@ -201,24 +203,27 @@ impl NamedReaderCounts {
         consumers: &'static str,
         reader: &'static str,
         counts: ReaderCounts,
-        requests_by_view: Vec<(&'static str, u64)>,
+        sources: Vec<(&'static str, SourceCounts)>,
     ) -> Self {
         Self {
             consumers,
             reader,
             counts,
-            requests_by_view,
+            sources,
         }
     }
 
-    /// A reader with one consumer, whose requests are that consumer's own.
+    /// A reader with one consumer and one source, whose counts are the reader's own.
     pub(crate) fn single(
         consumers: &'static str,
         reader: &'static str,
         counts: ReaderCounts,
     ) -> Self {
-        let requests_by_view = vec![(consumers, counts.requests)];
-        Self::new(consumers, reader, counts, requests_by_view)
+        let source = SourceCounts {
+            requests: counts.requests,
+            entries_filtered: counts.entries_filtered,
+        };
+        Self::new(consumers, reader, counts, vec![(consumers, source)])
     }
 }
 
