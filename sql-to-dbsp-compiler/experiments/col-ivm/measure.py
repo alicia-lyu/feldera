@@ -124,7 +124,13 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # rows carry the two columns. Native's view circuit gains V18's plan (two aggregates over
 # Lineitem); the reconstructed circuit reads the aggregate's input from the index, as V4's does:
 # both modes' images are invalid at 32 (the tables changed, and the index crate's sources too).
-MEASUREMENT_VERSION = 32
+# 33 changes the shape of `reader_counts` (decided 2026-12-19): each row's `requests_by_view` becomes
+# `sources`, each consumer's `requests` (before the union) and `entries_filtered`, and the row's
+# own `entries_filtered`, the sum of its sources', goes. The aggregate's σ and weight come from one
+# definition (`PerOrderAggregate`), so `S+` runs no request filter. No view's output changes
+# (the transcripts equal version 32's), but the index crate's sources changed, so the
+# reconstructed images are invalid and native's are not.
+MEASUREMENT_VERSION = 33
 # The base files a load reads, in the driver's flag order. Nation, Supplier and Region lie outside
 # COL: a build with V10 needs Nation, one with V5 needs all three, and a build with neither may
 # omit them (`OFF_TRIE_INPUTS`).

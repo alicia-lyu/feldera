@@ -52,7 +52,7 @@ use dbsp::storage::file::writer::{
 #[cfg(any(test, feature = "merged-index"))]
 use dbsp::trace::merged_index::Pass;
 #[cfg(feature = "merged-index")]
-use dbsp::trace::merged_index::ReaderCounts;
+use dbsp::trace::merged_index::{ReaderCounts, SourceCounts};
 #[cfg(feature = "merged-index")]
 use dbsp::trace::with_read_owner;
 use dbsp::trace::{BlockExpansions, RunReads};
@@ -3179,9 +3179,9 @@ fn driver_reads_json(reads: &SessionReads) -> Result<Value> {
 
 /// What the readers did, summed over the view transactions: one row per reader, keyed by the
 /// views it serves and its name (measurement version 30). A shared reader is one row labeled with
-/// its views; its `requests`, `entries_filtered`, `keys_kept` and `values_taken` are shared work,
-/// never divided among the views, and only `requests_by_view` is per consumer. The scan's
-/// positions and seeks are shared by the views too, so they are not split.
+/// its views; its `requests`, `keys_kept` and `values_taken` are shared work, never divided among
+/// the views, and only `sources` is per consumer (version 33). The scan's positions and seeks are
+/// shared by the views too, so they are not split.
 #[cfg(feature = "merged-index")]
 #[derive(Default)]
 struct ReaderRows(BTreeMap<(&'static str, &'static str), ReaderRow>);
@@ -3191,8 +3191,15 @@ struct ReaderRows(BTreeMap<(&'static str, &'static str), ReaderRow>);
 #[derive(Default)]
 struct ReaderRow {
     counts: ReaderCounts,
-    /// Each consumer's own requests, counted before the union of the sources.
-    requests_by_view: BTreeMap<&'static str, u64>,
+    /// Each consumer's own source, counted before the union of the sources.
+    sources: BTreeMap<&'static str, SourceCounts>,
+}
+
+/// Adds `other` to `total`, field by field.
+#[cfg(feature = "merged-index")]
+fn add_source_counts(total: &mut SourceCounts, other: SourceCounts) {
+    total.requests += other.requests;
+    total.entries_filtered += other.entries_filtered;
 }
 
 #[cfg(feature = "merged-index")]
@@ -3201,8 +3208,8 @@ impl ReaderRows {
     fn add(&mut self, named: NamedReaderCounts) {
         let row = self.0.entry((named.consumers, named.reader)).or_default();
         row.counts += named.counts;
-        for (consumer, requests) in named.requests_by_view {
-            *row.requests_by_view.entry(consumer).or_default() += requests;
+        for (consumer, source) in named.sources {
+            add_source_counts(row.sources.entry(consumer).or_default(), source);
         }
     }
 
@@ -3211,31 +3218,29 @@ impl ReaderRows {
         for ((consumers, reader), row) in &other.0 {
             let total = self.0.entry((*consumers, *reader)).or_default();
             total.counts += row.counts;
-            for (consumer, requests) in &row.requests_by_view {
-                *total.requests_by_view.entry(consumer).or_default() += requests;
+            for (consumer, source) in &row.sources {
+                add_source_counts(total.sources.entry(consumer).or_default(), *source);
             }
         }
     }
 
-    /// The rows as a JSON array, ordered by consumers and reader:
-    /// `{"reader", "consumers", "requests", "entries_filtered", "keys_kept", "values_taken",
-    /// "requests_by_view": {consumer: requests}}`.
+    /// The rows as a JSON array, ordered by consumers and reader: `{"reader", "consumers",
+    /// "requests", "keys_kept", "values_taken", "sources": {consumer: {"requests",
+    /// "entries_filtered"}}}`. A row has no `entries_filtered` of its own: it is the sum of its
+    /// sources'.
     fn to_json(&self) -> Result<Value> {
         let rows = self
             .0
             .iter()
             .map(|((consumers, reader), row)| {
-                let mut json = serde_json::to_value(row.counts)?;
-                let fields = json
-                    .as_object_mut()
-                    .context("reader counters are an object")?;
-                fields.insert("reader".to_owned(), json!(reader));
-                fields.insert("consumers".to_owned(), json!(consumers));
-                fields.insert(
-                    "requests_by_view".to_owned(),
-                    serde_json::to_value(&row.requests_by_view)?,
-                );
-                Ok(json)
+                Ok(json!({
+                    "reader": reader,
+                    "consumers": consumers,
+                    "requests": row.counts.requests,
+                    "keys_kept": row.counts.keys_kept,
+                    "values_taken": row.counts.values_taken,
+                    "sources": serde_json::to_value(&row.sources)?,
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Value::Array(rows))
@@ -3865,7 +3870,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 32,
+        "measurement_version": 33,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -5727,7 +5732,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 32);
+        assert_eq!(output["measurement_version"], 33);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -5907,7 +5912,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 32);
+        assert_eq!(output["measurement_version"], 33);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart

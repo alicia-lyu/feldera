@@ -8,28 +8,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_manifest  # noqa: E402
 
 
-def row(reader: str, consumers: str, requests: int, filtered: int, by_view: dict) -> dict:
+def row(reader: str, consumers: str, requests: int, sources: dict) -> dict:
+    """A reader's row; `sources` maps a label to `(requests, entries_filtered)`."""
     return {"reader": reader, "consumers": consumers, "requests": requests,
-            "entries_filtered": filtered, "keys_kept": 1, "values_taken": 1,
-            "requests_by_view": by_view}
+            "keys_kept": 1, "values_taken": 1,
+            "sources": {label: {"requests": asked, "entries_filtered": filtered}
+                        for label, (asked, filtered) in sources.items()}}
 
 
 def reconstructed_report() -> dict:
     """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10+V5+V18` is one consumer,
-    and `J+`'s every-line source is shared by V3 and V5."""
+    and `J+`'s every-line source is shared by V3, V5 and V18."""
     return {"mode": "reconstructed",
             "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18"],
                               "verification": False},
             "sequence": {"reader_counts": [
-                row("C+", "V3+V10+V5+V18", 3, 0, {"V3+V10+V5+V18": 3}),
-                row("O-", "V3+V10+V5+V18", 3, 0, {"V3+V10+V5+V18": 3}),
-                row("J+", "V3+V10+V5+V18", 9, 6, {"V3+V5+V18": 9, "V10": 4}),
-                row("L-", "V3+V12+V10+V5+V18", 9, 0, {"V3+V10+V5+V18": 9, "V12": 5}),
-                row("O+", "V12+V4", 6, 5, {"V12": 5, "V4": 3}),
-                row("N+", "V4", 3, 3, {"V4": 3}),
-                row("D-", "V4", 8, 0, {"V4": 8}),
-                row("S+", "V18", 6, 0, {"V18": 6}),
-                row("Q-", "V18", 8, 0, {"V18": 8})]}}
+                row("C+", "V3+V10+V5+V18", 3, {"V3+V10+V5+V18": (3, 0)}),
+                row("O-", "V3+V10+V5+V18", 3, {"V3+V10+V5+V18": (3, 0)}),
+                row("J+", "V3+V10+V5+V18", 9, {"V3+V5+V18": (9, 0), "V10": (4, 6)}),
+                row("L-", "V3+V12+V10+V5+V18", 9, {"V3+V10+V5+V18": (9, 0), "V12": (5, 0)}),
+                row("O+", "V12+V4", 6, {"V12": (5, 2), "V4": (3, 3)}),
+                row("N+", "V4", 3, {"V4": (3, 3)}),
+                row("D-", "V4", 8, {"V4": (8, 0)}),
+                row("S+", "V18", 6, {"V18": (6, 0)}),
+                row("Q-", "V18", 8, {"V18": (8, 0)})]}}
+
+
+def set_source(report: dict, reader: str, label: str, **fields: object) -> None:
+    """Changes fields of one source of one reader."""
+    next(r for r in report["sequence"]["reader_counts"]
+         if r["reader"] == reader)["sources"][label].update(fields)
 
 
 def set_row(report: dict, reader: str, **fields: object) -> None:
@@ -59,78 +67,98 @@ class CheckManifestTest(unittest.TestCase):
         self.assertIn("manifest error: RuntimeError: boom", problems)
         self.assertIn("the manifest's status is 'failed'", problems)
 
-    def test_a_filtering_reader_that_filters_nothing_fails(self) -> None:
-        report = reconstructed_report()
-        set_row(report, "J+", entries_filtered=0)
-        self.assertEqual(check_manifest.reader_problems(report), ["J+ has entries_filtered 0"])
+    def test_each_filtering_source_must_filter_whatever_the_other_sources_of_its_reader_do(
+            self) -> None:
+        for reader, label, _view in check_manifest.FILTERING_SOURCES:
+            report = reconstructed_report()
+            set_source(report, reader, label, entries_filtered=0)
+            problems = [problem for problem in check_manifest.reader_problems(report)
+                        if problem.endswith("has entries_filtered 0")]
+            # Only this source is named: the other filters of its reader are not hidden by it.
+            self.assertEqual(problems, [f"{reader}'s source {label} has entries_filtered 0"])
 
-    def test_the_orders_reader_must_filter_when_v12_or_v4_is_built(self) -> None:
+    def test_the_every_line_source_of_the_chain_is_not_required_to_filter(self) -> None:
         report = reconstructed_report()
-        set_row(report, "O+", entries_filtered=0)
-        self.assertEqual(check_manifest.reader_problems(report), ["O+ has entries_filtered 0"])
+        set_source(report, "J+", "V3+V5+V18", entries_filtered=0)
+        set_source(report, "L-", "V12", entries_filtered=0)
+        self.assertEqual(check_manifest.reader_problems(report), [])
 
     def test_v4s_source_of_the_orders_reader_matches_n_plus(self) -> None:
         report = reconstructed_report()
-        set_row(report, "O+", requests_by_view={"V12": 5, "V4": 2})
+        set_source(report, "O+", "V4", requests=2, entries_filtered=1)
+        set_row(report, "O+", requests=5)
         self.assertEqual(check_manifest.reader_problems(report),
-                         ["N+ and O+'s V4 source differ: requests 3 and 2"])
+                         ["N+ and O+'s V4 source differ: requests 3 and 2",
+                          "N+ and O+'s V4 source differ: entries_filtered 3 and 1"])
 
-    def test_with_v4_alone_on_the_orders_reader_the_filtered_entries_match_too(self) -> None:
+    def test_n_plus_and_the_v4_source_match_beside_v12_on_the_orders_reader(self) -> None:
+        # Before 2026-12-19 the filtered half held only if V4 alone fed `O+`.
+        report = reconstructed_report()
+        self.assertEqual(report["sequence"]["reader_counts"][4]["consumers"], "V12+V4")
+        self.assertEqual(check_manifest.reader_problems(report), [])
+
+    def test_v4_alone_passes(self) -> None:
         report = reconstructed_report()
         report["configuration"]["views"] = ["V4"]
         report["sequence"]["reader_counts"] = [
-            row("O+", "V4", 3, 3, {"V4": 3}), row("L-", "V4", 0, 0, {"V4": 0}),
-            row("N+", "V4", 3, 3, {"V4": 3}), row("D-", "V4", 8, 0, {"V4": 8})]
-        report["sequence"]["reader_counts"].pop(1)   # `L-` is not V4's reader
+            row("O+", "V4", 3, {"V4": (3, 3)}), row("N+", "V4", 3, {"V4": (3, 3)}),
+            row("D-", "V4", 8, {"V4": (8, 0)})]
         self.assertEqual(check_manifest.reader_problems(report), [])
-        set_row(report, "O+", entries_filtered=2)
-        self.assertIn("N+ and O+ differ", check_manifest.reader_problems(report)[0])
 
-    def test_d_minus_filters_nothing_and_requests_at_least_n_plus(self) -> None:
+    def test_the_readers_that_take_requests_must_have_some(self) -> None:
         report = reconstructed_report()
-        set_row(report, "D-", entries_filtered=1, requests=2, requests_by_view={"V4": 2})
-        self.assertEqual(check_manifest.reader_problems(report),
-                         ["D- has entries_filtered 1, expected 0",
-                          "D- has 2 requests, fewer than N+'s 3"])
+        for reader, view in check_manifest.REQUESTING_READERS:
+            set_source(report, reader, view, requests=0)
+        set_row(report, "N+", requests=0)
+        problems = check_manifest.reader_problems(report)
+        for reader in ("N+", "D-", "S+", "Q-"):
+            self.assertIn(f"{reader} has no requests", problems)
 
     def test_the_union_lies_between_the_largest_source_and_their_sum(self) -> None:
         report = reconstructed_report()
         set_row(report, "L-", requests=3)
         self.assertEqual(check_manifest.reader_problems(report),
-                         ["L- has 3 requests, outside its sources {'V3+V10+V5+V18': 9, 'V12': 5}"])
+                         ["L- has 3 requests, outside its sources' [9, 5]"])
         set_row(report, "L-", requests=15)
         self.assertIn("outside its sources", check_manifest.reader_problems(report)[0])
 
     def test_a_source_of_a_view_that_is_not_built_is_reported(self) -> None:
         report = reconstructed_report()
         report["configuration"]["views"] = ["V3", "V12", "V4"]
-        self.assertIn("J+.requests_by_view names V10, which is not built",
+        self.assertIn("J+.sources names V10, which is not built",
                       check_manifest.reader_problems(report))
+
+    def test_a_missing_source_is_reported_once(self) -> None:
+        report = reconstructed_report()
+        del next(r for r in report["sequence"]["reader_counts"]
+                 if r["reader"] == "O+")["sources"]["V4"]
+        set_row(report, "O+", requests=5)
+        self.assertEqual(check_manifest.reader_problems(report), ["O+ has no source V4"])
 
     def test_a_reader_reported_twice_or_without_sources_is_reported(self) -> None:
         report = reconstructed_report()
-        report["sequence"]["reader_counts"].append(row("D-", "V4", 8, 0, {"V4": 8}))
+        report["sequence"]["reader_counts"].append(row("D-", "V4", 8, {"V4": (8, 0)}))
         self.assertIn("reader D- is reported twice", check_manifest.reader_problems(report))
-        set_row(report, "C+", requests_by_view={})
-        self.assertIn("C+.requests_by_view is {}", check_manifest.reader_problems(report))
+        set_row(report, "C+", sources={})
+        self.assertIn("C+.sources is {}", check_manifest.reader_problems(report))
 
-    def test_v18s_readers_filter_nothing_and_q_minus_requests_at_least_s_plus(self) -> None:
+    def test_a_row_in_the_version_32_shape_is_reported(self) -> None:
         report = reconstructed_report()
+        set_row(report, "C+", sources=None)
+        self.assertIn("C+.sources is None", check_manifest.reader_problems(report))
+
+    def test_v18s_readers_filter_nothing_and_that_is_not_a_rule(self) -> None:
+        # Their filters are absent, so a count of 0 follows from the code, not from the data.
+        report = reconstructed_report()
+        set_source(report, "Q-", "V18", requests=3)
+        set_row(report, "Q-", requests=3)
         self.assertEqual(check_manifest.reader_problems(report), [])
-        set_row(report, "S+", entries_filtered=2, requests=9, requests_by_view={"V18": 9})
-        set_row(report, "Q-", entries_filtered=1)
-        self.assertEqual(check_manifest.reader_problems(report),
-                         ["S+ has entries_filtered 2, expected 0",
-                          "Q- has entries_filtered 1, expected 0",
-                          "Q- has 8 requests, fewer than S+'s 9"])
-        set_row(report, "S+", entries_filtered=0, requests=0, requests_by_view={"V18": 0})
-        self.assertIn("S+ has no requests", check_manifest.reader_problems(report))
 
     def test_a_view_outside_the_set_is_not_checked_and_native_has_no_readers(self) -> None:
         report = reconstructed_report()
         report["configuration"]["views"] = ["V12"]
         report["sequence"]["reader_counts"] = [
-            row("O+", "V12", 5, 2, {"V12": 5}), row("L-", "V12", 5, 0, {"V12": 5})]
+            row("O+", "V12", 5, {"V12": (5, 2)}), row("L-", "V12", 5, {"V12": (5, 0)})]
         self.assertEqual(check_manifest.reader_problems(report), [])
         self.assertEqual(check_manifest.reader_problems({"mode": "native"}), [])
 

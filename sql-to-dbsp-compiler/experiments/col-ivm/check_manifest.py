@@ -8,20 +8,18 @@ Usage: python3 check_manifest.py MANIFEST [--verified]
 manifest passed those checks. This adds what `LINUX-HANDOFF.md` ("Pilot command", "Every view")
 asks a person to read in the sequence's `reader_counts`, which has one row per reader, labeled
 with the built views it serves (`consumers`; `V3+V10+V5+V18` for the chain they share), with the
-reader's shared counters and `requests_by_view`, each consumer's own requests before the union:
+reader's shared counters and `sources`, each consumer's own `requests` (before the union) and
+`entries_filtered`. It checks only what real data can show; that a source's filter is its own and
+cannot hide another's is fixed by the code and tested where it lives (`reader::tests` in dbsp):
 
-- the readers that filter lines that failed a predicate have `entries_filtered` above 0 (a 0 means
-  the predicate never reached the gate, or the data held no such line): `O+` when `V12` or `V4` is
-  built (the filtered entries are summed over its sources, so one view's filter can hide the
-  other's, and `N+` checks `V4`'s alone), `J+` when `V10` is built (the every-line source of `V3`,
-  `V5` and `V18`, labeled `V3+V5+V18`, filters nothing), and `N+` when `V4` is built;
-- every row's `requests` lies between its largest source and the sum of its sources, and each
+- every row's `requests` lies between its largest source's and the sum of its sources', and each
   source is a built view (or the chain);
-- `V18`'s `S+` and `Q-` filter nothing and take requests, and `Q-` requests at least as many as
-  `S+` (it serves the orders of `ΔJ` too);
-- `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests are
-  equal (and when `V4` alone feeds `O+`, so are their `entries_filtered`); `D-` filters nothing
-  and requests at least as many.
+- each filtering source of a built view has `entries_filtered` above 0 (a 0 means the predicate
+  never reached the gate, or the data held no such line): `V12`'s and `V4`'s sources of `O+`,
+  `V10`'s source of `J+`, and `V4`'s `N+`;
+- each reader that takes requests has some: `N+` and `D-` for `V4`, `S+` and `Q-` for `V18`;
+- `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests and
+  their filtered entries are equal.
 
 It prints one line per run (mode, qualification status, views, state above the trie pipeline) and
 exits 1 on any problem.
@@ -35,8 +33,11 @@ from pathlib import Path
 import sys
 from typing import Any
 
-# The readers that filter, with the views whose filters feed them.
-FILTERING_READERS = (("O+", ("V12", "V4")), ("J+", ("V10",)), ("N+", ("V4",)))
+# The sources whose filter must fire, each as (reader, source label, the view it belongs to).
+FILTERING_SOURCES = (("O+", "V12", "V12"), ("O+", "V4", "V4"), ("J+", "V10", "V10"),
+                     ("N+", "V4", "V4"))
+# The readers that must take requests, with the view that builds them.
+REQUESTING_READERS = (("N+", "V4"), ("D-", "V4"), ("S+", "V18"), ("Q-", "V18"))
 
 
 def reader_problems(report: dict[str, Any]) -> list[str]:
@@ -53,69 +54,56 @@ def reader_problems(report: dict[str, Any]) -> list[str]:
         if row.get("reader") in by_reader:
             problems.append(f"reader {row.get('reader')} is reported twice")
         by_reader[row.get("reader")] = row
-
-    def get(reader: str, field: str) -> int | None:
-        value = by_reader.get(reader, {}).get(field)
-        if not isinstance(value, int):
-            problems.append(f"{reader}.{field} is {value!r}")
-            return None
-        return value
-
-    for reader, feeders in FILTERING_READERS:
-        if views.intersection(feeders) and (get(reader, "entries_filtered") or 0) == 0:
-            problems.append(f"{reader} has entries_filtered 0")
     for row in by_reader.values():
         problems += source_problems(row, views)
+
+    def counts(reader: str, label: str) -> dict[str, int] | None:
+        """The counts of one source of a reader, or `None` (reported) if it has none."""
+        source = (by_reader.get(reader, {}).get("sources") or {}).get(label)
+        if not isinstance(source, dict):
+            problem = f"{reader} has no source {label}"
+            if problem not in problems:
+                problems.append(problem)
+            return None
+        return source
+
+    for reader, label, view in FILTERING_SOURCES:
+        if view in views and (source := counts(reader, label)) is not None:
+            if source.get("entries_filtered") == 0:
+                problems.append(f"{reader}'s source {label} has entries_filtered 0")
+    for reader, view in REQUESTING_READERS:
+        if view in views and (source := counts(reader, view)) is not None:
+            if source.get("requests") == 0:
+                problems.append(f"{reader} has no requests")
     if "V4" in views:
-        n_requests, n_filtered = get("N+", "requests"), get("N+", "entries_filtered")
-        d_requests, d_filtered = get("D-", "requests"), get("D-", "entries_filtered")
-        orders = by_reader.get("O+", {})
-        o_requests = (orders.get("requests_by_view") or {}).get("V4")
-        if o_requests != n_requests:
-            problems.append(f"N+ and O+'s V4 source differ: requests {n_requests} and "
-                            f"{o_requests}")
-        if orders.get("consumers") == "V4" and orders.get("entries_filtered") != n_filtered:
-            problems.append(f"N+ and O+ differ: entries_filtered {n_filtered} and "
-                            f"{orders.get('entries_filtered')}")
-        if d_filtered:
-            problems.append(f"D- has entries_filtered {d_filtered}, expected 0")
-        if None not in (d_requests, n_requests) and d_requests < n_requests:
-            problems.append(f"D- has {d_requests} requests, fewer than N+'s {n_requests}")
-    if "V18" in views:
-        problems += v18_problems(get)
-    return problems
-
-
-def v18_problems(get: Any) -> list[str]:
-    """`V18`'s two readers (`S+`, `Q-`) are asked by every line of `ΔL`, so they take requests and
-    filter nothing, and `Q-` also serves the orders of `ΔJ`, so it requests at least as many."""
-    s_requests, s_filtered = get("S+", "requests"), get("S+", "entries_filtered")
-    q_requests, q_filtered = get("Q-", "requests"), get("Q-", "entries_filtered")
-    problems = []
-    if s_requests == 0:
-        problems.append("S+ has no requests")
-    if s_filtered:
-        problems.append(f"S+ has entries_filtered {s_filtered}, expected 0")
-    if q_filtered:
-        problems.append(f"Q- has entries_filtered {q_filtered}, expected 0")
-    if None not in (s_requests, q_requests) and q_requests < s_requests:
-        problems.append(f"Q- has {q_requests} requests, fewer than S+'s {s_requests}")
+        n_plus, o_plus = counts("N+", "V4"), counts("O+", "V4")
+        if n_plus is not None and o_plus is not None:
+            for field in ("requests", "entries_filtered"):
+                if n_plus.get(field) != o_plus.get(field):
+                    problems.append(f"N+ and O+'s V4 source differ: {field} "
+                                    f"{n_plus.get(field)} and {o_plus.get(field)}")
     return problems
 
 
 def source_problems(row: dict[str, Any], views: set[str]) -> list[str]:
-    """Why a row's `requests_by_view` does not fit its `requests` and the built views."""
+    """Why a row's `sources` do not fit its `requests` and the built views."""
     reader = row.get("reader")
-    by_view = row.get("requests_by_view")
-    if not isinstance(by_view, dict) or not by_view:
-        return [f"{reader}.requests_by_view is {by_view!r}"]
-    problems = [f"{reader}.requests_by_view names {label}, which is not built"
-                for label in by_view if not set(label.split("+")) <= views]
-    sources = list(by_view.values())
+    sources = row.get("sources")
+    if not isinstance(sources, dict) or not sources:
+        return [f"{reader}.sources is {sources!r}"]
+    problems = [f"{reader}.sources names {label}, which is not built"
+                for label in sources if not set(label.split("+")) <= views]
+    for label, source in sources.items():
+        for field in ("requests", "entries_filtered"):
+            if not isinstance(source, dict) or not isinstance(source.get(field), int):
+                problems.append(f"{reader}.sources[{label}].{field} is "
+                                f"{source.get(field) if isinstance(source, dict) else source!r}")
+    if problems:
+        return problems
+    asked = [source["requests"] for source in sources.values()]
     requests = row.get("requests")
-    if all(isinstance(value, int) for value in [requests, *sources]) and not (
-            max(sources) <= requests <= sum(sources)):
-        problems.append(f"{reader} has {requests} requests, outside its sources {by_view}")
+    if isinstance(requests, int) and not max(asked) <= requests <= sum(asked):
+        problems.append(f"{reader} has {requests} requests, outside its sources' {asked}")
     return problems
 
 
