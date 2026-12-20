@@ -32,7 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODES = {"native": [], "reconstructed": ["merged-index"]}
-ALL_VIEWS = ["V14", "V19", "V20"]
+ALL_VIEWS = ["V14", "V17", "V19", "V20"]
 # The sets of views that generate.sh and the driver's features take, every view first.
 VIEW_SETS = [",".join(views) for size in range(len(ALL_VIEWS), 0, -1)
              for views in itertools.combinations(ALL_VIEWS, size)]

@@ -142,7 +142,7 @@ fn the_sources_request_only_for_rows_that_pass() {
         for (position, reader) in counts.iter().enumerate() {
             let wanted: Vec<_> = sources
                 .iter()
-                .map(|(view, counts)| (*view, counts[position]))
+                .map(|(view, counts)| ((*view).to_owned(), counts[position]))
                 .collect();
             assert_eq!(reader.sources, wanted, "{}", reader.reader);
         }

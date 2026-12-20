@@ -249,6 +249,44 @@ impl V14Row {
     }
 }
 
+/// A row of `V17`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct V17Row {
+    pub part_key: i64,
+    pub brand: String,
+    pub container: String,
+    pub order_key: i64,
+    pub line_number: i32,
+    pub price_cents: i64,
+}
+
+impl V17Row {
+    /// The row of a line item and its part, if the quantity is below a fifth of
+    /// `average`, the average quantity of the part's line items in hundredths,
+    /// cut to a whole number as SQL's `DECIMAL(15, 2)` average is.
+    fn of(part: &Part, line: &Line, average: i64) -> Option<Self> {
+        (5 * line.quantity_hundredths < average).then(|| Self {
+            part_key: part.key,
+            brand: part.brand.clone(),
+            container: part.container.clone(),
+            order_key: line.order_key,
+            line_number: line.number,
+            price_cents: line.price_cents,
+        })
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            part_key: integer(row, "p_partkey")?,
+            brand: string(row, "p_brand")?,
+            container: string(row, "p_container")?,
+            order_key: integer(row, "l_orderkey")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            price_cents: hundredths(row, "l_extendedprice")?,
+        })
+    }
+}
+
 /// A row of `V19`.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct V19Row {
@@ -339,6 +377,7 @@ impl V20Row {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewRows {
     pub v14: BTreeMap<V14Row, i64>,
+    pub v17: BTreeMap<V17Row, i64>,
     pub v19: BTreeMap<V19Row, i64>,
     pub v20: BTreeMap<V20Row, i64>,
 }
@@ -348,19 +387,23 @@ impl ViewRows {
     pub fn since(&self, before: &Self) -> Self {
         Self {
             v14: difference(&before.v14, &self.v14),
+            v17: difference(&before.v17, &self.v17),
             v19: difference(&before.v19, &self.v19),
             v20: difference(&before.v20, &self.v20),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.v14.is_empty() && self.v19.is_empty() && self.v20.is_empty()
+        View::ALL
+            .into_iter()
+            .all(|view| self.weights(view).is_empty())
     }
 
     /// The weights of `view`'s rows.
     pub fn weights(&self, view: View) -> Vec<i64> {
         match view {
             View::V14 => self.v14.values().copied().collect(),
+            View::V17 => self.v17.values().copied().collect(),
             View::V19 => self.v19.values().copied().collect(),
             View::V20 => self.v20.values().copied().collect(),
         }
@@ -370,6 +413,7 @@ impl ViewRows {
     pub fn json(&self, view: View) -> Value {
         match view {
             View::V14 => json!(self.v14.iter().collect::<Vec<_>>()),
+            View::V17 => json!(self.v17.iter().collect::<Vec<_>>()),
             View::V19 => json!(self.v19.iter().collect::<Vec<_>>()),
             View::V20 => json!(self.v20.iter().collect::<Vec<_>>()),
         }
@@ -414,8 +458,12 @@ impl Reference {
     /// The views of this build: each line item, or each supply for V20, joined
     /// with its part, if the part exists and the view keeps the pair.
     pub fn evaluate(&self) -> ViewRows {
+        let averages = self.average_quantities();
         ViewRows {
             v14: self.join_lines(View::V14, V14Row::of),
+            v17: self.join_lines(View::V17, |part, line| {
+                V17Row::of(part, line, averages[&part.key])
+            }),
             v19: self.join_lines(View::V19, V19Row::of),
             v20: count_rows(View::V20, || {
                 let supplies = self.partsupps.values();
@@ -427,10 +475,25 @@ impl Reference {
         }
     }
 
+    /// The average quantity of each part's line items, in hundredths, cut to a
+    /// whole number.
+    fn average_quantities(&self) -> BTreeMap<i64, i64> {
+        let mut totals: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+        for line in self.lines.values() {
+            let (sum, count) = totals.entry(line.part_key).or_default();
+            *sum += line.quantity_hundredths;
+            *count += 1;
+        }
+        let averages = totals.into_iter();
+        averages
+            .map(|(part_key, (sum, count))| (part_key, sum / count))
+            .collect()
+    }
+
     fn join_lines<T: Ord>(
         &self,
         view: View,
-        row: fn(&Part, &Line) -> Option<T>,
+        row: impl Fn(&Part, &Line) -> Option<T>,
     ) -> BTreeMap<T, i64> {
         count_rows(view, || {
             let lines = self.lines.values();

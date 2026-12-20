@@ -5,7 +5,8 @@
 //! partner reads, `P⁺` and `L⁻`, are the shared readers of
 //! [`crate::mip_views`]. V14 requests the part of every line of `ΔL`
 //! ([`LinesDriving`](crate::mip_deltas::LinesDriving)) and of every row of `ΔP`
-//! ([`PartsDriving`](crate::mip_deltas::PartsDriving)).
+//! ([`PartsDriving`](crate::mip_deltas::PartsDriving)), and V17 names the same
+//! two sources.
 
 use dbsp::{circuit::RootCircuit, DBData, OrdZSet, Stream};
 

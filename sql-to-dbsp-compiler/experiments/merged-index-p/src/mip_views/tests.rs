@@ -3,12 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::{
     mip_deltas::PartColumns,
-    q14, q19, q20,
+    q14, q17, q19, q20,
     test_support::{
-        consolidated, delta, difference, evaluate, evaluate_v20, join, join_supplies, line,
-        line_by, line_row, lines_of, part, part_in, part_row, parts_of, partsupp, run, source,
-        summed, supplies_of, supply_row, supply_view_row, tuples, v14_keeps, v19_keeps,
-        v19_keeps_line, v19_keeps_part, view_row, SourceRow, SupplyViewRow, ViewRow,
+        consolidated, delta, difference, evaluate, evaluate_v17, evaluate_v20, join, join_supplies,
+        line, line_by, line_of, line_row, lines_of, part, part_in, part_row, parts_of, partsupp,
+        run, small_line, source, summed, supplies_of, supply_row, supply_view_row, tuples,
+        v14_keeps, v19_keeps, v19_keeps_line, v19_keeps_part, view_row, SmallLineRow, SourceRow,
+        SupplyViewRow, ViewRow,
     },
 };
 use dbsp::{
@@ -21,11 +22,25 @@ use dbsp::{
 use proptest::{prelude::*, test_runner::TestCaseError};
 
 const V14_ONLY: ViewSet = ViewSet::NONE.with(MipView::V14, true);
+const V17_ONLY: ViewSet = ViewSet::NONE.with(MipView::V17, true);
 const V19_ONLY: ViewSet = ViewSet::NONE.with(MipView::V19, true);
 const V20_ONLY: ViewSet = ViewSet::NONE.with(MipView::V20, true);
 
-/// Every view, and each alone.
-const VIEW_SETS: [ViewSet; 4] = [ViewSet::ALL, V14_ONLY, V19_ONLY, V20_ONLY];
+/// The views whose readers need no hook.
+const WITHOUT_V17: ViewSet = ViewSet::NONE
+    .with(MipView::V14, true)
+    .with(MipView::V19, true)
+    .with(MipView::V20, true);
+
+/// Every view, every view but the one with a hook, and each alone.
+const VIEW_SETS: [ViewSet; 6] = [
+    ViewSet::ALL,
+    WITHOUT_V17,
+    V14_ONLY,
+    V17_ONLY,
+    V19_ONLY,
+    V20_ONLY,
+];
 
 /// Publishes `old` and `dlt` to a state of `views` whose partner reads check
 /// their contract, and collects them with `pass`.
@@ -56,13 +71,19 @@ fn groups(parts: impl IntoIterator<Item = i64>) -> Vec<Vec<u8>> {
     parts.into_iter().map(prefix_partkey).collect()
 }
 
-/// The requests of `view`'s source on `reader`; `None` if it has none.
+/// The requests of `view`'s sources on `reader`, which may serve other views
+/// too; `None` if it has none.
 fn requests_on<P: PartnerDefinition<Index = Definition>>(
     reader: &CollectedReader<P>,
     view: MipView,
 ) -> Option<Vec<Vec<u8>>> {
-    let (_, source) = reader.sources.iter().find(|(of, _)| *of == view)?;
-    Some(prefixes(reader.reader.requests_of(*source)))
+    let sources = reader.sources.iter();
+    let of_view: Vec<_> = sources
+        .filter(|(views, _)| views.contains(view.name()))
+        .map(|(_, source)| prefixes(reader.reader.requests_of(*source)))
+        .collect();
+    let requests: BTreeSet<_> = of_view.iter().flatten().cloned().collect();
+    (!of_view.is_empty()).then(|| requests.into_iter().collect())
 }
 
 /// The requests of `view`'s sources on `P⁺`, `PS⁻` and `L⁻`.
@@ -177,6 +198,12 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                     [Some(groups([1, 2, 3, 4, 5])), None, of_parts.clone()]
                 );
             }
+            // V17 requests the parts of `ΔL` of `L⁻` too.
+            let of_lines = Some(groups([1, 2, 3, 4, 5]));
+            assert_eq!(
+                requests_of(readers, MipView::V17),
+                [of_lines.clone(), None, of_lines]
+            );
             // V20 requests the parts of `ΔPS` of `P⁺`, and those of `ΔP` of `PS⁻`.
             assert_eq!(
                 requests_of(readers, MipView::V20),
@@ -201,7 +228,7 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                 tuples(&readers.supplies_before.reader.partner()),
                 [partsupp(1, 10, 5, 1), partsupp(1, 20, 6, 1)].map(supply_row)
             );
-            // `L⁻`: `Old`'s lines of parts 1 and 2; part 5 had none.
+            // `L⁻`: `Old`'s lines of parts 1 to 3; parts 4 and 5 had none.
             assert_eq!(
                 tuples(&readers.lines_before.reader.partner()),
                 [
@@ -209,6 +236,7 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                     line((1, 10, 101, 1), 1_100, 1),
                     line((1, 20, 99, 1), 990, 1),
                     line((2, 10, 102, 1), 2_000, 1),
+                    line((3, 20, 103, 1), 3_000, 1),
                 ]
                 .map(line_row)
             );
@@ -220,8 +248,8 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
     }
 }
 
-/// A transaction with no `ΔP` requests nothing of `L⁻` or `PS⁻`, so the session takes no
-/// step: each seek passes the rest of the group before it, whether `Old` or
+/// Without V17, a transaction with no `ΔP` requests nothing of `L⁻` or `PS⁻`, so
+/// the session takes no step: each seek passes the rest of the group before it, whether `Old` or
 /// `Dlt` holds it (part 1's new line and part 6's supply are only in `Dlt`).
 #[test]
 fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
@@ -234,7 +262,7 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
         ]
     };
     for pass in [Pass::Seek, Pass::Step] {
-        let (state, _) = published(ViewSet::ALL, worked_old(), dlt(), pass);
+        let (state, _) = published(WITHOUT_V17, worked_old(), dlt(), pass);
         with_readers(&state, |readers| {
             assert_eq!(
                 tuples(&readers.parts_after.reader.partner()),
@@ -266,9 +294,10 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
 
 /// The worked transaction changes parts 1, 2 and 5, so `L⁻` or `PS⁻`, whichever
 /// the views read, requests their groups and the session steps through all 7, 2
-/// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6.
+/// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6, except for V17.
 /// V20 alone reads no line items, so the capture leaves the two lines that only
-/// `Dlt` has, of parts 1 and 5, out of the session.
+/// `Dlt` has, of parts 1 and 5, out of the session. V17 also requests the parts of
+/// `ΔL`, so the session steps through the 2 and 3 entries of parts 3 and 4.
 #[test]
 fn a_group_that_a_child_reader_requests_is_scanned_whole() {
     for views in VIEW_SETS {
@@ -277,6 +306,8 @@ fn a_group_that_a_child_reader_requests_is_scanned_whole() {
         assert_eq!(counts.groups, 6, "{views:?}");
         let steps = if views == V20_ONLY {
             6 + 2 + 1
+        } else if views.contains(MipView::V17) {
+            7 + 2 + 2 + 2 + 3
         } else {
             7 + 2 + 2
         };
@@ -312,9 +343,9 @@ fn a_partner_read_refuses_a_part_outside_its_requests_when_checked() {
         .unwrap_err()
         .contains("part 7 is outside the requests of P⁺"));
     assert!(state
-        .lines_before(&key(3))
+        .lines_before(&key(6))
         .unwrap_err()
-        .contains("part 3 is outside the requests of L⁻"));
+        .contains("part 6 is outside the requests of L⁻"));
     assert!(state
         .supplies_before(&key(6))
         .unwrap_err()
@@ -369,11 +400,12 @@ fn at_parts<V: Clone>(
 /// against a brute force over the consolidated states:
 ///
 /// * each view's requests: the parts of its driving rows, those that pass V19's
-///   predicates for V19;
+///   predicates for V19; V17 asks for the lines of the parts of `ΔL` too;
 /// * `P⁺`, the parts after, and `L⁻` and `PS⁻`, the lines and the supplies
 ///   before, at the union of the built views' requests;
 /// * each built view's delta rule, `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) - V(before)`
 ///   under the view's predicates, or V20's with Partsupp, from the readers alone.
+///   V17's, whose readers the hook builds, is checked through its circuit.
 fn check_readers(
     views: ViewSet,
     old_runs: Vec<Vec<SourceRow>>,
@@ -412,6 +444,12 @@ fn check_readers(
                     partkeys(&delta_lines, |_| true),
                     partkeys(&delta_parts, |_| true),
                 ),
+                MipView::V17 => {
+                    let of_lines = partkeys(&delta_lines, |_| true);
+                    let of_parts = partkeys(&delta_parts, |_| true);
+                    let of_either = &of_lines | &of_parts;
+                    (of_lines, of_either)
+                }
                 MipView::V19 => (
                     partkeys(&delta_lines, v19_keeps_line),
                     partkeys(&delta_parts, v19_keeps_part),
@@ -629,8 +667,12 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
         InputHandle<PartsuppByPartkeyVector>,
         InputHandle<LineitemByPartkeyVector>,
     );
-    type Outputs = ([ViewOutput<ViewRow>; 2], ViewOutput<SupplyViewRow>);
-    let (mut circuit, ((parts, supplies, lines), (outputs, v20))): (_, (Inputs, Outputs)) =
+    type Outputs = (
+        [ViewOutput<ViewRow>; 2],
+        ViewOutput<SmallLineRow>,
+        ViewOutput<SupplyViewRow>,
+    );
+    let (mut circuit, ((parts, supplies, lines), (outputs, v17, v20))): (_, (Inputs, Outputs)) =
         Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
             let (part_stream, parts) = circuit.add_input_stream::<PartByPartkeyVector>();
             let (supply_stream, supplies) = circuit.add_input_stream::<PartsuppByPartkeyVector>();
@@ -640,7 +682,8 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
             let v19 = q19::join_lineitems_parts(&line_stream, &part_stream, state(), view_row);
             let v20 =
                 q20::join_supplies_parts(&supply_stream, &part_stream, state(), supply_view_row);
-            let outputs = ([v14.output(), v19.output()], v20.output());
+            let v17 = q17::view_v17(&line_stream, &part_stream, state(), small_line);
+            let outputs = ([v14.output(), v19.output()], v17.output(), v20.output());
             Ok(((parts, supplies, lines), outputs))
         })
         .unwrap();
@@ -672,6 +715,8 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
             let wanted = difference(&evaluate(&after, keeps), &evaluate(&before, keeps));
             assert_eq!(observed(output), wanted, "transaction {number} of {view}");
         }
+        let wanted = difference(&evaluate_v17(&after), &evaluate_v17(&before));
+        assert_eq!(observed(&v17), wanted, "transaction {number} of V17");
         let wanted = difference(&evaluate_v20(&after), &evaluate_v20(&before));
         assert_eq!(observed(&v20), wanted, "transaction {number} of V20");
     }
@@ -683,7 +728,8 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
 /// while one of its lines leaves by its ship mode; and it returns by a
 /// container of another arm, with that line still out. Last, part 1 is renamed
 /// while one of its supplies changes, another goes, and a third arrives, and an
-/// absent part gets a supply.
+/// absent part gets a supply; and part 1 gains a line heavy enough that its
+/// others enter V17.
 #[test]
 fn the_joins_emit_the_changes_of_every_view_over_transactions() {
     let by_truck = ("DELIVER IN PERSON", "TRUCK");
@@ -711,5 +757,6 @@ fn the_joins_emit_the_changes_of_every_view_over_transactions() {
             partsupp(1, 30, 1, 1),
             partsupp(7, 10, 1, 1),
         ],
+        vec![line_of((1, 30, 108, 1), 50_000, 1)],
     ]);
 }

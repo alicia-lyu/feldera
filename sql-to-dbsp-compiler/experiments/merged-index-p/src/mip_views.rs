@@ -1,22 +1,23 @@
 //! The transaction state of every MI_P view: one publication, one scan, and
 //! the partner reads that the views share.
 //!
-//! Every view joins Part with a table below it, on `partkey`: V14 and V19 with
-//! Lineitem, V20 with Partsupp. So each reads the part after the
+//! Every view joins Part with a table below it, on `partkey`: V14, V17 and V19
+//! with Lineitem, V20 with Partsupp. So each reads the part after the
 //! transaction for the rows of its child, and the children before it for the
 //! rows of `ΔP`: `ΔV = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP`, or the same with Partsupp. Reads that
 //! agree on the stream, the state and the request depth are one reader, with
-//! one request source per view that reads it
+//! one request source for each distinct driving row set
 //! (`docs/design/merged-index/view-sharing.md`):
 //!
 //! | Shared reader | Keeps | Sources (views: driving delta) |
 //! | --- | --- | --- |
-//! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V20: every row of `ΔPS` ([`SuppliesDriving`]) |
-//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14: every row of `ΔP` ([`PartsDriving`]); V19: the parts that pass σ ([`PassingParts`]) |
+//! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V20: every row of `ΔPS` ([`SuppliesDriving`]) |
+//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14 and V17: every row of `ΔP` ([`PartsDriving`]); V17 also: every line of `ΔL`, whose part's average may change; V19: the parts that pass σ ([`PassingParts`]) |
 //! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V20: every row of `ΔP` |
 //!
 //! Every request is a part group, so `P⁺` is a path read, and `L⁻` and `PS⁻` are
-//! range reads of the group.
+//! range reads of the group. V17's aggregate has three readers of its own, which
+//! its hook builds while the scan passes a part ([`crate::q17`]).
 //!
 //! The order of a transaction is `ColViews`'s: the caller maintains the index
 //! and [`publish`](MipViews::publish)es the transaction's `Old` and `Dlt`;
@@ -27,14 +28,14 @@
 //! 1. [`capture`] reads `Dlt` once: the touched parts, each source's requests,
 //!    and the decoded entries of `Dlt` (the parts and the line items).
 //! 2. One scan session visits the touched parts' groups over `Old` and those
-//!    decoded entries, and [`route`] copies the entries each reader keeps.
+//!    decoded entries. At each entry V17's hook acts, and then [`route`] copies
+//!    the entry to the readers that keep it.
 //! 3. [`build_deltas`] turns the decoded entries into the driving deltas `ΔP`,
 //!    `ΔPS` and `ΔL` ([`crate::mip_deltas`]).
 //!
 //! `L⁻` and `PS⁻` are before readers: `Old`'s rows. `P⁺` is an after reader:
 //! `Old`'s row plus `ΔP`'s rows, whether `Old` has the part or `ΔP` alone inserts
-//! it. Nothing is computed at routing, so there is no hook; a view that needs one
-//! (Q17's average, Q9's second join) brings COL's `ColQuery` here.
+//! it.
 //!
 //! A transaction maintains a chosen set of the views ([`ViewSet`]): a view
 //! outside the set registers no source, so it requests nothing.
@@ -62,6 +63,7 @@ use crate::{
         PartsuppByPartkeyVector, SuppliesDriving, SupplyRow,
     },
     prefix_partkey,
+    q17::{Q17Query, Q17Readers},
     q19::{PassingLines, PassingParts},
     Key, PartPartsuppLineitemDefinition as Definition, Payload,
     INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY,
@@ -76,18 +78,20 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MipView {
     V14,
+    V17,
     V19,
     V20,
 }
 
 impl MipView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [MipView; 3] = [MipView::V14, MipView::V19, MipView::V20];
+    pub const ALL: [MipView; 4] = [MipView::V14, MipView::V17, MipView::V19, MipView::V20];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
     pub const fn name(self) -> &'static str {
         match self {
             MipView::V14 => "V14",
+            MipView::V17 => "V17",
             MipView::V19 => "V19",
             MipView::V20 => "V20",
         }
@@ -110,6 +114,7 @@ impl ViewSet {
     /// Every view.
     pub const ALL: ViewSet = ViewSet::NONE
         .with(MipView::V14, true)
+        .with(MipView::V17, true)
         .with(MipView::V19, true)
         .with(MipView::V20, true);
 
@@ -129,6 +134,17 @@ impl ViewSet {
 
     pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// The names of the views of `among` that are in this set, joined with `+`:
+    /// `"V14+V17"`. Empty if there are none.
+    fn label(self, among: &[MipView]) -> String {
+        let names: Vec<_> = among
+            .iter()
+            .filter(|view| self.contains(**view))
+            .map(|view| view.name())
+            .collect();
+        names.join("+")
     }
 }
 
@@ -190,11 +206,25 @@ impl PartnerDefinition for SuppliesBeforePartner {
 
 // ---- The readers of one transaction ----
 
-/// A shared reader while the scan fills it, with the source of each view that
-/// reads it.
+/// A request source of a shared reader, and the built views that it serves,
+/// joined with `+`. Views that ask for the same rows name one source
+/// (user decision of 2026-12-16 for COL's V3 and V5).
+type LabeledSource = (String, SourceId);
+
+/// The label of a view's second source on one reader, the one that `ΔL` drives:
+/// `"V17 (lines)"`. Empty if `view` is.
+pub(crate) fn by_lines(view: String) -> String {
+    if view.is_empty() {
+        view
+    } else {
+        view + " (lines)"
+    }
+}
+
+/// A shared reader while the scan fills it, with its sources.
 struct Shared<P: PartnerDefinition<Index = Definition>> {
     reader: SharedReader<P>,
-    sources: Vec<(MipView, SourceId)>,
+    sources: Vec<LabeledSource>,
 }
 
 impl<P: PartnerDefinition<Index = Definition>> Shared<P> {
@@ -205,13 +235,22 @@ impl<P: PartnerDefinition<Index = Definition>> Shared<P> {
         })
     }
 
-    /// Adds `view`'s source `S`, if `views` contains the view.
-    fn add<S>(mut self, views: ViewSet, view: MipView) -> Result<Self, String>
+    /// Adds the source `S` for those of `consumers` that are in `views`, if
+    /// there are any.
+    fn add<S>(self, views: ViewSet, consumers: &[MipView]) -> Result<Self, String>
     where
         S: RequestSource<Index = Definition>,
     {
-        if views.contains(view) {
-            self.sources.push((view, self.reader.add_source::<S>()?));
+        self.add_labeled::<S>(views.label(consumers))
+    }
+
+    /// Adds the source `S` under `label`, unless the label is empty.
+    fn add_labeled<S>(mut self, label: String) -> Result<Self, String>
+    where
+        S: RequestSource<Index = Definition>,
+    {
+        if !label.is_empty() {
+            self.sources.push((label, self.reader.add_source::<S>()?));
         }
         Ok(self)
     }
@@ -230,55 +269,67 @@ impl<P: PartnerDefinition<Index = Definition>> Shared<P> {
     }
 }
 
-/// The readers while the scan fills them, with the sources of the views in the
-/// set.
+/// The readers while the scan fills them. A view outside the set adds no
+/// source, and without V17 there is no aggregate.
 struct SharedReaders {
     parts_after: Shared<PartsAfterPartner>,
     supplies_before: Shared<SuppliesBeforePartner>,
     lines_before: Shared<LinesBeforePartner>,
+    q17: Option<Q17Query>,
 }
 
 impl SharedReaders {
     /// The readers with the sources of every view in `views`.
     fn new(views: ViewSet) -> Result<Self, String> {
+        use MipView::{V14, V17, V19, V20};
         Ok(Self {
             parts_after: Shared::new()?
-                .add::<LinesDriving>(views, MipView::V14)?
-                .add::<PassingLines>(views, MipView::V19)?
-                .add::<SuppliesDriving>(views, MipView::V20)?,
-            supplies_before: Shared::new()?.add::<PartsDriving>(views, MipView::V20)?,
+                .add::<LinesDriving>(views, &[V14, V17])?
+                .add::<PassingLines>(views, &[V19])?
+                .add::<SuppliesDriving>(views, &[V20])?,
+            supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V20])?,
             lines_before: Shared::new()?
-                .add::<PartsDriving>(views, MipView::V14)?
-                .add::<PassingParts>(views, MipView::V19)?,
+                .add::<PartsDriving>(views, &[V14, V17])?
+                .add_labeled::<LinesDriving>(by_lines(views.label(&[V17])))?
+                .add::<PassingParts>(views, &[V19])?,
+            q17: views.contains(V17).then(Q17Query::new).transpose()?,
         })
     }
 
-    /// Every source, which notes its requests in the capture of `Dlt`.
+    /// Every reader and source that notes requests in the capture of `Dlt`.
     fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         let mut readers: Vec<&mut dyn DeltaReader<Definition>> = Vec::new();
         readers.extend(self.parts_after.capture_readers());
         readers.extend(self.supplies_before.capture_readers());
         readers.extend(self.lines_before.capture_readers());
+        readers.extend(self.q17.iter_mut().flat_map(Q17Query::capture_readers));
         readers
     }
 
-    /// Scans every touched group of `session`, routing each position to the
-    /// readers.
+    /// Scans every touched group of `session`: at each position V17's hook acts,
+    /// and then the entry is routed to the shared readers.
     ///
-    /// Only `L⁻` and `PS⁻` keep entries past a group's first: `P⁺` keeps the
-    /// part's row, whose key (the group prefix, the terminator, the part's
-    /// stream id) sorts below every child's, since the terminator is below
-    /// every tag. So a group that no source of `L⁻` or `PS⁻` requests is left
-    /// after its first entry, and the session moves on to the next group
-    /// without reading the rest. For a refresh that changes only line items,
-    /// the session reads one entry per touched part.
+    /// Only `L⁻`, `PS⁻` and V17's hook need entries past a group's first, and
+    /// `L⁻` requests every group that the hook opens. `P⁺` keeps the part's
+    /// row, whose key (the group prefix, the terminator, the part's stream id)
+    /// sorts below every child's, since the terminator is below every tag. So
+    /// a group that no source of `L⁻` or `PS⁻` requests is left after its first
+    /// entry, and the session moves on to the next group without reading the
+    /// rest. Without V17, a refresh that changes only line items reads one
+    /// entry per touched part.
     fn scan(&mut self, session: &mut ScanSession<'_, Definition>) -> Result<(), String> {
         while let Some(group) = session.next_group() {
             let whole_group = self.lines_before.reader.contains(group)
                 || self.supplies_before.reader.contains(group);
+            if let Some(q17) = &mut self.q17 {
+                q17.enter_group(group)?;
+            }
             while session.key().is_some() {
                 {
                     let mut position = Position::at(session);
+                    if let Some(q17) = &mut self.q17 {
+                        q17.steps(&mut position)?;
+                    }
                     let readers: &mut [&mut dyn StoredReader<Definition>] = &mut [
                         &mut self.parts_after.reader,
                         &mut self.supplies_before.reader,
@@ -292,6 +343,9 @@ impl SharedReaders {
                 session.step();
             }
         }
+        if let Some(q17) = &mut self.q17 {
+            q17.finish()?;
+        }
         Ok(())
     }
 
@@ -300,15 +354,15 @@ impl SharedReaders {
             parts_after: self.parts_after.seal()?,
             supplies_before: self.supplies_before.seal()?,
             lines_before: self.lines_before.seal()?,
+            q17: self.q17.map(Q17Query::into_collected).transpose()?,
         })
     }
 }
 
-/// A shared reader of one transaction, sealed, with the source of each built
-/// view that reads it.
+/// A shared reader of one transaction, sealed, with its sources.
 pub(crate) struct CollectedReader<P: PartnerDefinition<Index = Definition>> {
     pub(crate) reader: SealedSharedReader<P>,
-    pub(crate) sources: Vec<(MipView, SourceId)>,
+    pub(crate) sources: Vec<LabeledSource>,
 }
 
 impl<P: PartnerDefinition<Index = Definition>> CollectedReader<P> {
@@ -320,7 +374,7 @@ impl<P: PartnerDefinition<Index = Definition>> CollectedReader<P> {
             sources: self
                 .sources
                 .iter()
-                .map(|(view, source)| (view.name(), self.reader.source_counts(*source)))
+                .map(|(views, source)| (views.clone(), self.reader.source_counts(*source)))
                 .collect(),
         })
     }
@@ -332,30 +386,41 @@ pub(crate) struct CollectedReaders {
     pub(crate) parts_after: CollectedReader<PartsAfterPartner>,
     pub(crate) supplies_before: CollectedReader<SuppliesBeforePartner>,
     pub(crate) lines_before: CollectedReader<LinesBeforePartner>,
+    q17: Option<Q17Readers>,
 }
 
-/// What one shared reader did in the last collection. Its work is shared by
-/// the views, so it is reported once; only `sources` is split.
+/// What one reader did in the last collection. A shared reader's work is
+/// shared by its views, so it is reported once; only `sources` is split.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedReaderCounts {
-    /// The reader's name in the delta rules: `"P+"`, `"PS-"` or `"L-"`.
+    /// The reader's name in the delta rules: `"P+"`, `"PS-"`, `"L-"`, or one of
+    /// V17's own, `"S+"`, `"A-"`, `"J+"`.
     pub reader: &'static str,
     /// The shared work: `requests` (the union of the sources), `keys_kept`,
     /// and `values_taken`. `entries_filtered` is the sum of the sources' own.
     pub counts: ReaderCounts,
-    /// What each built view's source asked for, before the union.
-    pub sources: Vec<(&'static str, SourceCounts)>,
+    /// What each source asked for, before the union, by the built views that it
+    /// serves. V17 has two sources on some readers; the one that `ΔL` drives is
+    /// `"V17 (lines)"`.
+    pub sources: Vec<(String, SourceCounts)>,
 }
 
 impl CollectedReaders {
-    /// The counts of every reader that a built view reads.
+    /// V17's readers. The circuit is built for the same view set as the
+    /// collection, so a join reads them only if V17 is built.
+    pub(crate) fn q17(&self) -> &Q17Readers {
+        self.q17
+            .as_ref()
+            .expect("Q17's readers exist only if V17 is built")
+    }
+
     fn counts(&self) -> Vec<NamedReaderCounts> {
-        let counts = [
-            self.parts_after.counts("P+"),
-            self.supplies_before.counts("PS-"),
-            self.lines_before.counts("L-"),
-        ];
-        counts.into_iter().flatten().collect()
+        let mut counts = Vec::new();
+        counts.extend(self.parts_after.counts("P+"));
+        counts.extend(self.supplies_before.counts("PS-"));
+        counts.extend(self.lines_before.counts("L-"));
+        counts.extend(self.q17.iter().flat_map(Q17Readers::counts));
+        counts
     }
 }
 
@@ -380,7 +445,7 @@ pub struct Collection {
 /// not enable it.
 #[derive(Clone)]
 pub struct MipViews {
-    transaction: TransactionViews<CollectedReaders>,
+    pub(crate) transaction: TransactionViews<CollectedReaders>,
     views: ViewSet,
 }
 
@@ -532,7 +597,7 @@ impl MipViews {
 }
 
 /// The request prefix of a part group, and its description for errors.
-fn part_request(part: &PartNode) -> (Vec<u8>, String) {
+pub(crate) fn part_request(part: &PartNode) -> (Vec<u8>, String) {
     (prefix_partkey(part.0), format!("part {}", part.0))
 }
 

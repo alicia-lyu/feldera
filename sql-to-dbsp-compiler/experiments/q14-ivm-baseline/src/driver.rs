@@ -898,7 +898,8 @@ mod tests {
     }
 
     fn line(order: i64, number: i32, part: i64) -> String {
-        format!("{order}|{part}|10|{number}|1|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|AIR|c|\n")
+        let quantity = if order == 5 { 100 } else { 1 };
+        format!("{order}|{part}|10|{number}|{quantity}|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|AIR|c|\n")
     }
 
     fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
@@ -907,9 +908,10 @@ mod tests {
         path
     }
 
-    /// Three parts (part 12 has no line items; only part 1 passes V19's
+    /// Four parts (parts 5 and 12 have no line items; only part 1 passes V19's
     /// predicate) and four orders; RF1 adds order 5, with a line item each of
-    /// parts 1 and 2 and of absent part 9; RF2 deletes orders 1 and 5 and absent
+    /// parts 1 and 2 and of absent part 9, all heavy enough to bring the parts'
+    /// other lines into V17; RF2 deletes orders 1 and 5 and absent
     /// order 7. Loading takes three transactions. The run is verified,
     /// file-backed, and writes its report into `directory`.
     fn small_run(directory: &Path) -> Config {
@@ -928,7 +930,7 @@ mod tests {
                 part: write(
                     directory,
                     "part.tbl",
-                    "1|n|m|b|A|1|SM BOX|1.00|x|\n2|n|m|b|B|1|c|1.00|x|\n12|n|m|b|C|1|c|1.00|x|\n",
+                    "1|n|m|b|A|1|SM BOX|1.00|x|\n2|n|m|b|B|1|c|1.00|x|\n5|n|m|b|D|1|c|1.00|x|\n12|n|m|b|C|1|c|1.00|x|\n",
                 ),
                 partsupp: write(
                     directory,
@@ -963,27 +965,33 @@ mod tests {
             .collect()
     }
 
-    /// The changes `(inserted, deleted, rows)` of V14 and V19, without a view
+    /// The changes `(inserted, deleted, rows)` of V14, V17 and V19, without a view
     /// that this build leaves out. V20 keeps the two supplies that were loaded:
     /// TPC-H's refreshes change neither of its tables.
-    fn changes(v14: (i64, i64, i64), v19: (i64, i64, i64)) -> BTreeMap<String, ViewChange> {
-        [(View::V14, v14), (View::V19, v19), (View::V20, (0, 0, 2))]
-            .into_iter()
-            .filter(|(view, _)| view.is_built())
-            .map(|(view, (inserted, deleted, rows))| {
-                let change = ViewChange {
-                    inserted,
-                    deleted,
-                    rows,
-                };
-                (view.name().to_owned(), change)
-            })
-            .collect()
+    fn changes([v14, v17, v19]: [(i64, i64, i64); 3]) -> BTreeMap<String, ViewChange> {
+        let v20 = (0, 0, 2);
+        [
+            (View::V14, v14),
+            (View::V17, v17),
+            (View::V19, v19),
+            (View::V20, v20),
+        ]
+        .into_iter()
+        .filter(|(view, _)| view.is_built())
+        .map(|(view, (inserted, deleted, rows))| {
+            let change = ViewChange {
+                inserted,
+                deleted,
+                rows,
+            };
+            (view.name().to_owned(), change)
+        })
+        .collect()
     }
 
     /// The views' rows after loading `small_run`'s base files.
     fn loaded_rows() -> BTreeMap<String, i64> {
-        changes((0, 0, 5), (0, 0, 3))
+        changes([(0, 0, 5), (0, 0, 0), (0, 0, 3)])
             .into_iter()
             .map(|(view, change)| (view, change.rows))
             .collect()
@@ -1001,12 +1009,12 @@ mod tests {
                 RefreshSummary {
                     phase: "rf1",
                     rows: 3,
-                    views: changes((2, 0, 7), (1, 0, 4)),
+                    views: changes([(2, 0, 7), (5, 0, 5), (1, 0, 4)]),
                 },
                 RefreshSummary {
                     phase: "rf2",
                     rows: 5,
-                    views: changes((0, 4, 3), (0, 2, 2)),
+                    views: changes([(0, 4, 3), (0, 5, 0), (0, 2, 2)]),
                 },
             ]
         );
@@ -1034,6 +1042,7 @@ mod tests {
         for view in views::built() {
             let deleted = match view {
                 View::V14 => 4,
+                View::V17 => 5,
                 View::V19 => 2,
                 View::V20 => 0,
             };
@@ -1050,7 +1059,9 @@ mod tests {
         assert_eq!(session.is_object(), cfg!(feature = "merged-index"));
         if cfg!(feature = "merged-index") {
             let sources = session["readers"][0]["sources"].as_object().unwrap();
-            assert!(sources.keys().eq(views::names()));
+            let mut served: Vec<_> = sources.keys().flat_map(|views| views.split('+')).collect();
+            served.sort();
+            assert_eq!(served, views::names());
         }
         // A second run may not reuse the storage directory.
         assert!(run(&config).is_err());
@@ -1103,7 +1114,8 @@ mod tests {
         assert_eq!(summaries(&reports), expected);
         // Every run of the reopened index is a file with a prefix filter. RF1's
         // absent part 9 lies inside the files' key range, so only the filter
-        // can answer that seek.
+        // can answer that seek. Untouched part 5 makes it a seek: the session
+        // steps through the whole groups of parts 1 and 2, which V17 requests.
         if cfg!(feature = "merged-index") {
             let reads = reports[0].session_reads.context("the session's reads")?;
             assert!(reads.run_reads.filtered_prefix_probes > 0, "{reads:?}");
