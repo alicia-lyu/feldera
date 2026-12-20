@@ -409,7 +409,7 @@ fn general_fixtures() -> Vec<Fixture> {
             false,
         ),
         // The rest only V16 tells apart. Suppliers arrive for supplies that wait:
-        // 10 supplies parts 1 and 3, and 20 and 30 have complaints.
+        // 10 supplies parts 2, 3 and 8, and 20 and 30 have complaints.
         (
             "suppliers-arrive-some-with-complaints",
             Change {
@@ -559,9 +559,9 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             false,
         ),
-        // Line (110, 1) moves to another part's supply, and (113, 1) changes its
-        // quantity while its order arrives; order 101 changes its date, and 105 a column
-        // that V9 does not read.
+        // Line (110, 1) moves to another part's supply, (113, 1) changes its quantity
+        // while its order arrives, and (112, 1) changes only its discount. Order 101
+        // changes its date, and 105 a column that V9 does not read.
         (
             "lines-and-their-orders-change",
             Change {
@@ -573,7 +573,14 @@ fn general_fixtures() -> Vec<Fixture> {
                         ..order(105, 2)
                     },
                 ]),
-                lines: inserted([line(110, 1, 8, 30), of_quantity(line(113, 1, 8, 10), 2)]),
+                lines: inserted([
+                    line(110, 1, 8, 30),
+                    of_quantity(line(113, 1, 8, 10), 2),
+                    Line {
+                        discount_hundredths: 7,
+                        ..line(112, 1, 8, 10)
+                    },
+                ]),
                 ..Change::default()
             },
             false,
@@ -817,34 +824,43 @@ fn v17_cuts_the_average_to_hundredths() -> Result<()> {
     Ok(())
 }
 
-/// Each of V9's fixtures changes it, and the one before them leaves it with the one line
-/// whose order was loaded: a fixture that another's edit emptied would test nothing.
+/// Each fixture for V16, V2 or V9 changes its view: one that another's edit emptied
+/// would test nothing. V9 starts with the one line whose order was loaded.
 #[test]
-fn the_fixtures_of_v9_change_it() {
+fn the_fixtures_of_a_view_change_it() {
+    use views::View;
+    let first_fixtures = BTreeMap::from([
+        ("suppliers-arrive-some-with-complaints", View::V16),
+        ("suppliers-move-to-other-nations", View::V2),
+        ("orders-arrive-for-waiting-lines", View::V9),
+    ]);
     let mut reference = Reference::default();
-    let mut sizes = Vec::new();
-    let fixtures = general_fixtures();
-    let first_of_v9 = fixtures
-        .iter()
-        .position(|(name, ..)| *name == "orders-arrive-for-waiting-lines")
-        .unwrap();
-    for (number, (name, change, _)) in fixtures.iter().enumerate() {
-        let before = reference.evaluate().v9;
-        reference.apply(change);
-        let after = reference.evaluate().v9;
-        if number >= first_of_v9 && views::View::V9.is_built() {
-            assert_ne!(before, after, "{name}");
-        }
-        if number + 1 >= first_of_v9 {
-            sizes.push(after.len());
+    let mut view = None;
+    let mut fixtures_of = BTreeMap::new();
+    let mut sizes_of_v9 = Vec::new();
+    for (name, change, _) in general_fixtures() {
+        let before = reference.evaluate();
+        reference.apply(&change);
+        let after = reference.evaluate();
+        view = first_fixtures.get(name).copied().or(view);
+        let Some(view) = view.filter(|view| view.is_built()) else {
+            continue;
+        };
+        assert!(!after.since(&before).weights(view).is_empty(), "{name}");
+        *fixtures_of.entry(view.name()).or_insert(0) += 1;
+        if view == View::V9 {
+            sizes_of_v9.extend([before.v9.len(), after.v9.len()]);
         }
     }
-    let wanted = if views::View::V9.is_built() {
-        [1, 5, 6, 6, 2, 6, 6]
-    } else {
-        [0; 7]
-    };
-    assert_eq!(sizes, wanted);
+    let wanted = [(View::V16, 6), (View::V2, 3), (View::V9, 6)]
+        .into_iter()
+        .filter(|(view, _)| view.is_built())
+        .map(|(view, fixtures)| (view.name(), fixtures));
+    assert_eq!(fixtures_of, wanted.collect::<BTreeMap<_, _>>());
+    if View::V9.is_built() {
+        sizes_of_v9.dedup();
+        assert_eq!(sizes_of_v9, [1, 5, 6, 2, 6]);
+    }
 }
 
 /// The base circuit's net delta: an upsert is a deletion of the old row and an
@@ -1008,11 +1024,11 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
 
 /// One random state of small tables: the fixtures' nations and regions, the same in
 /// every state; 2 suppliers, each absent or with a comment that V16 looks for or not,
-/// in any nation, or in one that does not exist; 4 parts (each absent or of 2 types, and within or
-/// past V19's largest size), all of one brand, so that they share groups of V16;
-/// Partsupp rows over the 2 suppliers; 3 orders, each absent or of one of 2 dates; and 6
-/// line items of them, each absent or on a random
-/// part and supplier, by air or by truck, and light or heavy.
+/// in any nation, or in one that does not exist; 4 parts (each absent or of 2 types, and
+/// within or past V19's largest size), all of one brand, so that they share groups of
+/// V16; Partsupp rows over the 2 suppliers; 3 orders, each absent or of one of 2 dates;
+/// and 6 line items of them, each absent or on a random part and supplier, by air or by
+/// truck, light or heavy, and of one of 2 discounts.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
     let suppliers = prop::collection::vec(prop::option::of((any::<bool>(), 1..=4i64)), 2);
     let parts = prop::collection::vec(prop::option::of((0..2usize, 5..=6i32)), 4);
@@ -1022,6 +1038,7 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
         0..2i64,
         any::<bool>(),
         prop::sample::select(vec![1, 9, 50]),
+        prop::sample::select(vec![4, 7]),
     );
     let lines = prop::collection::vec(prop::option::of(line_slot), 6);
     let orders = prop::collection::vec(prop::option::of(1..=2u32), 3);
@@ -1064,11 +1081,14 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
             }
         }
         for (slot, owner) in lines.into_iter().enumerate() {
-            if let Some((part_key, supplier_key, by_air, quantity)) = owner {
+            if let Some((part_key, supplier_key, by_air, quantity, discount)) = owner {
                 // Orderkeys fall as `slot` rises, so a later supplier's line
                 // can carry a smaller orderkey.
                 let order_key = 10 - slot as i64 / 2;
-                let line = line(order_key, slot as i32 % 2, part_key, supplier_key);
+                let line = Line {
+                    discount_hundredths: discount,
+                    ..line(order_key, slot as i32 % 2, part_key, supplier_key)
+                };
                 let line = of_quantity(line, quantity);
                 let mode = if by_air { "AIR" } else { "TRUCK" };
                 change

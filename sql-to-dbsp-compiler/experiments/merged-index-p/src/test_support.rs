@@ -11,7 +11,7 @@ use dbsp::{
         WithSnapshot,
     },
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    utils::{Tup2, Tup4, Tup6, Tup8},
+    utils::{Tup2, Tup4, Tup6, Tup8, Tup9},
     DBData, DynZWeight, OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -81,7 +81,7 @@ pub(crate) fn partsupp(partkey: i64, suppkey: i64, available: i32, weight: i64) 
 /// A line item's key: `(l_partkey, l_suppkey, l_orderkey, l_linenumber)`.
 pub(crate) type LinePath = (i64, i64, i64, i32);
 
-/// A line item of `quantity` and `price`, in hundredths.
+/// A line item of `quantity` and `price`, in hundredths, at a discount of 4 %.
 fn line_item(
     (partkey, suppkey, orderkey, linenumber): LinePath,
     quantity: i128,
@@ -119,6 +119,20 @@ pub(crate) fn line_by(path: LinePath, price: i128, shipping: Shipping, weight: i
 /// A line item of `quantity` hundredths, which V17's average and predicate read.
 pub(crate) fn line_of(path: LinePath, quantity: i128, weight: i64) -> SourceRow {
     line_item(path, quantity, 1_000, BY_AIR, weight)
+}
+
+/// `line_of` at another discount, in hundredths, which V9 and V14 read.
+pub(crate) fn discounted_line_of(
+    path: LinePath,
+    quantity: i128,
+    discount: i128,
+    weight: i64,
+) -> SourceRow {
+    let (key, mut payload, weight) = line_of(path, quantity, weight);
+    if let Payload::LineitemByPartkeySuppkeyOrderkeyLinenumber(line) = &mut payload {
+        line.l_discount = SqlDecimal::new(discount, 2).unwrap();
+    }
+    (key, payload, weight)
 }
 
 /// A line item that V19 keeps.
@@ -427,12 +441,21 @@ pub(crate) fn evaluate_v17(state: &State) -> BTreeMap<SmallLineRow, i64> {
 }
 
 /// A row of V9's `W` in the tests: `(p_partkey, l_suppkey, p_name, ps_supplycost,
-/// l_orderkey, l_linenumber, l_quantity, l_extendedprice)`.
-pub(crate) type SoldViewRow =
-    Tup8<i64, i64, SqlString, SqlDecimal<15, 2>, i64, i32, SqlDecimal<15, 2>, SqlDecimal<15, 2>>;
+/// l_orderkey, l_linenumber, l_quantity, l_extendedprice, l_discount)`.
+pub(crate) type SoldViewRow = Tup9<
+    i64,
+    i64,
+    SqlString,
+    SqlDecimal<15, 2>,
+    i64,
+    i32,
+    SqlDecimal<15, 2>,
+    SqlDecimal<15, 2>,
+    SqlDecimal<4, 2>,
+>;
 
 pub(crate) fn sold_row(supply: &SupplyNode, line: &SoldLine, priced: &PricedPart) -> SoldViewRow {
-    Tup8(
+    Tup9(
         supply.0,
         supply.1,
         priced.0.clone(),
@@ -441,6 +464,7 @@ pub(crate) fn sold_row(supply: &SupplyNode, line: &SoldLine, priced: &PricedPart
         line.1,
         line.2,
         line.3,
+        line.4,
     )
 }
 
@@ -454,7 +478,7 @@ pub(crate) fn evaluate_v9(state: &State) -> BTreeMap<SoldViewRow, i64> {
             let of_supply =
                 |(of, line, _): &&(PartNode, LineRow, i64)| of == part && line.0 == supply.0;
             for (_, line, weight) in lines.iter().filter(of_supply) {
-                let row = Tup8(
+                let row = Tup9(
                     part.0,
                     supply.0,
                     columns.4.clone(),
@@ -463,6 +487,7 @@ pub(crate) fn evaluate_v9(state: &State) -> BTreeMap<SoldViewRow, i64> {
                     line.2,
                     line.6,
                     line.3,
+                    line.4,
                 );
                 rows.push((row, weight * supply_weight * part_weight));
             }

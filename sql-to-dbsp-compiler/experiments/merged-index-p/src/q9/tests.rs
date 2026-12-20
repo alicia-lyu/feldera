@@ -17,8 +17,9 @@ use crate::{
     mip_views::ViewSet,
     q20,
     test_support::{
-        consolidated, delta, difference, evaluate_v9, line, line_of, part, part_in, partsupp,
-        partsupp_at, run, sold_row, source, summed, tuples, SoldViewRow, SourceRow, SMALL_BOX,
+        consolidated, delta, difference, discounted_line_of, evaluate_v9, line, line_of, part,
+        part_in, partsupp, partsupp_at, run, sold_row, source, summed, tuples, SoldViewRow,
+        SourceRow, SMALL_BOX,
     },
 };
 
@@ -280,7 +281,7 @@ fn small_state() -> impl Strategy<Value = Vec<SourceRow>> {
     let choice = || proptest::option::of((any::<bool>(), any::<bool>()));
     let parts = proptest::collection::vec(choice(), 3);
     let supplies = proptest::collection::vec(choice(), 9);
-    let line = (0..3_i64, 0..3_i64, 1..3_i128);
+    let line = (0..3_i64, 0..3_i64, 1..3_i128, 4..6_i128);
     let lines = proptest::collection::vec(proptest::option::of(line), 8);
     (parts, supplies, lines).prop_map(|(parts, supplies, lines)| {
         let mut rows = Vec::new();
@@ -302,11 +303,11 @@ fn small_state() -> impl Strategy<Value = Vec<SourceRow>> {
             }
         }
         for (slot, line) in (0_i64..).zip(lines) {
-            if let Some((partkey, suppkey, quantity)) = line {
+            if let Some((partkey, suppkey, quantity, discount)) = line {
                 // Orderkeys fall as `slot` rises, so a later supplier's line can
                 // carry a smaller orderkey.
                 let path = (partkey, suppkey, 10 - slot / 2, (slot % 2) as i32);
-                rows.push(line_of(path, quantity * 100, 1));
+                rows.push(discounted_line_of(path, quantity * 100, discount, 1));
             }
         }
         rows

@@ -361,7 +361,7 @@ pub struct ViewChange {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefreshSummary {
     pub phase: &'static str,
-    /// The rows of the refresh's change: line items inserted or deleted.
+    /// The rows of the refresh's change: orders and line items inserted or deleted.
     pub rows: usize,
     /// The change of each view of this build, by its name.
     pub views: BTreeMap<String, ViewChange>,
@@ -371,7 +371,7 @@ pub struct RefreshSummary {
 #[derive(Clone, Debug)]
 pub struct RefreshReport {
     pub summary: RefreshSummary,
-    /// Finding RF2's line items in the base circuit's Lineitem; zero for RF1.
+    /// Finding RF2's orders and line items in the base circuit's tables; zero for RF1.
     pub discovery: Duration,
     pub timings: Timings,
     /// The refresh's wall time: discovery and every phase, but no
@@ -939,8 +939,9 @@ mod tests {
     /// part 5 has a complaint) and four orders; RF1 adds order 5, with a line item each of
     /// parts 1 and 2 and of absent part 9, all heavy enough to bring the parts'
     /// other lines into V17; RF2 deletes orders 1 and 5 and absent
-    /// order 7. Loading takes five transactions. The run is verified,
-    /// file-backed, and writes its report into `directory`.
+    /// order 7; and the same RF2 again finds none of them. Loading takes five
+    /// transactions. The run is verified, file-backed, and writes its report
+    /// into `directory`.
     fn small_run(directory: &Path) -> Config {
         let lines: String = [(1, 1, 1), (1, 2, 2), (2, 1, 1), (3, 1, 2), (4, 1, 1)]
             .into_iter()
@@ -983,7 +984,7 @@ mod tests {
                 directory,
                 "list.json",
                 r#"[{"rf1_orders": "orders.tbl.u1", "rf1_lines": "lineitem.tbl.u1"},
-                    {"rf2": "delete.1"}]"#,
+                    {"rf2": "delete.1"}, {"rf2": "delete.1"}]"#,
             )),
             batch: 4,
             storage_path: Some(directory.join("storage")),
@@ -1061,6 +1062,13 @@ mod tests {
                     phase: "rf2",
                     rows: 5 + 2,
                     views: changes([(0, 4, 3), (0, 5, 0), (0, 2, 2)]),
+                },
+                // RF2 left neither an order nor a line item in the base tables. No
+                // view would show an order that stayed there without its lines.
+                RefreshSummary {
+                    phase: "rf2",
+                    rows: 0,
+                    views: changes([(0, 0, 3), (0, 0, 0), (0, 0, 2)]),
                 },
             ]
         );
@@ -1163,7 +1171,7 @@ mod tests {
         // Every run of the reopened index is a file with a prefix filter. RF1's
         // absent part 9 lies inside the files' key range, so only the filter
         // can answer that seek. Untouched part 5 makes it a seek: the session
-        // steps through the whole groups of parts 1 and 2, which V17 requests.
+        // steps through the whole groups of parts 1 and 2, which V9 and V17 need.
         if cfg!(feature = "merged-index") {
             let reads = reports[0].session_reads.context("the session's reads")?;
             assert!(reads.run_reads.filtered_prefix_probes > 0, "{reads:?}");

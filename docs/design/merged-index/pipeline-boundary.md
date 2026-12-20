@@ -89,7 +89,7 @@ Q2's view on MI_P ([decisions.md](decisions.md#2026-12-20-q2-is-the-sixth-view-o
 - **The join with Supplier** is V5's: `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`.
 - **Nation and Region** are index nested loops, as in V5, with the guard below.
 
-Native joins Supplier with Partsupp first, then the nations with their regions, then Part, and keeps both inputs of each join.
+Native joins Supplier with Partsupp first, then the nations with their regions, then Part, and keeps both inputs of each join. As for V5, three of its traces answer only a change of Nation or Region, so size comparisons leave them out: Region by `r_regionkey`, Nation by `n_regionkey`, and `S ⋈ PS` by `s_nationkey`.
 
 ### V9: two partners that can change
 
@@ -101,7 +101,7 @@ Q9's view on MI_P ([decisions.md](decisions.md#2026-12-20-q9-is-the-seventh-view
 - **The order of the two** follows the appendix's table (O, S, N). The refreshes change Orders and never Supplier.
 - **Nation** is an index nested loop, as in V2.
 
-Native joins Orders with Lineitem, and Nation with Supplier, then those two on `suppkey`, and last `PS ⋈ P` on `(partkey, suppkey)`. It keeps both inputs of each join.
+Native joins Orders with Lineitem, and Nation with Supplier, then those two on `suppkey`, and last `PS ⋈ P` on `(partkey, suppkey)`. It keeps both inputs of each join. Supplier by `s_nationkey` answers only a change of Nation, so size comparisons leave it out.
 
 ### An unchanging partner needs no stored `W`
 

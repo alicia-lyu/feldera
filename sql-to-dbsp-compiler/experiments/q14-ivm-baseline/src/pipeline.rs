@@ -404,8 +404,9 @@ impl Pipeline {
     /// Runs `change` as one transaction of each circuit, base first, and
     /// returns the base circuit's net delta with the phases' times. With
     /// `stepped`, each circuit's transaction has a step for each table
-    /// (`Change::steps`); the view circuit takes the net delta in the same
-    /// steps.
+    /// (`Change::steps`). The native view circuit takes the net delta in the same
+    /// steps; the reconstructed one takes all of it, which one collection
+    /// prepared, in the first, and nothing in the rest.
     ///
     /// Refuses a change of Nation or Region once they, a supply or a line item have
     /// been loaded, before either circuit sees it, and in both modes, so that their

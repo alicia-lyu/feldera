@@ -30,7 +30,8 @@
 //! once the view transaction has committed. `collect` works in three steps:
 //!
 //! 1. [`capture`] reads `Dlt` once: the touched parts, each source's requests,
-//!    and the decoded entries of `Dlt` (the parts and the line items).
+//!    and the decoded entries of `Dlt` (the parts, the supplies and the line
+//!    items).
 //! 2. One scan session visits the touched parts' groups over `Old` and those
 //!    decoded entries. At each entry V17's and V9's hooks act, and then [`route`]
 //!    copies the entry to the readers that keep it.
