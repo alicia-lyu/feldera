@@ -71,9 +71,9 @@ The MI_P rows of the appendix, transcribed with no new claims:
 | Q19 | P, L | `L ⋈ P` at `partkey`: `P⁺` path, `L⁻` range | none |
 | Q20 | P, PS | `PS ⋈ P` at `partkey`: `P⁺` path, `PS⁻` range | none |
 
-Q14, Q19, and Q20 have one join each, so they are the smallest. They and Q17 are
+Q14, Q19, and Q20 have one join each, so they are the smallest. They, Q17, and Q16 are
 built (`merged-index-p/`, `q14-ivm-baseline/`). TPC-H's refreshes change only Orders and Lineitem, so they
-never change Q20's view. Q11 has no view; the appendix
+never change Q16's or Q20's view. Q11 has no view; the appendix
 serves it with a separate index on Partsupp.
 
 ## Steps, as COL was built
@@ -177,10 +177,12 @@ own decision log if it is driver-specific.
   subset of the views in both modes, and take the full set against the set without the view
   ([decisions.md](decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set), [mechanics](#mechanics) item 10,
   [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#measuring-one-views-cost)).
-- How an antijoin (Q16) reads the index. An aggregation on a key of the trie does so through
-  hook-built readers: `V4`'s `EXISTS` (decision of 2026-12-08), `V18`'s sum, and `V17`'s average.
-  Q16's antijoin is not built. The appendix's last section also proposes storing such
-  aggregates in the index, which turns their range reads into path reads.
+- How an antijoin on a key of the trie (Q21's) reads the index. An aggregation on such a key does
+  so through hook-built readers: `V4`'s `EXISTS` (decision of 2026-12-08), `V18`'s sum, and `V17`'s
+  average. Q16's antijoin does not raise the question: Supplier is outside the index, so it is stock
+  DBSP above a sort boundary ([pipeline-boundary.md](pipeline-boundary.md#v16-an-antijoin-above-the-boundary)).
+  The appendix's last section also proposes storing such aggregates in the index, which turns their
+  range reads into path reads.
 - Answered by Q14, Q19, and Q20: MI_P's one-join views use the generic readers and need no hook. Q17's
   average has one (`merged_index_p::q17`); Q9's second join is open. MI_P needs no side store, since each key is made of its own row's
   columns: a line item that arrives before its part folds under its partkey and joins nothing yet.

@@ -9,17 +9,27 @@
 //! V20 is V14 with Partsupp in the place of Lineitem. It reads the shared `P⁺`
 //! for the rows of `ΔPS` ([`SuppliesDriving`](crate::mip_deltas::SuppliesDriving))
 //! and `PS⁻` for those of `ΔP` ([`PartsDriving`](crate::mip_deltas::PartsDriving)).
+//!
+//! Q16's view starts with the same join, so the two views share it, with the union
+//! of their columns ([`SuppliedPart`]), as V3 and V10 share COL's chain
+//! (`docs/design/merged-index/view-sharing.md`). Each takes its own columns out of
+//! the join's change. V16's antijoin with Supplier and its count are stock DBSP above
+//! a sort boundary, so they are the circuit's, not this library's.
 
-use dbsp::{circuit::RootCircuit, DBData, OrdZSet, Stream};
+use dbsp::{circuit::RootCircuit, utils::Tup3, DBData, OrdZSet, Stream};
 
 use crate::{
     mip_deltas::{PartByPartkeyVector, PartColumns, PartNode, PartsuppByPartkeyVector, SupplyRow},
     mip_views::MipViews,
 };
 
-/// `V20 = PS ⋈ P` on `partkey`, with both historical operands read from the
-/// collected readers: `ΔV20 = ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP`. `join` builds a row of the
-/// view from a supply and its part.
+/// A row of `W = PS ⋈ P`, the pipeline of V20 and V16: the part, its supply, and
+/// the part's columns.
+pub type SuppliedPart = Tup3<PartNode, SupplyRow, PartColumns>;
+
+/// `W = PS ⋈ P` on `partkey`, with both historical operands read from the
+/// collected readers: `ΔW = ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP`. `join` builds a row from a
+/// supply and its part.
 pub fn join_supplies_parts<F, OV>(
     supplies: &Stream<RootCircuit, PartsuppByPartkeyVector>,
     parts: &Stream<RootCircuit, PartByPartkeyVector>,
@@ -36,12 +46,12 @@ where
         move |delta| {
             state
                 .parts_after(delta)
-                .expect("Q20 P+ reconstruction failed")
+                .expect("P+ reconstruction failed for the supplies")
         },
         move |delta| {
             before
                 .supplies_before(delta)
-                .expect("Q20 PS- reconstruction failed")
+                .expect("PS- reconstruction failed")
         },
         join,
     )

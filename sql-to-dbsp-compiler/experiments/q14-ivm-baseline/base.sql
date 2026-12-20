@@ -1,8 +1,9 @@
--- Base circuit: the three MI_P tables with primary keys and no view. The driver applies each
+-- Base circuit: the base tables with primary keys and no view. The driver applies each
 -- transaction here first, so the primary-key input maps hold the base relations and their
 -- net delta is what the view circuit (views/) and the merged index receive. Compile with
--- --alltables, because no view reads the tables. The columns are those of
--- ../merged-index-p/schema.sql.
+-- --alltables, because no view reads the tables. The first three tables are MI_P's, with the columns
+-- of ../merged-index-p/schema.sql. Supplier lies outside the index and carries every dbgen column, as
+-- the tables outside COL do in ../col-ivm/base.sql.
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL PRIMARY KEY,
     p_name VARCHAR NOT NULL,
@@ -31,4 +32,14 @@ CREATE TABLE Lineitem (
     l_shipinstruct VARCHAR NOT NULL,
     l_shipmode VARCHAR NOT NULL,
     PRIMARY KEY (l_orderkey, l_linenumber)
+);
+
+CREATE TABLE Supplier (
+    s_suppkey BIGINT NOT NULL PRIMARY KEY,
+    s_name VARCHAR NOT NULL,
+    s_address VARCHAR NOT NULL,
+    s_nationkey BIGINT NOT NULL,
+    s_phone VARCHAR NOT NULL,
+    s_acctbal DECIMAL(15, 2) NOT NULL,
+    s_comment VARCHAR NOT NULL
 );

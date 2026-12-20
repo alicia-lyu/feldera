@@ -1,9 +1,9 @@
 //! The driver's inputs: dbgen's base files, loaded in transactions of a
 //! bounded size, and the refreshes, read into memory before any of them runs.
 //!
-//! Q14's tables are Part, Partsupp, and Lineitem, so TPC-H's refreshes reach
-//! it only through Lineitem: RF1 inserts the line items of `lineitem.tbl.uN`,
-//! and RF2 deletes every line item of the orders that `delete.N` names.
+//! The views read no Orders table, so TPC-H's refreshes reach them only through
+//! Lineitem: RF1 inserts the line items of `lineitem.tbl.uN`, and RF2 deletes
+//! every line item of the orders that `delete.N` names.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -13,19 +13,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::data::{delete_order_key, Change, Line, Part, Partsupp};
+use crate::data::{delete_order_key, Change, Line, Part, Partsupp, Supplier};
 
 /// dbgen's base files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BaseFiles {
+    pub supplier: PathBuf,
     pub part: PathBuf,
     pub partsupp: PathBuf,
     pub lineitem: PathBuf,
 }
 
-/// Loads the base files in transactions of at most `batch` rows: the parts,
-/// then the Partsupp rows, then the line items. MI_P needs no owner for a row,
+/// Loads the base files in transactions of at most `batch` rows: the suppliers,
+/// the parts, the Partsupp rows, then the line items. MI_P needs no owner for a row,
 /// so a transaction may cut anywhere. Returns the number of rows.
 pub fn load(
     files: &BaseFiles,
@@ -41,6 +42,9 @@ pub fn load(
         rows: 0,
         transact,
     };
+    loader.file(&files.supplier, Supplier::from_tbl, |change| {
+        &mut change.suppliers
+    })?;
     loader.file(&files.part, Part::from_tbl, |change| &mut change.parts)?;
     loader.file(&files.partsupp, Partsupp::from_tbl, |change| {
         &mut change.partsupps
@@ -111,7 +115,7 @@ fn rows<T>(path: &Path, parse: impl Fn(&str) -> Result<T>) -> Result<Vec<T>> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshItem {
-    /// RF1's orders. Q14 has no Orders table, so the driver does not read it.
+    /// RF1's orders. No view reads Orders, so the driver does not read it.
     #[serde(default, rename = "rf1_orders")]
     _rf1_orders: Option<PathBuf>,
     rf1_lines: Option<PathBuf>,
@@ -163,6 +167,7 @@ pub fn read_refreshes(path: &Path) -> Result<Vec<Refresh>> {
 mod tests {
     use super::*;
 
+    const SUPPLIER: &str = "10|n|a|1|p|1.00|x|\n";
     const PART: &str = "1|n|m|b|TYPE A|1|c|1.00|x|\n2|n|m|b|TYPE B|1|c|1.00|x|\n";
     const PARTSUPP: &str = "1|10|5|1.00|x|\n2|10|5|1.00|x|\n";
 
@@ -179,6 +184,7 @@ mod tests {
     fn base_files(directory: &Path) -> BaseFiles {
         let lines: String = (1..=3).map(|order| line(order, 1, order % 2 + 1)).collect();
         BaseFiles {
+            supplier: write(directory, "supplier.tbl", SUPPLIER),
             part: write(directory, "part.tbl", PART),
             partsupp: write(directory, "partsupp.tbl", PARTSUPP),
             lineitem: write(directory, "lineitem.tbl", &lines),
@@ -193,14 +199,16 @@ mod tests {
             transactions.push(change);
             Ok(())
         })?;
-        assert_eq!(rows, 7);
+        assert_eq!(rows, 8);
         assert_eq!(
             transactions.iter().map(Change::len).collect::<Vec<_>>(),
-            [3, 3, 1]
+            [3, 3, 2]
         );
-        // The second transaction holds the last Partsupp row and two line items.
-        assert_eq!(transactions[1].partsupps.len(), 1);
-        assert_eq!(transactions[1].lines.len(), 2);
+        // The first transaction holds the supplier and the parts, the second the
+        // Partsupp rows and a line item.
+        assert_eq!(transactions[0].suppliers.len(), 1);
+        assert_eq!(transactions[1].partsupps.len(), 2);
+        assert_eq!(transactions[1].lines.len(), 1);
         assert!(load(&base_files(directory.path()), 0, |_| Ok(())).is_err());
         Ok(())
     }

@@ -12,7 +12,7 @@ use dbsp::trace::merged_index::Pass;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
-use crate::data::{Change, Line, Part, Partsupp, Reference};
+use crate::data::{Change, Line, Part, Partsupp, Reference, Supplier};
 use crate::pipeline::Pipeline;
 use crate::views;
 
@@ -37,6 +37,29 @@ fn packed_part(key: i64, part_type: &str, container: &str, size: i32) -> Part {
         ..part(key, part_type)
     }
 }
+
+/// A part of `brand`; two parts of one brand and type are in one group of V16.
+fn branded_part(key: i64, part_type: &str, brand: &str) -> Part {
+    Part {
+        brand: brand.into(),
+        ..part(key, part_type)
+    }
+}
+
+fn supplier(key: i64, comment: &str) -> Supplier {
+    Supplier {
+        key,
+        name: format!("Supplier#{key}"),
+        address: "address".into(),
+        nation_key: 1,
+        phone: "phone".into(),
+        balance_cents: 100,
+        comment: comment.into(),
+    }
+}
+
+/// A comment that V16 looks for.
+const COMPLAINTS: &str = "loud Customer, many Complaints";
 
 fn partsupp(part_key: i64, supplier_key: i64, available: i32) -> Partsupp {
     Partsupp {
@@ -88,7 +111,7 @@ fn deleted<T>(rows: impl IntoIterator<Item = T>) -> Vec<(T, bool)> {
 }
 
 /// One transaction of a transcript: its name, its change, and whether the
-/// circuits run it in three steps.
+/// circuits run it in a step for each table.
 type Fixture = (&'static str, Change, bool);
 
 /// Every kind of general change, each in its own transaction. An insertion of
@@ -99,6 +122,8 @@ fn general_fixtures() -> Vec<Fixture> {
             "load",
             Change {
                 parts: inserted([part(1, "A"), part(2, "B"), part(3, "C"), part(4, "D")]),
+                // No supplier exists yet, so none has a complaint.
+                suppliers: Vec::new(),
                 partsupps: inserted([
                     partsupp(1, 10, 5),
                     partsupp(1, 20, 5),
@@ -333,6 +358,92 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             false,
         ),
+        // The rest only V16 tells apart. Suppliers arrive for supplies that wait:
+        // 10 supplies parts 1 and 3, and 20 and 30 have complaints.
+        (
+            "suppliers-arrive-some-with-complaints",
+            Change {
+                suppliers: inserted([
+                    supplier(10, "Complaints about a Customer"),
+                    supplier(20, COMPLAINTS),
+                    supplier(30, COMPLAINTS),
+                ]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Parts 20 and 21 are one group. Supplier 10 supplies both and counts
+        // once, 30 does not count, and 40 does not exist.
+        (
+            "two-parts-of-a-group",
+            Change {
+                parts: inserted([branded_part(20, "T", "B"), branded_part(21, "T", "B")]),
+                partsupps: inserted([
+                    partsupp(20, 10, 1),
+                    partsupp(20, 30, 1),
+                    partsupp(21, 10, 1),
+                    partsupp(21, 40, 1),
+                ]),
+                ..Change::default()
+            },
+            true,
+        ),
+        // One of supplier 10's two supplies goes, so it still counts; 30's
+        // complaint is withdrawn, so it counts; and 40 arrives with one.
+        (
+            "complaints-come-and-go",
+            Change {
+                suppliers: inserted([
+                    supplier(30, "quiet Customer"),
+                    supplier(40, COMPLAINTS),
+                    supplier(10, "another comment without one"),
+                ]),
+                partsupps: deleted([partsupp(20, 10, 1)]),
+                ..Change::default()
+            },
+            true,
+        ),
+        // Every table of V16 changes at once. Supplier 40 goes, and its supply
+        // counts again; 30 complains while it gains a supply; 50 arrives with a
+        // complaint and a supply; and part 20 leaves the group.
+        (
+            "suppliers-supplies-and-a-part-change-at-once",
+            Change {
+                suppliers: [
+                    (supplier(40, COMPLAINTS), false),
+                    (supplier(30, COMPLAINTS), true),
+                    (supplier(50, COMPLAINTS), true),
+                ]
+                .into(),
+                parts: inserted([branded_part(20, "U", "B")]),
+                partsupps: inserted([
+                    partsupp(21, 30, 1),
+                    partsupp(21, 50, 1),
+                    partsupp(20, 10, 1),
+                ]),
+                ..Change::default()
+            },
+            true,
+        ),
+        // Only Supplier changes. Both complaints are withdrawn, so each group with
+        // a supply of 30 or 50 gains a supplier; then part 20's group loses both of
+        // its suppliers, and so its row.
+        (
+            "suppliers-only",
+            Change {
+                suppliers: inserted([supplier(30, "quiet"), supplier(50, "quiet")]),
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "a-group-loses-its-last-supplier",
+            Change {
+                suppliers: inserted([supplier(30, COMPLAINTS), supplier(10, COMPLAINTS)]),
+                ..Change::default()
+            },
+            false,
+        ),
     ]
 }
 
@@ -510,6 +621,7 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
     let mut pipeline = Pipeline::new(config())?;
     pipeline.transact(
         Change {
+            suppliers: inserted([supplier(10, "old"), supplier(20, "gone")]),
             parts: inserted([part(1, "A")]),
             lines: inserted([line(100, 1, 1, 10)]),
             ..Change::default()
@@ -519,6 +631,11 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
     let net_delta = pipeline
         .transact(
             Change {
+                suppliers: [
+                    (supplier(10, "new"), true),
+                    (supplier(20, "any text"), false),
+                ]
+                .into(),
                 parts: inserted([part(1, "B")]),
                 lines: deleted([Line {
                     // A deletion by key: the other columns do not matter.
@@ -531,6 +648,16 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
             false,
         )?
         .net_delta;
+    let mut suppliers = net_delta.suppliers;
+    suppliers.sort();
+    assert_eq!(
+        suppliers,
+        [
+            (supplier(10, "new"), true),
+            (supplier(10, "old"), false),
+            (supplier(20, "gone"), false),
+        ]
+    );
     let mut parts = net_delta.parts;
     parts.sort();
     assert_eq!(parts, [(part(1, "A"), false), (part(1, "B"), true)]);
@@ -555,11 +682,13 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
     Ok(())
 }
 
-/// One random state of small tables: 4 parts (each absent or of 2 types, and
-/// within or past V19's largest size), Partsupp rows over 2 suppliers, and 6
-/// line items, each absent or on a random part and supplier, by air or by truck,
-/// and light or heavy.
+/// One random state of small tables: 2 suppliers, each absent or with a comment
+/// that V16 looks for or not; 4 parts (each absent or of 2 types, and within or
+/// past V19's largest size), all of one brand, so that they share groups of V16;
+/// Partsupp rows over the 2 suppliers; and 6 line items, each absent or on a random
+/// part and supplier, by air or by truck, and light or heavy.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
+    let suppliers = prop::collection::vec(prop::option::of(any::<bool>()), 2);
     let parts = prop::collection::vec(prop::option::of((0..2usize, 5..=6i32)), 4);
     let partsupps = prop::collection::vec(prop::option::of(0..2i32), 8);
     let line_slot = (
@@ -569,12 +698,22 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
         prop::sample::select(vec![1, 9, 50]),
     );
     let lines = prop::collection::vec(prop::option::of(line_slot), 6);
-    (parts, partsupps, lines).prop_map(|(parts, partsupps, lines)| {
+    let tables = (suppliers, parts, partsupps, lines);
+    tables.prop_map(|(suppliers, parts, partsupps, lines)| {
         let mut state = Reference::default();
         let mut change = Change::default();
+        for (key, complains) in suppliers.into_iter().enumerate() {
+            if let Some(complains) = complains {
+                let comment = if complains { COMPLAINTS } else { "quiet" };
+                change.suppliers.push((supplier(key as i64, comment), true));
+            }
+        }
         for (key, part_type) in parts.into_iter().enumerate() {
             if let Some((part_type, size)) = part_type {
-                let part = packed_part(key as i64, ["A", "B"][part_type], "SM BOX", size);
+                let part = Part {
+                    size,
+                    ..branded_part(key as i64, ["A", "B"][part_type], "Brand#1")
+                };
                 change.parts.push((part, true));
             }
         }
@@ -622,6 +761,7 @@ fn change_between(before: &Reference, after: &Reference) -> Change {
         upserts.chain(deletions).collect()
     }
     Change {
+        suppliers: rows(&before.suppliers, &after.suppliers),
         parts: rows(&before.parts, &after.parts),
         partsupps: rows(&before.partsupps, &after.partsupps),
         lines: rows(&before.lines, &after.lines),
@@ -632,7 +772,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
     /// Random sequences of table states: each transaction is the general
-    /// change between two of them, in one step or three.
+    /// change between two of them, in one step or in one for each table.
     #[test]
     fn random_general_changes_match_the_reference(
         states in prop::collection::vec(arbitrary_state(), 1..6),

@@ -37,10 +37,13 @@ use crate::views;
 use crate::workload::{self, BaseFiles, Refresh};
 
 const USAGE: &str = "usage: q14-ivm-baseline \
-    [--part FILE --partsupp FILE --lineitem FILE | --from-image DIR] \
+    [--supplier FILE --part FILE --partsupp FILE --lineitem FILE | --from-image DIR] \
     [--refresh-list FILE | --write-image DIR] [--batch ROWS] [--storage-path DIR] \
     [--cache-bytes BYTES] [--memory-target-bytes BYTES] [--session-pass seek|step] \
     [--front-code-byte-keys] [--elide-value-headers] [--report FILE] [--no-verify]";
+
+/// The flags that name the base files, which go together.
+const BASE_FLAGS: [&str; 4] = ["--supplier", "--part", "--partsupp", "--lineitem"];
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -78,7 +81,7 @@ pub struct Config {
 
 impl Config {
     pub fn from_args(arguments: impl IntoIterator<Item = String>) -> Result<Self> {
-        let (mut part, mut partsupp, mut lineitem) = (None, None, None);
+        let mut base: [Option<PathBuf>; BASE_FLAGS.len()] = Default::default();
         let mut config = Self {
             base: None,
             refresh_list: None,
@@ -104,30 +107,30 @@ impl Config {
                     let value = arguments
                         .next()
                         .with_context(|| format!("{flag} needs a value\n{USAGE}"))?;
-                    config.set(&flag, value, [&mut part, &mut partsupp, &mut lineitem])?;
+                    match BASE_FLAGS.iter().position(|base| *base == flag) {
+                        Some(table) => base[table] = Some(value.into()),
+                        None => config.set(&flag, value)?,
+                    }
                 }
             }
         }
-        config.base = match (part, partsupp, lineitem) {
-            (Some(part), Some(partsupp), Some(lineitem)) => Some(BaseFiles {
+        config.base = match base {
+            [Some(supplier), Some(part), Some(partsupp), Some(lineitem)] => Some(BaseFiles {
+                supplier,
                 part,
                 partsupp,
                 lineitem,
             }),
-            (None, None, None) => None,
-            _ => bail!("--part, --partsupp and --lineitem go together\n{USAGE}"),
+            [None, None, None, None] => None,
+            _ => bail!("{} go together\n{USAGE}", BASE_FLAGS.join(", ")),
         };
         config.check()?;
         Ok(config)
     }
 
-    /// Sets the value of `flag`; `base` holds the three base files' slots.
-    fn set(&mut self, flag: &str, value: String, base: [&mut Option<PathBuf>; 3]) -> Result<()> {
-        let [part, partsupp, lineitem] = base;
+    /// Sets the value of `flag`, which names no base file.
+    fn set(&mut self, flag: &str, value: String) -> Result<()> {
         match flag {
-            "--part" => *part = Some(value.into()),
-            "--partsupp" => *partsupp = Some(value.into()),
-            "--lineitem" => *lineitem = Some(value.into()),
             "--refresh-list" => self.refresh_list = Some(value.into()),
             "--batch" => self.batch = value.parse().context("--batch")?,
             "--storage-path" => self.storage_path = Some(value.into()),
@@ -278,7 +281,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 4;
+    const FORMAT: u32 = 5;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -830,8 +833,8 @@ mod tests {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
-    const BASE: &str = "--part p --partsupp ps --lineitem l";
-    const REQUIRED: &str = "--part p --partsupp ps --lineitem l --refresh-list r";
+    const BASE: &str = "--supplier s --part p --partsupp ps --lineitem l";
+    const REQUIRED: &str = "--supplier s --part p --partsupp ps --lineitem l --refresh-list r";
 
     #[test]
     fn the_command_line_takes_the_files_and_checks_the_numbers() -> Result<()> {
@@ -855,7 +858,7 @@ mod tests {
 
         for bad in [
             BASE,
-            "--part p --lineitem l --refresh-list r",
+            "--supplier s --part p --lineitem l --refresh-list r",
             &format!("{REQUIRED} --batch 0"),
             &format!("{REQUIRED} --batch"),
             &format!("{REQUIRED} --storage-path s --cache-bytes 1000"),
@@ -909,10 +912,11 @@ mod tests {
     }
 
     /// Four parts (parts 5 and 12 have no line items; only part 1 passes V19's
-    /// predicate) and four orders; RF1 adds order 5, with a line item each of
+    /// predicate; V16's groups are those of parts 1 and 2, since the one supplier of
+    /// part 5 has a complaint) and four orders; RF1 adds order 5, with a line item each of
     /// parts 1 and 2 and of absent part 9, all heavy enough to bring the parts'
     /// other lines into V17; RF2 deletes orders 1 and 5 and absent
-    /// order 7. Loading takes three transactions. The run is verified,
+    /// order 7. Loading takes four transactions. The run is verified,
     /// file-backed, and writes its report into `directory`.
     fn small_run(directory: &Path) -> Config {
         let lines: String = [(1, 1, 1), (1, 2, 2), (2, 1, 1), (3, 1, 2), (4, 1, 1)]
@@ -927,6 +931,11 @@ mod tests {
         write(directory, "delete.1", "1|\n5|\n7|\n");
         Config {
             base: Some(BaseFiles {
+                supplier: write(
+                    directory,
+                    "supplier.tbl",
+                    "10|n|a|1|p|1.00|fine|\n20|n|a|1|p|1.00|Customer Complaints|\n",
+                ),
                 part: write(
                     directory,
                     "part.tbl",
@@ -935,7 +944,7 @@ mod tests {
                 partsupp: write(
                     directory,
                     "partsupp.tbl",
-                    "1|10|5|1.00|x|\n2|10|5|1.00|x|\n",
+                    "1|10|5|1.00|x|\n2|10|5|1.00|x|\n5|20|5|1.00|x|\n",
                 ),
                 lineitem: write(directory, "lineitem.tbl", &lines),
             }),
@@ -966,12 +975,13 @@ mod tests {
     }
 
     /// The changes `(inserted, deleted, rows)` of V14, V17 and V19, without a view
-    /// that this build leaves out. V20 keeps the two supplies that were loaded:
-    /// TPC-H's refreshes change neither of its tables.
+    /// that this build leaves out. V16 keeps the two groups and V20 the three
+    /// supplies that were loaded: TPC-H's refreshes change none of their tables.
     fn changes([v14, v17, v19]: [(i64, i64, i64); 3]) -> BTreeMap<String, ViewChange> {
-        let v20 = (0, 0, 2);
+        let (v16, v20) = ((0, 0, 2), (0, 0, 3));
         [
             (View::V14, v14),
+            (View::V16, v16),
             (View::V17, v17),
             (View::V19, v19),
             (View::V20, v20),
@@ -1044,7 +1054,7 @@ mod tests {
                 View::V14 => 4,
                 View::V17 => 5,
                 View::V19 => 2,
-                View::V20 => 0,
+                View::V16 | View::V20 => 0,
             };
             assert_eq!(
                 written["refreshes"][1]["views"][view.name()]["deleted"],

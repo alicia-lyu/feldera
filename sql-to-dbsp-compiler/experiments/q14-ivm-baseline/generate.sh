@@ -19,7 +19,7 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
   export PATH="${JAVA_HOME}/bin:${PATH}"
 fi
 
-all_views="V14,V17,V19,V20"
+all_views="V14,V16,V17,V19,V20"
 views="${all_views}"
 if [[ "$#" -eq 2 && "$1" == "--views" ]]; then
   views="$2"

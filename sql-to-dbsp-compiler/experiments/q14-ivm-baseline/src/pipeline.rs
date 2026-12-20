@@ -4,12 +4,13 @@
 //! primary-key input maps, and commits. Its net delta then goes to the view
 //! side:
 //!
-//! * Native: the net delta's Part and Lineitem rows go to the generated view
-//!   circuit's keyless tables, whole rows for deletions.
+//! * Native: the net delta's rows go to the generated view circuit's keyless
+//!   tables, whole rows for deletions.
 //! * Reconstructed (`merged-index`): the net delta is folded into the index's
 //!   `Dlt` and appended (base maintenance); `MipViews` publishes `Old` and
 //!   `Dlt`, collects once, and hands the driving deltas to the hand-written
-//!   circuit's input handles.
+//!   circuit's input handles. The changes of Supplier, which is outside the
+//!   index, go to their own input handle.
 //!
 //! A pipeline can be checkpointed into an image and reopened from it, the
 //! merged index included (`write_checkpoint`, `reopen`), and can evict the
@@ -28,6 +29,8 @@ use dbsp::circuit::checkpointer::Checkpointer;
 #[cfg(feature = "merged-index")]
 use dbsp::trace::merged_index::Pass;
 use dbsp::trace::merged_index::SessionReads;
+#[cfg(feature = "merged-index")]
+use dbsp::utils::Tup1;
 use dbsp::{
     circuit::{CircuitConfig, CircuitConstructor},
     dynamic::Erase,
@@ -42,16 +45,20 @@ use feldera_types::program_schema::SqlIdentifier;
 #[cfg(feature = "merged-index")]
 use merged_index_p::mip_views::{MipViews, NamedReaderCounts};
 #[cfg(feature = "merged-index")]
+use q14_trie_view_circuit::off_trie::{OffTrieDeltas, SupplierVector};
+#[cfg(feature = "merged-index")]
 use serde_json::json;
 use serde_json::Value;
 
-use crate::data::{Change, Line, Part, Partsupp, Row, V14Row, V17Row, V19Row, V20Row, ViewRows};
+use crate::data::{
+    Change, Line, Part, Partsupp, Row, Supplier, V14Row, V16Row, V17Row, V19Row, V20Row, ViewRows,
+};
 #[cfg(feature = "merged-index")]
 use crate::index::{index_rows, ManualIndex};
 use crate::views::{names, View};
 
 /// The base tables, by their catalog names.
-const BASE_TABLES: [&str; 3] = ["PART", "PARTSUPP", "LINEITEM"];
+const BASE_TABLES: [&str; 4] = ["SUPPLIER", "PART", "PARTSUPP", "LINEITEM"];
 
 /// How a deletion names its row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +74,7 @@ enum DeleteStyle {
 /// no input for a table that no view of the build reads: the compiler leaves it
 /// out, and the table's changes go nowhere.
 struct Inputs {
+    suppliers: Option<Box<dyn DeCollectionStream>>,
     parts: Option<Box<dyn DeCollectionStream>>,
     partsupps: Option<Box<dyn DeCollectionStream>>,
     lines: Option<Box<dyn DeCollectionStream>>,
@@ -86,6 +94,7 @@ impl Inputs {
             }
         };
         Ok(Self {
+            suppliers: input("SUPPLIER")?,
             parts: input("PART")?,
             partsupps: input("PARTSUPP")?,
             lines: input("LINEITEM")?,
@@ -95,6 +104,7 @@ impl Inputs {
 
     /// Queues `change` for the circuit's next step.
     fn push(&mut self, change: &Change) -> Result<()> {
+        submit(&mut self.suppliers, &change.suppliers, self.deletes)?;
         submit(&mut self.parts, &change.parts, self.deletes)?;
         submit(&mut self.partsupps, &change.partsupps, self.deletes)?;
         submit(&mut self.lines, &change.lines, self.deletes)
@@ -167,7 +177,8 @@ pub struct Timings {
     pub forward: Duration,
     /// Preparing the view circuit's transaction delta. Native: converting the
     /// net delta into the input rows. Reconstructed: building the driving
-    /// deltas from `Dlt` and handing them to the input handles. The two
+    /// deltas from `Dlt`, and the batches of the tables outside the index from
+    /// the net delta, and handing both to the input handles. The two
     /// operations differ, so the report shows this beside `ivm`.
     pub delta: Duration,
     /// The view circuit's transaction, apart from `delta`. Reconstructed, it
@@ -372,7 +383,7 @@ impl Pipeline {
 
     /// Runs `change` as one transaction of each circuit, base first, and
     /// returns the base circuit's net delta with the phases' times. With
-    /// `stepped`, each circuit's transaction has three steps
+    /// `stepped`, each circuit's transaction has a step for each table
     /// (`Change::steps`); the view circuit takes the net delta in the same
     /// steps.
     pub fn transact(&mut self, change: Change, stepped: bool) -> Result<Committed> {
@@ -493,7 +504,8 @@ impl Pipeline {
             .elapsed()
             .saturating_sub(collection.delta_preparation);
         let started = Instant::now();
-        self.view_inputs.set(collection.driving);
+        self.view_inputs
+            .set(collection.driving, off_trie_deltas(net_delta));
         timings.delta = collection.delta_preparation + started.elapsed();
 
         // The inputs are already set: each step pushes nothing.
@@ -519,6 +531,7 @@ impl Pipeline {
     /// deletion of the old row and an insertion of the new one.
     fn net_delta(&self) -> Result<Change> {
         Ok(Change {
+            suppliers: self.delta_rows("SUPPLIER", Supplier::parse)?,
             parts: self.delta_rows("PART", Part::parse)?,
             partsupps: self.delta_rows("PARTSUPP", Partsupp::parse)?,
             lines: self.delta_rows("LINEITEM", Line::parse)?,
@@ -581,6 +594,7 @@ impl Pipeline {
     pub fn view_output(&self) -> Result<(ViewRows, ViewRows)> {
         let rows = ViewRows {
             v14: self.view_rows(View::V14, V14Row::parse)?,
+            v16: self.view_rows(View::V16, V16Row::parse)?,
             v17: self.view_rows(View::V17, V17Row::parse)?,
             v19: self.view_rows(View::V19, V19Row::parse)?,
             v20: self.view_rows(View::V20, V20Row::parse)?,
@@ -593,6 +607,7 @@ impl Pipeline {
     pub fn view_delta(&self) -> Result<ViewRows> {
         Ok(ViewRows {
             v14: self.view_changes(View::V14, V14Row::parse)?,
+            v16: self.view_changes(View::V16, V16Row::parse)?,
             v17: self.view_changes(View::V17, V17Row::parse)?,
             v19: self.view_changes(View::V19, V19Row::parse)?,
             v20: self.view_changes(View::V20, V20Row::parse)?,
@@ -634,6 +649,24 @@ impl Pipeline {
         self.view_catalog
             .output_handles(&SqlIdentifier::from(view.name()))
             .with_context(|| format!("missing {} output", view.name()))
+    }
+}
+
+/// The net delta's rows of the tables outside the index, as the hand-written
+/// circuit takes them.
+#[cfg(feature = "merged-index")]
+fn off_trie_deltas(net_delta: &Change) -> OffTrieDeltas {
+    let weight = |insert: bool| if insert { 1 } else { -1 };
+    let suppliers = net_delta
+        .suppliers
+        .iter()
+        .map(|(supplier, insert)| {
+            let columns = Tup1::new(supplier.comment.as_str().into());
+            Tup2(Tup2(Tup1::new(supplier.key), columns), weight(*insert))
+        })
+        .collect();
+    OffTrieDeltas {
+        suppliers: SupplierVector::from_tuples((), suppliers),
     }
 }
 
