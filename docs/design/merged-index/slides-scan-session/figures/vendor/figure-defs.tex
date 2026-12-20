@@ -1,0 +1,630 @@
+% Copied on 2026-12-10 from ~/Local/merged_index_vldb2026_slides/figures/deck/figure-defs.tex
+% (the write-up key-trie-merged-index-order.tex and its decks), unchanged, so the deck builds
+% without the sibling checkout. Refresh by copying again; deck-local additions go in col-trees.tex.
+% Static definitions shared by the deck (slides.tex) and the companion
+% write-up (docs/key-trie-merged-index-order.tex), so that deck-local figures
+% compile in both. Beamer-only overlay machinery stays in beamer-defs.tex;
+% static stand-ins for its TikZ overlay styles are below.
+
+% Theme colors used by figures; \providecolor keeps the theme's values in the
+% deck and supplies the same ones elsewhere.
+\providecolor{vldbred}{HTML}{B0282E}
+\providecolor{inkgray}{HTML}{333333}
+\providecolor{softgray}{HTML}{8A8A8A}
+
+% Record types: the fills of the paper's merged-index B-tree figure
+% (btree_interleaved_COL). Use them whenever a figure illustrates record types.
+\colorlet{custrec}{gray!40}
+\colorlet{ordrec}{blue!30}
+\colorlet{linerec}{orange!40}
+% Invoice, not in the paper's figure: the teal of the write-up's record strip.
+\colorlet{invrec}{teal!25}
+
+% Color-linked highlights: a highlighted keyword and the part of a figure it
+% explains share one background color. These neutral highlighter colors avoid
+% both the record-type colors above and the four approaches' colors.
+\colorlet{hlA}{yellow!50}
+\colorlet{hlB}{magenta!20}
+\colorlet{hlC}{lime!45}
+
+% Row hooks of figures/deck/fdb_comparison.tex, static here; the advisor deck
+% redefines them in its frame to reveal the rows step by step.
+\newcommand{\fdbshared}[1]{#1}
+\newcommand{\fdbstep}[2]{#2}
+% \fdbrepeat{color}{value}: a repeated value of the flat FDB result
+% (figures/deck/fdb_flat_result.tex), on a highlighter background.
+\newcommand{\fdbrepeat}[2]{{\setlength{\fboxsep}{0pt}\colorbox{#1}{\strut #2}}}
+
+% Notation: a specific record is lowercase (\rec{c_5}); a key value, and
+% whatever is indexed by it (instance-tree node, path, sort range), is
+% uppercase (\kval{C_5}). Both are plain math, so they differ only in case.
+\newcommand{\rec}[1]{\ensuremath{#1}}
+\newcommand{\kval}[1]{\ensuremath{#1}}
+% \lnkey{L_7}{1}: a line item's key value, its linenumber. By default the
+% named value \kval{L_7}; with \linenumberkeystrue (the prelim deck), the
+% plain linenumber within its order, hash-prefixed (#1), so it never reads
+% as a name like O_3.
+\newif\iflinenumberkeys
+\newcommand{\lnkey}[2]{\iflinenumberkeys\ensuremath{\##2}\else\kval{#1}\fi}
+% A variable for a key-trie node (a key) is bold upright (\tnode{k}, \tnode{k}'); whole
+% trees are calligraphic ($\mathcal{K}$ key trie, $\mathcal{I}$ instance tree).
+\newcommand{\tnode}[1]{\ensuremath{\mathbf{#1}}}
+% An instance node is a hatted key, \ihat{k}_a: key k at values a; examples
+% write it as the equation (k = a). \IS{R}: the participating stream (or
+% index) on relation R, blackboard I so that I stays free for a table letter;
+% \ISrel{Customer}: the same on a relation named in full, upright, in text or math.
+\newcommand{\ihat}[1]{\hat{\tnode{#1}}}
+\newcommand{\IS}[1]{\mathbb{I}_{#1}}
+\newcommand{\ISrel}[1]{\ensuremath{\IS{\text{#1}}}}
+
+% One field of a folded key, colored like the record figure (records_interleaved_COL).
+% Value boxes are wider than tag bytes: an encoded value spans several bytes.
+\newcommand{\tagbyte}[1]{\colorbox{red!20}{\strut\texttt{#1}}}
+\newcommand{\valbytes}[1]{\fcolorbox{softgray}{white}{\strut\makebox[3em]{$#1$}}}
+\newcommand{\idxbyte}[1]{\colorbox{black}{\strut\textcolor{white}{\texttt{#1}}}}
+
+% Spacing of figures/deck/key_trie.tex: the offset of each branch child from
+% the right side of custkey, and the gap from orderkey to linenumber. A view
+% widens them with \pgfkeys{/trie/branch x=...} before \input.
+\pgfkeys{/trie/.is family, /trie,
+  branch x/.initial=1.9, branch y/.initial=0.55, chain gap/.initial=0.9cm}
+
+% Nodes of a key-trie drawing: a key node, and an index at the node of its
+% full key. Shared by figures/deck/key_trie.tex (C-O-L with Invoice) and
+% figures/deck/key_trie_part.tex (P-PS-L).
+\tikzset{
+  trie keynode/.style={draw=softgray, rounded corners=2pt, font=\ttfamily, inner sep=4pt, fill=white},
+  trie stream/.style={font=\footnotesize, text=inkgray, inner sep=2pt, rounded corners=2pt},
+}
+
+% Static overlays: a deck figure drawn with beamer overlay specs renders one
+% fixed step outside beamer. \staticoverlaystep is that step (default: past
+% every step, so `<n->` holds and `<-n>` fails); beamer-defs.tex replaces the
+% styles below with real overlays. \staticoverlayif{spec}{true}{false} tests a
+% spec such as `1,3-`, `-2`, or `4` against the step.
+\providecommand{\staticoverlaystep}{1000}
+\ExplSyntaxOn
+\bool_new:N \l__staticoverlay_on_bool
+\cs_new_protected:Npn \staticoverlayif #1#2#3
+  {
+    \bool_set_false:N \l__staticoverlay_on_bool
+    \clist_map_inline:nn {#1} { \__staticoverlay_item:n {##1} }
+    \bool_if:NTF \l__staticoverlay_on_bool {#2} {#3}
+  }
+\cs_new_protected:Npn \__staticoverlay_item:n #1
+  {
+    \tl_if_in:nnTF {#1} {-}
+      { \__staticoverlay_range:w #1 \q_stop }
+      { \__staticoverlay_range:w #1 - #1 \q_stop }
+  }
+% An item `a-b`; a missing bound is open.
+\int_new:N \l__staticoverlay_first_int
+\int_new:N \l__staticoverlay_last_int
+\cs_new_protected:Npn \__staticoverlay_range:w #1 - #2 \q_stop
+  {
+    \tl_if_blank:nTF {#1}
+      { \int_set:Nn \l__staticoverlay_first_int { 1 } }
+      { \int_set:Nn \l__staticoverlay_first_int {#1} }
+    \tl_if_blank:nTF {#2}
+      { \int_set:Nn \l__staticoverlay_last_int { \staticoverlaystep } }
+      { \int_set:Nn \l__staticoverlay_last_int {#2} }
+    \int_compare:nT
+      { \l__staticoverlay_first_int <= \staticoverlaystep <= \l__staticoverlay_last_int }
+      { \bool_set_true:N \l__staticoverlay_on_bool }
+  }
+\ExplSyntaxOff
+
+\tikzset{
+  alt/.code args={<#1>#2#3}{\staticoverlayif{#1}{\pgfkeysalso{#2}}{\pgfkeysalso{#3}}},
+  visible on/.style={alt={#1{}{invisible}}},
+  hlfill/.style 2 args={alt={#1{fill=#2}{}}},
+}
+
+\tikzset{
+  % Hidden but still taking up space, so layouts stay fixed when parts appear.
+  invisible/.style={opacity=0, text opacity=0},
+  % Absent: hidden and left out of the bounding box, for layers a view omits.
+  absent/.style={invisible, overlay},
+  % Hooks of figures/deck/key_trie.tex. Every part a frame or panel may change
+  % has its own style; the group styles switch whole layers. Defaults: a plain
+  % trie with its participating indexes; tags, index identifiers, and operator
+  % results absent. A view that reveals a layer step by step sets its group
+  % style to {} and each part's style to an overlay, which reserves its space.
+  trie ck/.style={}, trie ok/.style={}, trie ln/.style={}, trie ik/.style={},
+  trie ck-ok/.style={}, trie ok-ln/.style={}, trie ck-ik/.style={},
+  trie indexes/.style={},
+  trie Customer/.style={}, trie Orders/.style={}, trie Lineitem/.style={}, trie Invoice/.style={},
+  trie tags/.style={absent},
+  trie ck tag/.style={}, trie ok tag/.style={}, trie ln tag/.style={}, trie ik tag/.style={},
+  trie idxs/.style={absent},
+  trie ck idx/.style={}, trie ok idx/.style={}, trie ln idx/.style={},
+  trie results/.style={absent},
+  trie r group/.style={}, trie r group move/.style={},
+  trie r join/.style={},
+  trie r semi/.style={}, trie r semi move/.style={},
+  trie invoice/.style={},
+  trie invoiceline/.style={absent},
+  trie il/.style={}, trie ik-il/.style={}, trie InvoiceLine/.style={},
+  % Layers of figures/deck/instance_tree.tex. Defaults: nodes, records, and
+  % their attachments on; pre-order numbers, sort-range braces, and the
+  % "pre-order traversal" label beside the records absent.
+  % Individual parts use `.try` hooks (itree node <n>, ...) and need no default.
+  itree nodes/.style={}, itree attach/.style={}, itree records/.style={},
+  itree visits/.style={absent}, itree ranges/.style={absent},
+  itree order note/.style={absent},
+  % Drawing styles of both instance-tree figures. Each part style calls its
+  % part's hook through .try, e.g., `itree node C5`.
+  itree inode/.style={draw=softgray, rounded corners=2pt, font=\ttfamily\footnotesize,
+                      inner sep=2pt, minimum width=0.7cm, fill=white, itree nodes, itree node #1/.try},
+  itree tedge/.style={draw=inkgray, itree nodes, itree edge #1/.try},
+  itree aedge/.style={draw=softgray, densely dashed, itree attach},
+  itree irec/.style 2 args={draw=inkgray, fill=#2, minimum width=0.8cm, minimum height=0.5cm,
+                            font=\footnotesize, inner sep=1pt, itree records, itree rec #1/.try},
+  itree visit/.style={circle, draw=inkgray, fill=white, text=inkgray, font=\scriptsize\bfseries,
+                      inner sep=0.8pt, minimum size=1.1em, itree visits},
+  itree brace/.style={decorate, decoration={brace, mirror, amplitude=4pt}, itree ranges},
+  itree rangelbl/.style={font=\scriptsize, below=4pt, itree ranges},
+  itree order label/.style={font=\footnotesize, text=softgray, align=left, itree order note},
+  % Role hooks, applied by \itreebody besides the name hooks above: `itree
+  % type <t>` for a node and its record by record type (cust, inv, ord, line,
+  % plain), `itree in <a>` for every node and edge in the subtree of instance
+  % node <a>, <a> included, and `itree rec in <a>` for the records there. A
+  % view highlights a subtree's nodes with one style, e.g.,
+  % `itree in C5/.style={hlfill={<3>}{hlA}}`.
+  itree in/.style={itree in #1/.try},
+  itree recin/.style={itree rec in #1/.try},
+  itree role/.style 2 args={itree type #1/.try, itree in/.list/.expanded={#2}},
+  itree rec role/.style 2 args={itree type #1/.try, itree recin/.list/.expanded={#2}},
+}
+% Records of a plain type, e.g., Student-Enrollment-Course, are white.
+\colorlet{plainrec}{white}
+
+% \itreebody{entries}{ranges}: an instance tree, drawn inside a tikzpicture
+% or scope, for the data-only figures instance_tree.tex, instance_tree_col.tex,
+% instance_single.tex, and instance_sec.tex.
+% - entries, in pre-order, one per instance node:
+%     name/parent/node label/record label/type/node x/node y/record x/{in}
+%   with parent and record label empty for a root, type in cust, inv, ord,
+%   line, plain (fill <type>rec), and {in} the node's ancestors and itself,
+%   for `itree in`. Records sit on one row at y = 0, so pre-order (numbered on
+%   the `itree visits` layer) reads them left to right.
+% - ranges, sort-range braces: first record/last record/label/drop below the
+%   records (0.45 for a nested range, 1.15 for a root range).
+\newcount\itreevisit
+\newcommand{\itreebody}[2]{%
+  \global\itreevisit=0
+  % Instance nodes, then the edges into them: a child extends its parent's
+  % key value by one domain.
+  \foreach \n/\p/\kv/\rc/\t/\x/\y/\rx/\in in {#1} {
+    \node[itree inode=\n, itree role={\t}{\in}] (\n) at (\x, \y) {\kv};
+  }
+  \foreach \n/\p/\kv/\rc/\t/\x/\y/\rx/\in in {#1} {
+    \ifx\p\empty\else
+      \draw[itree tedge=\n, itree in/.list/.expanded={\in}] (\p.south) -- (\n.north);
+    \fi
+  }
+  % Records, each attached to the node of its full key value.
+  \foreach \n/\p/\kv/\rc/\t/\x/\y/\rx/\in in {#1} {
+    \ifx\rc\empty\else
+      \global\advance\itreevisit by 1
+      \node[itree irec={\n}{\t rec}, itree rec role={\t}{\in}] (r\n) at (\rx, 0) {\rc};
+      \node[itree visit, below=3pt of r\n] (v\n) {\the\itreevisit};
+      \draw[itree aedge] (\n.south) -- (r\n.north);
+      \xdef\itreelastrec{r\n}%
+    \fi
+  }
+  % Beside the last (rightmost) record: the row reads in pre-order.
+  \node[itree order label, right=6pt of \itreelastrec] {pre-order\\traversal};
+  % Sort ranges: subtrees, hence contiguous runs of records.
+  \foreach \a/\b/\lbl/\d in {#2} {
+    \draw[itree brace] ($(r\a.south west)+(0.03,-\d)$) -- ($(r\b.south east)+(-0.03,-\d)$)
+      node[midway, itree rangelbl] {\lbl};
+  }%
+}
+
+% Step numbers: `stepnum` labels a part of a TikZ figure, \stepcirc{n} puts the
+% same badge in text, e.g., under the bytes a step appends. Robust, because
+% captions and other moving arguments expand it early.
+\tikzset{stepnum/.style={circle, draw=inkgray, fill=white, text=inkgray,
+  font=\scriptsize\bfseries, inner sep=0.8pt, minimum size=1.1em}}
+\DeclareRobustCommand{\stepcirc}[1]{\tikz[baseline=(n.base)]\node[stepnum] (n) {#1};}
+
+% ---------------------------------------------------------------------------
+% Incremental maintenance (the write-up's Section "Incremental maintenance"
+% and the query-processing advisor deck).
+% ---------------------------------------------------------------------------
+
+% Notation: range(k-hat) the sort range of an instance node; the two tags of the
+% overlay; succ, the first key after a subtree's range (\succ is taken).
+% A relation before a transaction is R^{-}, after it R^{+}.
+\newcommand{\Range}{\operatorname{range}}
+\newcommand{\nextkey}{\operatorname{succ}}
+% map: an owner-key map, e.g., orderkey to custkey.
+\newcommand{\keymap}{\operatorname{map}}
+% Invoice's one-letter abbreviation in reader labels; the write-up sets V.
+\providecommand{\invoiceletter}{I}
+% \View: a maintained view, bold V, its change \Delta\View. Bold, not
+% calligraphic (the trees' letters); Invoice's records keep plain v, V.
+\newcommand{\View}{\mathbf{V}}
+\newcommand{\Old}{\mathsf{Old}}
+\newcommand{\DeltaEntries}{\mathsf{Delta}}
+
+% Incremental DBSP circuits, in the style of the DBSP paper's figures
+% (~/Local/DBSP_w_merged_index, dbsp-merged-index-feasibility.tex).
+\definecolor{inkblue}{RGB}{32,82,119}
+\tikzset{circuit op/.style={draw=inkblue, rounded corners=2pt, align=center,
+    minimum height=.65cm, inner sep=4pt, fill=inkblue!7},
+  circuit flow/.style={-{Stealth[length=4pt]}, draw=inkblue},
+  % Hooks of \twojoincircuit: the two joins, their term lists, and the
+  % middle delta, e.g., circuit terms 2/.style={fill=hlA}.
+  circuit join 1/.style={}, circuit join 2/.style={},
+  circuit terms 1/.style={}, circuit terms 2/.style={}, circuit mid/.style={}}
+% \twojoincircuit{in1}{in2}{join1}{terms1}{mid}{in3}{join2}{terms2}{out}:
+% two incremental joins in a row; each join lists its two delta terms below
+% it, which name its readers, and the middle delta drives the second join.
+% Nodes j1, j2, t1, t2 (term lists), and m (middle delta) serve as anchors.
+\newcommand{\twojoincircuit}[9]{%
+  \begin{tikzpicture}[x=1cm, y=1cm, every node/.style={font=\small, align=center}]
+    \node (a1) at (0, .45) {#1};
+    \node (a2) at (0, -.45) {#2};
+    \node[circuit op, circuit join 1] (j1) at (1.9, 0) {#3};
+    \node[font=\footnotesize, anchor=north, inner sep=2pt, circuit terms 1] (t1) at (1.9, -.4) {#4};
+    \node (b) at (4.6, 1.05) {#6};
+    \node[circuit op, circuit join 2] (j2) at (4.6, 0) {#7};
+    \node[font=\footnotesize, anchor=north, inner sep=2pt, circuit terms 2] (t2) at (4.6, -.4) {#8};
+    \node (out) at (6.6, 0) {#9};
+    \draw[circuit flow] (a1) -- (j1); \draw[circuit flow] (a2) -- (j1);
+    \draw[circuit flow] (j1) -- node[font=\footnotesize, above, circuit mid] (m) {#5} (j2);
+    \draw[circuit flow] (b) -- (j2); \draw[circuit flow] (j2) -- (out);
+  \end{tikzpicture}}
+
+% \readerrow{y}{label}{drivers}{reads}: one reader's row below the records of
+% an instance tree, at y (the records sit at y = 0): the label on the left,
+% then a red tag under each driving delta row and a tag under each record it
+% reads, both given as <record name>/<tag text> lists.
+\newcommand{\readerrow}[4]{%
+  \node[anchor=east, font=\scriptsize] at ($(rC5)+(-0.7, #1)$) {#2};
+  \foreach \r/\t in {#3} {\node[drive tag] at ($(r\r)+(0, #1)$) {\t};}
+  \foreach \r/\t in {#4} {\node[read tag] at ($(r\r)+(0, #1)$) {\t};}}
+
+% Layout switch of figures/deck/fdb_variable_order.tex: vertical unless set.
+\newif\iffdbvohorizontal
+% Overlay switch of figures/deck/fdb_linked_unions.tex: the enumeration's
+% badges, off unless set.
+\newif\iffdbunionswalk
+
+% The instance tree as FDB's maps see it, for figures/deck/instance_tree.tex:
+% C5's subtree without invoices, as the FDB query has none, and without
+% records, since the maps hold only key values.
+\tikzset{
+  fdb instance tree/.style={itree records/.style={absent}, itree attach/.style={absent},
+    itree node V2/.style={absent}, itree edge V2/.style={absent},
+    itree node V8/.style={absent}, itree edge V8/.style={absent},
+    itree node C6/.style={absent}, itree edge C6/.style={absent}}}
+
+% Partner reads on the two trees. A `read tag` names a reader beside a trie
+% node or under a record it reads. Changed records have a thick outline; a
+% `request` arrow runs from a delta row to the record it asks for.
+\tikzset{
+  read tag/.style={draw=inkgray, rounded corners=1.5pt, font=\scriptsize, inner sep=1.2pt,
+    minimum height=1.2em, fill=white},
+  trie read tag/.style={read tag, font=\large},
+  changed/.style={draw=vldbred, line width=1.8pt},
+  request/.style={->, >=stealth, thick, draw=vldbred},
+  stepbadge/.style={stepnum, fill=hlA},
+  % Q3, maintained as J = O |x| C on (custkey), then U = L |x| J on
+  % (custkey, orderkey): its four readers at the trie nodes of their joins'
+  % keys, for figures/deck/key_trie.tex.
+  q3 readers/.style={trie invoice/.style={absent},
+    trie ck/.style={label={[trie read tag]above left:$C^{+}$}, label={[trie read tag]above right:$O^{-}$}},
+    trie ok/.style={label={[trie read tag]above left:$J^{+}$}, label={[trie read tag]above right:$L^{-}$}}},
+  % The same placement as the order of turns: a badge numbers each key's turn,
+  % and dashed arrows run from L- to the readers it depends on, C+ and O-,
+  % which take their turn first; readers at one key carry no order.
+  depends on/.style={->, >=stealth, dashed, draw=vldbred, line width=0.9pt},
+  q3 reader turns/.style={trie invoice/.style={absent},
+    trie ck/.style={label={[trie read tag, name=rdC]above left:$C^{+}$}, label={[trie read tag, name=rdO]above right:$O^{-}$},
+      label={[stepbadge]left:1}},
+    trie ok/.style={label={[trie read tag, name=rdJ]above left:$J^{+}$}, label={[trie read tag, name=rdL]above right:$L^{-}$},
+      label={[stepbadge]above:2}},
+    every picture/.append style={execute at end picture={
+      \draw[depends on] (rdL.north) to[bend right=30] (rdO.north east);
+      \draw[depends on] (rdL.north) to[bend right=45] node[pos=0.55, above, font=\scriptsize, text=vldbred] {depends on} (rdC.north);}}},
+  % One transaction, on figures/deck/instance_tree_new_order.tex: customer c5
+  % places a new order o5 with line items l10 and l11, and the same transaction
+  % updates c5. `q3 delta` outlines the delta rows with their weights (c5's
+  % update is a deletion and an insertion); `q3 reader rows` adds one row per
+  % reader below the records: its driving delta rows in red, the records it
+  % reads tagged.
+  weight tag/.style={read tag, draw=none, fill=none, text=vldbred},
+  drive tag/.style={read tag, draw=vldbred, text=vldbred},
+  q3 delta/.style={
+    itree rec C5/.style={changed, label={[weight tag]below:$\pm 1$}},
+    itree rec O5/.style={changed, label={[weight tag]below:$+1$}},
+    itree rec L10/.style={changed, label={[weight tag]below:$+1$}},
+    itree rec L11/.style={changed, label={[weight tag]below:$+1$}}},
+  q3 reader rows/.style={every picture/.append style={execute at end picture={
+    \readerrow{-1.15}{$C^{+}$, driven by $\Delta O$}{O5/$\Delta O$}{C5/$C^{+}$}
+    \readerrow{-1.75}{$O^{-}$, driven by $\Delta C$}{C5/$\Delta C$}{O3/$O^{-}$, O4/$O^{-}$}
+    \readerrow{-2.35}{$J^{+}$, driven by $\Delta L$}{L10/$\Delta L$, L11/$\Delta L$}{C5/$J^{+}$, O5/$J^{+}$}
+    \readerrow{-2.95}{$L^{-}$, driven by $\Delta J$}{O3/$\Delta J$, O4/$\Delta J$, O5/$\Delta J$}{L7/$L^{-}$, L8/$L^{-}$, L9/$L^{-}$}}}},
+  % Delta J's rows under L-'s driving tags, filled hlB as derived: c5's
+  % update gives a - and a + row for each old order, o3 and o4; o5 gives one
+  % + row. After `q3 reader rows`.
+  derived row/.style={draw=vldbred, dashed, fill=hlB, font=\scriptsize, inner sep=1pt},
+  q3 delta J rows/.style={every picture/.append style={execute at end picture={
+    \foreach \r/\y/\t in {O3/-3.55/-c_5o_3, O3/-3.98/+c_5'o_3, O4/-3.55/-c_5o_4,
+        O4/-3.98/+c_5'o_4, O5/-3.55/+c_5'o_5}
+      {\node[derived row] at ($(r\r)+(0, \y)$) {\rec{\t}};}}}},
+  % The worked traversal on the same tree: records only in the deltas dashed,
+  % since the overlay supplies them undecoded; records no read takes faded.
+  delta rec/.style={dashed},
+  q3 walk base/.style={
+    itree rec O5/.style={delta rec}, itree rec L10/.style={delta rec}, itree rec L11/.style={delta rec},
+    itree rec V2/.style={opacity=0.3}, itree rec V8/.style={opacity=0.3}, itree rec C6/.style={opacity=0.3}},
+  % Badges numbering its steps: 1-5 decode a record, 6 takes o5 from the
+  % deltas; after `q3 walk base`, whose record styles they extend.
+  q3 walk badges/.style={
+    itree rec C5/.append style={label={[stepbadge]above right:1}},
+    itree rec O3/.append style={label={[stepbadge]above right:2}},
+    itree rec L7/.append style={label={[stepbadge]above right:3}},
+    itree rec L8/.append style={label={[stepbadge]above right:3}},
+    itree rec O4/.append style={label={[stepbadge]above right:4}},
+    itree rec L9/.append style={label={[stepbadge]above right:5}},
+    itree rec O5/.append style={label={[stepbadge]above right:6}}},
+  % The reader that takes each record at its step, tagged below the record;
+  % J+ takes c5 again at step 6, on its path, without a second decoding.
+  q3 walk readers/.style={every picture/.append style={execute at end picture={
+    \foreach \r/\t in {C5/$C^{+}$, O3/$O^{-}$, L7/$L^{-}$, L8/$L^{-}$, O4/$O^{-}$, L9/$L^{-}$, O5/$J^{+}$}
+      {\node[read tag, anchor=north] at ($(r\r.south)+(0, -0.12)$) {\t};}
+    \node[read tag, anchor=north] at ($(rC5.south)+(0, -0.62)$) {$J^{+}$};}}},
+  q3 walk/.style={q3 walk base, q3 walk badges, q3 walk readers},
+  % W = I |x| K, K = L |x| O, keyed by (custkey) with invoicekey residual
+  % (I is \invoiceletter, which a document may set before this file):
+  % its readers on the key trie (widen the branches with /trie/branch y=1.1).
+  w readers/.style={
+    trie ck/.style={label={[trie read tag]above left:$K^{+}$}, label={[trie read tag]above right:$\invoiceletter^{-}$}},
+    trie ok/.style={label={[trie read tag]above left:$O^{+}$}, label={[trie read tag]above right:$L^{-}$}}},
+  % W's turns for a transaction that updates o3, whose rows of Delta K for
+  % l7 and l8 request v2 and v8. `w turns invoices first` on
+  % figures/deck/instance_tree.tex: I-'s turn comes first and holds the
+  % invoices; `w turns orders first` on instance_tree_orders_first.tex:
+  % L-'s turn comes first and the requests point forward.
+  w turns/.style={itree rec O3/.style={changed},
+    itree rec C5/.style={opacity=0.3}, itree rec O4/.style={opacity=0.3},
+    itree rec L9/.style={opacity=0.3}, itree rec C6/.style={opacity=0.3}},
+  w turns invoices first/.style={w turns,
+    itree rec L7/.style={label={[stepbadge]above right:2}}, itree rec L8/.style={label={[stepbadge]above right:2}},
+    itree rec V2/.style={label={[stepbadge]above right:1}}, itree rec V8/.style={label={[stepbadge]above right:1}},
+    every picture/.append style={execute at end picture={
+      \node[draw=vldbred, dashed, rounded corners=2pt, fit=(rV2) (rV8), inner sep=2.5pt, label={[font=\footnotesize]below left:held}] {};
+      \draw[request] (rL7.south) to[bend left=35] (rV2.south east);
+      \draw[request] (rL8.south) to[bend left=35] (rV8.south east);}}},
+  w turns orders first/.style={w turns,
+    itree rec L7/.style={label={[stepbadge]above right:1}}, itree rec L8/.style={label={[stepbadge]above right:1}},
+    itree rec V2/.style={label={[stepbadge]above right:2}}, itree rec V8/.style={label={[stepbadge]above right:2}},
+    every picture/.append style={execute at end picture={
+      \draw[request] (rL7.south) to[bend right=30] (rV2.south west);
+      \draw[request] (rL8.south) to[bend right=30] (rV8.south west);}}},
+}
+
+% The companion note's Example ref-ex:coarse-request (Figure ref-fig:coarse-request) and its
+% deck frame, on figures/deck/instance_tree.tex:
+% c5 updated; V joins L with J on custkey alone, so each order's Delta J row
+% requests all of C5's line items. Badges: o3 (1) and its lines l7, l8 (2),
+% then o4 (3), whose request reaches back to the passed l7, l8 (late) and
+% forward to l9.
+\tikzset{coarse request/.style={
+  itree rec C5/.style={changed},
+  itree rec V2/.style={opacity=0.3}, itree rec V8/.style={opacity=0.3}, itree rec C6/.style={opacity=0.3},
+  itree rec O3/.style={label={[stepbadge]above right:1}},
+  itree rec L7/.style={label={[stepbadge]above right:2}}, itree rec L8/.style={label={[stepbadge]above right:2}},
+  itree rec O4/.style={label={[stepbadge]above right:3}},
+  every picture/.append style={execute at end picture={
+    \draw[request] (rO4.south) to[bend left=35] (rL8.south);
+    \draw[request] (rO4.south) to[bend left=45] node[below, font=\footnotesize, text=vldbred] {late} (rL7.south);
+    \draw[request] (rO4.south) to[bend right=35] (rL9.south);}}}}
+
+% \deltastrip[entries]{y}: the worked transaction's whole delta (write-up
+% Section sec:ivm, the signed entry delta ordered by full folded key) as one
+% row at height y inside a tikzpicture: by default -c5, +c5', +o5, +l10,
+% +l11, in record order, record colors with a dashed red outline, nodes
+% d1..dn, and the label `delta strip label` above d1. entries is a list of
+% record/fill pairs; cells sit side by side, so wider labels fit, and the
+% default cells keep their places (centers 0.95 apart).
+\tikzset{delta cell/.style={draw=vldbred, dashed, fill=#1, minimum width=0.8cm,
+  minimum height=0.5cm, font=\footnotesize, inner sep=1pt},
+  delta strip label/.initial={changes, in record order}}
+\newcommand{\deltastrip}[2][-c_5/custrec, +c_5'/custrec, +o_5/ordrec,
+    +l_{10}/linerec, +l_{11}/linerec]{%
+  \coordinate (d0) at (0.4, #2);%
+  \foreach \r/\f [count=\i] in {#1} {
+    \pgfmathtruncatemacro{\p}{\i - 1}%
+    \node[delta cell=\f, anchor=west] (d\i) at ($(d\p.east)+(0.15, 0)$) {\rec{\r}};
+  }%
+  \node[font=\footnotesize, anchor=south west, text=vldbred, inner sep=1pt]
+    at ($(d1.north west)+(0, 0.1)$) {\pgfkeysvalueof{/tikz/delta strip label}};%
+}
+% The transaction's requests in the order it produces them: its statements'
+% changes (update c5, insert o5, l10, l11), then Delta J's rows, filled hlB
+% as derived. J = O join C on custkey: -c5 and +c5' give -/+ rows for the
+% old orders o3 and o4; +o5 gives +c5'o5.
+\newcommand{\transactionrequests}{-c_5/custrec, +c_5'/custrec, +o_5/ordrec,
+  +l_{10}/linerec, +l_{11}/linerec,
+  -c_5o_3/hlB, +c_5'o_3/hlB, -c_5o_4/hlB, +c_5'o_4/hlB, +c_5'o_5/hlB}
+% \transactionrequeststrip{y}: those requests as a \deltastrip at height y.
+\newcommand{\transactionrequeststrip}[1]{\expandafter\deltastrip\expandafter[\transactionrequests]{#1}}
+
+% \recordstrip{prefix}{y}: the records of figures/deck/instance_tree.tex in
+% record order, the instance tree's pre-order, as one row at height y inside
+% a tikzpicture. Nodes are <prefix><name> with <name> in C5, V2, V8, O3, L7,
+% L8, O4, L9, C6; hooks `strip rec <name>` restyle a record in every row,
+% `strip <prefix> rec <name>` in one row. Several rows with different
+% prefixes compare scans of the same records.
+\tikzset{strip rec/.style n args={3}{draw=inkgray, fill=#3, minimum width=0.8cm,
+  minimum height=0.5cm, font=\footnotesize, inner sep=1pt, strip rec #2/.try, strip #1 rec #2/.try}}
+\newcommand{\recordstrip}[2]{%
+  \foreach \n/\r/\t [count=\i] in {C5/c_5/cust, V2/v_2/inv, V8/v_8/inv, O3/o_3/ord,
+      L7/l_7/line, L8/l_8/line, O4/o_4/ord, L9/l_9/line, C6/c_6/cust} {
+    \node[strip rec={#1}{\n}{\t rec}] (#1\n) at (\i*0.95, #2) {\rec{\r}};
+  }%
+}
+
+% ---------------------------------------------------------------------------
+% A worked pull traversal: Q3's plan of figures/deck/q3_volcano_plan.tex run
+% in the Volcano model over one scan session on figures/deck/instance_tree.tex,
+% for customer c5's group. Both runs use one merge join with mark and restore,
+% as PostgreSQL's; only the join on custkey changes its input sides: Customer,
+% the input unique on custkey, as its inner (right) input, then as its outer
+% (left) input. The call tables are figures/deck/q3_pulls_customer_inner_table.tex
+% and q3_pulls_customer_outer_table.tex.
+%
+% \pnext{op}, \prestore{op}: one call, e.g., \pnext{\bowtie_{c}}; \pto chains
+% a call to the call it makes. A row starts a root call with its full chain,
+% e.g., \pnext{\bowtie_{c}}\pto\pnext{\bowtie_{co}}\pto\pnext{O}; a later row
+% inside calls still running writes only the new callee after \pturn, a
+% turning arrow under its caller's name: \pindent{prefix} is blank space as
+% wide as everything before the caller, e.g.,
+% \pindent{\pnext{\bowtie_{c}}\pto}\pturn\pnext{L} for L::Next called by the
+% same ⋈_co::Next.
+\newcommand{\pnext}[1]{\ensuremath{#1}\texttt{::Next}}
+\newcommand{\prestore}[1]{\ensuremath{#1}\texttt{::Restore}}
+% \pnextin{op}{key value}: a Next that passes its join's current key down
+% (within), so the scan answers end of within at that key's range end.
+\newcommand{\pnextin}[2]{\ensuremath{#1}\texttt{::Next}(\ensuremath{#2})}
+\newcommand{\pto}{\ensuremath{\to}}
+\newcommand{\pturn}{\tikz[baseline]\draw[->, >=stealth, thin] (0, 0.95ex) |- (0.75em, 0.3ex);\,}
+\newcommand{\pindent}[1]{\phantom{#1}}
+% \pulltable{rows}: the call table, one row per scan call: the step, the
+% call, what the scan returns, forward and backward seeks,
+% the records decoded, the decoded entries held afterwards (the path, then +
+% the joins' current rows and kept entries off the path), and what the joins
+% return. The caller sets the font size.
+\newcommand{\pulltable}[1]{%
+  \setlength{\tabcolsep}{2.5pt}%
+  \renewcommand{\arraystretch}{1.0}%
+  \begin{tabular}{r l l c c l l l}
+    \toprule
+    \# & Call & Returns & Ahead & Back & Decodes & Held & Joins return \\
+    \midrule
+    #1
+    \bottomrule
+  \end{tabular}}
+% Edge labels of figures/deck/q3_volcano_plan.tex, and its layout: Customer
+% as the inner input of the join on custkey (default) or as its outer one.
+\newif\ifqthreecustomerouter
+\pgfkeys{/q3plan/.is family, /q3plan,
+  unique/.initial=1, many/.initial=n,
+  first/.initial=C, first text/.initial={$C$},
+  first side/.initial={\pgfkeysvalueof{/q3plan/unique}},
+  customer outer/.is if=qthreecustomerouter}
+% Shape of figures/deck/binarization_plans.tex (right, left, or failing), and
+% the fills of its joins by the trie node they reside at, matching the key
+% trie's `trie ck` (hlA) and `trie ok` (hlC) in the write-up's figure.
+\pgfkeys{/binplans/.is family, /binplans,
+  shape/.is choice,
+  shape/right/.code={\def\binplansshape{0}},
+  shape/left/.code={\def\binplansshape{1}},
+  shape/failing/.code={\def\binplansshape{2}},
+  shape=right}
+\tikzset{bin c/.style={fill=hlA}, bin co/.style={fill=hlC}}
+% Layers of figures/deck/scan_session_layers.tex: readers, session, and merged
+% index (default), or also the plan's joins above the readers, with their
+% outer rows (joins=true).
+\newif\ifsessionlayersjoins
+\pgfkeys{/sessionlayers/.is family, /sessionlayers,
+  joins/.is if=sessionlayersjoins}
+\tikzset{
+  % A badge listing the steps that return a record or call a scan operator.
+  pullbadge/.style={stepnum, fill=hlA, rectangle, rounded corners=3pt, inner xsep=2pt},
+  % Seeks of the session's cursor, drawn below the records: forward past
+  % entries no scan needs, backward to an entry the cursor has passed.
+  seek ahead/.style={->, >=stealth, thick, draw=softgray},
+  seek back/.style={->, >=stealth, very thick, draw=vldbred},
+  seek step/.style={font=\scriptsize, inner sep=1pt, fill=white},
+  % Both runs fade the invoices, which no scan reads.
+  q3 pulls base/.style={itree rec V2/.style={opacity=0.3}, itree rec V8/.style={opacity=0.3}},
+  % Customer inner: the join advances Customer after every match, so its
+  % look-ahead to c6 passes the rest of c5's group and L seeks back; the
+  % session keeps c6, so later advances take it without a read. The seeks
+  % are drawn below the records, labeled with their steps: forward ones
+  % shallow, the backward one deeper, so the curves meet only at their ends.
+  % `q3 pulls customer inner` badges all steps (the write-up); `... first`
+  % and `... second` badge steps 1-6 and 7-11 (two frames).
+  seek step ahead/.style={seek step, draw=softgray, rounded corners=1pt, inner sep=1.2pt},
+  seek step back/.style={seek step, draw=vldbred, text=vldbred, rounded corners=1pt, inner sep=1.2pt},
+  q3 pulls customer inner seeks/.style={every picture/.append style={execute at end picture={
+    \draw[seek ahead] (rC5.south) to[bend right=30] node[seek step ahead] {1} (rO3.south);
+    \draw[seek ahead] (rL7.south) to[bend right=18] node[seek step ahead] {4} (rC6.south west);
+    \draw[seek back] (rC6.south) to[bend left=55] node[seek step back] {5} (rL8.south);}}},
+  q3 pulls customer inner/.style={q3 pulls base, q3 pulls customer inner seeks,
+    itree rec O3/.style={label={[pullbadge]above right:1}},
+    itree rec L7/.style={label={[pullbadge]above right:2}},
+    itree rec C5/.style={label={[pullbadge]above left:{3, 6, 10}}},
+    itree rec C6/.style={label={[pullbadge]above right:{4, 7, 11}}},
+    itree rec L8/.style={label={[pullbadge]above right:5}},
+    itree rec L9/.style={label={[pullbadge]above right:8}},
+    itree rec O4/.style={label={[pullbadge]above right:9}}},
+  q3 pulls customer inner first/.style={q3 pulls base, q3 pulls customer inner seeks,
+    itree rec O3/.style={label={[pullbadge]above right:1}},
+    itree rec L7/.style={label={[pullbadge]above right:2}},
+    itree rec C5/.style={label={[pullbadge]above left:{3, 6}}},
+    itree rec C6/.style={label={[pullbadge]above right:4}},
+    itree rec L8/.style={label={[pullbadge]above right:5}}},
+  q3 pulls customer inner second/.style={q3 pulls base,
+    itree rec C6/.style={label={[pullbadge]above right:{7, 11}}},
+    itree rec L9/.style={label={[pullbadge]above right:8}},
+    itree rec O4/.style={label={[pullbadge]above right:9}},
+    itree rec C5/.style={label={[pullbadge]above left:10}}},
+  q3 plan customer inner badges/.style={
+    scan op O/.style={label={[pullbadge]below:{1, 9}}},
+    scan op L/.style={label={[pullbadge]below:{2, 5, 8}}},
+    scan op C/.style={label={[pullbadge]below:{3, 4, 6, 7, 10, 11}}}},
+  q3 plan customer inner first badges/.style={
+    scan op O/.style={label={[pullbadge]below:1}},
+    scan op L/.style={label={[pullbadge]below:{2, 5}}},
+    scan op C/.style={label={[pullbadge]below:{3, 4, 6}}}},
+  q3 plan customer inner second badges/.style={
+    scan op O/.style={label={[pullbadge]below:9}},
+    scan op L/.style={label={[pullbadge]below:8}},
+    scan op C/.style={label={[pullbadge]below:{7, 10, 11}}}},
+  % Customer outer, joins passing their key down: one forward pass, ends of
+  % group instead of look-ahead rows; the path at step 4, when the cursor is
+  % at l8, is drawn thick.
+  q3 pulls customer outer/.style={q3 pulls base,
+    itree rec C5/.style={label={[pullbadge]above left:1}},
+    itree rec O3/.style={label={[pullbadge]above right:2}},
+    itree rec L7/.style={label={[pullbadge]above right:3}},
+    itree rec L8/.style={label={[pullbadge]above right:4}},
+    itree rec O4/.style={label={[pullbadge]above right:6}},
+    itree rec L9/.style={label={[pullbadge]above right:7}},
+    itree rec C6/.style={label={[pullbadge]above right:10}},
+    itree edge C5/.style={line width=2pt}, itree edge O3/.style={line width=2pt},
+    itree edge L8/.style={line width=2pt},
+    every picture/.append style={execute at end picture={
+      \draw[seek ahead] (rC5.south) to[bend right=30] node[seek step ahead] {2} (rO3.south);}}},
+  % Inv ⋈_c (O ⋈_co L), Invoice outer and held (the write-up's many-to-many
+  % worked example): badges on the records each step returns; the path at
+  % step 6, when the cursor is at l8, is drawn thick.
+  q3i pulls invoice outer/.style={
+    itree rec V2/.style={label={[pullbadge]above right:1}},
+    itree rec V8/.style={label={[pullbadge]above right:2}},
+    itree rec O3/.style={label={[pullbadge]above right:4}},
+    itree rec L7/.style={label={[pullbadge]above right:5}},
+    itree rec L8/.style={label={[pullbadge]above right:6}},
+    itree rec O4/.style={label={[pullbadge]above right:8}},
+    itree rec L9/.style={label={[pullbadge]above right:9}},
+    itree edge C5/.style={line width=2pt}, itree edge O3/.style={line width=2pt},
+    itree edge L8/.style={line width=2pt}},
+  % Inv ⋈_c (O ⋈_co L): Invoice in Customer's place, the many side of ⋈_c.
+  q3i plan invoice outer badges/.style={/q3plan/customer outer=true,
+    /q3plan/first=Inv, /q3plan/first text={$\mathit{Inv}$},
+    /q3plan/first side=\pgfkeysvalueof{/q3plan/many},
+    scan op Inv/.style={label={[pullbadge]below:{1, 2, 3, 12}}},
+    scan op O/.style={label={[pullbadge]below:{4, 8, 11}}},
+    scan op L/.style={label={[pullbadge]below:{5, 6, 7, 9, 10}}}},
+  q3 plan customer outer badges/.style={/q3plan/customer outer=true,
+    scan op C/.style={label={[pullbadge]below:{1, 10}}},
+    scan op O/.style={label={[pullbadge]below:{2, 6, 9}}},
+    scan op L/.style={label={[pullbadge]below:{3, 4, 5, 7, 8}}}},
+}

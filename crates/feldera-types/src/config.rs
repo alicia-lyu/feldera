@@ -411,6 +411,100 @@ pub struct StorageOptions {
     /// The setting decides how new batches are written. A batch written under
     /// the other setting keeps the form it was written in.
     pub filter_residency: FilterResidency,
+
+    /// The memory budget of the in-memory write buffers (memtables) of the
+    /// integral traces, in MiB, shared by all of the runtime's traces.
+    ///
+    /// If set, an integral trace absorbs the batches of many transactions into
+    /// one sorted in-memory tree instead of spilling each batch as its own run.
+    /// When the trees together exceed the budget, the largest is sealed in the
+    /// background, that is, copied into one run on storage. The live total can
+    /// overshoot the budget by at most one batch.
+    ///
+    /// The budget counts toward the process's memory, so it must be less than
+    /// half of `max_rss_bytes`, and the circuit refuses to start otherwise.
+    /// While a budget is set, memory pressure is measured on the resident
+    /// memory without the memtables' bytes against `max_rss_bytes` less the
+    /// budget, since the memtables can be sealed at will.
+    ///
+    /// If unset, which is the default, there are no memtables.
+    pub memtable_mib: Option<usize>,
+
+    /// How the runtime decides where a new batch goes: memory or storage.
+    ///
+    /// With `rss`, the default, the process's resident memory decides: the
+    /// four memory pressure levels computed against `max_rss_bytes` set the
+    /// thresholds that send batches, merge outputs, and step batches to
+    /// storage, and force merges under high pressure.
+    ///
+    /// With `budgets`, two budgets decide instead: the storage cache
+    /// (`cache_mib`) for reads and the memtables (`memtable_mib`) for writes.
+    /// Every merge output and every memtable seal is written to storage, and
+    /// an integral batch too large for its memtable is too; batches of a
+    /// single step, and the insertions of an accumulator, stay in memory.
+    /// Merges are not forced under memory pressure, and merges and seals do
+    /// not fill the storage cache. The pressure level is still computed and
+    /// reported. Requires `memtable_mib`, and the circuit refuses to start
+    /// without it.
+    pub memory_model: MemoryModel,
+
+    /// How compaction's working memory is bounded under `memory_model`
+    /// `budgets`. Compaction is the merges of the integral spines' runs and
+    /// the seals of their memtables.
+    ///
+    /// With `pool`, the default, a runtime-wide pool of `compaction_jobs`
+    /// permits limits the merges open at once; a merge waits for a permit
+    /// before it opens its cursors and builder, and releases it when its
+    /// output is closed. Seals take no permit.
+    ///
+    /// With `charge`, each merge and each seal reserves the estimated bytes of
+    /// its buffers (one data block per input run, the output builder's open
+    /// blocks and filter, and the writer's buffer) in the storage cache before
+    /// it opens its cursors and builder, and releases them when it ends. The
+    /// reservation is a pinned entry in the cache, which evicts other blocks
+    /// to make room, so compaction takes its memory from the cache's budget. A
+    /// reservation that would push the pinned bytes past a quarter of the
+    /// cache makes the job wait until another job releases its reservation; a
+    /// job larger than that quarter runs alone.
+    ///
+    /// The circuit refuses to start with `charge` unless `memory_model` is
+    /// `budgets`. Under `rss` compaction is not bounded, whatever this is.
+    pub compaction_memory: CompactionMemory,
+
+    /// The most merges that `compaction_memory` `pool` lets run at once, as
+    /// RocksDB's `max_background_jobs`. If unset, which is the default, it
+    /// is 2.
+    ///
+    /// The circuit refuses to start if this is 0, if it is set under
+    /// `compaction_memory` `charge`, or if it is set while `memory_model` is
+    /// `rss`.
+    pub compaction_jobs: Option<usize>,
+}
+
+/// How the runtime decides where a new batch goes. See
+/// [`StorageOptions::memory_model`].
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryModel {
+    /// The process's resident memory against `max_rss_bytes` decides.
+    #[default]
+    Rss,
+
+    /// The cache and memtable budgets decide.
+    Budgets,
+}
+
+/// How compaction's working memory is bounded under `memory_model` `budgets`.
+/// See [`StorageOptions::compaction_memory`].
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionMemory {
+    /// A pool of `compaction_jobs` permits limits the merges open at once.
+    #[default]
+    Pool,
+
+    /// Each merge and seal reserves its buffer bytes in the storage cache.
+    Charge,
 }
 
 /// Where the Bloom filters of batches on storage are kept. See

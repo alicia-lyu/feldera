@@ -23,13 +23,18 @@ type Row = (Vec<u8>, Vec<u8>, ZWeight);
 type OldRun = (Vec<Row>, bool);
 
 /// What one pass over a touched group saw: the folded key of every position
-/// in order, and the decoded entries of the positions that the test kept.
+/// in order (those of `Old` and those only `Dlt` holds), and the decoded
+/// entries of the positions that the test kept, `Old`'s and `Dlt`'s apart.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Visited {
     group: Vec<u8>,
     positions: Vec<Vec<u8>>,
     kept: Vec<(Vec<u8>, Vec<(u8, ZWeight)>)>,
+    kept_dlt: Vec<(Vec<u8>, Vec<(u8, ZWeight)>)>,
 }
+
+/// The decoded entries of `Dlt`, ascending by key.
+type DltEntries = Vec<DecodedEntry<u8>>;
 
 const PASSES: [Pass; 2] = [Pass::Seek, Pass::Step];
 
@@ -243,28 +248,52 @@ fn group_of(a: u8) -> Vec<u8> {
     KeyEncoder::new().field(1, &a).prefix()
 }
 
-/// Runs a session over `old` and the touched groups. At each position of a
-/// group it reads and decodes the payload of exactly the keys that `keep`
-/// accepts, and steps on. Returns what it saw in each group.
+/// [`run_session_with`] over a `Dlt` with no entry.
 fn run_session<D: MergedIndexDefinition<Payload = u8>>(
     old: &SpineSnapshot<MergedIndexBatch>,
     touched: &[Vec<u8>],
     pass: Pass,
     keep: impl Fn(&[u8]) -> bool,
 ) -> Result<(Vec<Visited>, SessionCounts), String> {
-    let mut session = ScanSession::<D>::new(old, touched, pass);
+    run_session_with::<D>(old, &[], touched, pass, keep)
+}
+
+/// Runs a session over `old`, the decoded entries of `Dlt`, and the touched
+/// groups. At each position of a group it reads and decodes the payload of
+/// exactly the keys that `keep` accepts, and steps on. Returns what it saw in
+/// each group.
+fn run_session_with<D: MergedIndexDefinition<Payload = u8>>(
+    old: &SpineSnapshot<MergedIndexBatch>,
+    dlt: &[DecodedEntry<u8>],
+    touched: &[Vec<u8>],
+    pass: Pass,
+    keep: impl Fn(&[u8]) -> bool,
+) -> Result<(Vec<Visited>, SessionCounts), String> {
+    let mut session = ScanSession::<D>::new(old, dlt, touched, pass);
     let mut visited = Vec::new();
     while let Some(group) = session.next_group() {
         let mut seen = Visited {
             group: group.to_vec(),
             positions: Vec::new(),
             kept: Vec::new(),
+            kept_dlt: Vec::new(),
         };
         while let Some(key) = session.key() {
             let key = key.to_vec();
+            // What the session shows of `Dlt` without reading `Old`.
+            let shown: Vec<(u8, ZWeight)> = session.dlt_values().to_vec();
             if keep(&key) {
-                let entries = session.take_and_decode()?;
-                seen.kept.push((key.clone(), entries));
+                let decoded = session.take_and_decode()?;
+                let taken: Vec<(u8, ZWeight)> = decoded
+                    .dlt
+                    .iter()
+                    .map(|(payload, weight)| (**payload, *weight))
+                    .collect();
+                assert_eq!(taken, shown, "take hands over what dlt_values showed");
+                if session.in_dlt() {
+                    seen.kept_dlt.push((key.clone(), taken));
+                }
+                seen.kept.push((key.clone(), decoded.old));
             }
             seen.positions.push(key);
             session.step();
@@ -310,15 +339,18 @@ fn consolidate(runs: &[OldRun]) -> (BTreeMap<Vec<u8>, Vec<(u8, ZWeight)>>, BTree
     (entries, positions)
 }
 
-/// What a scan must see: in each touched group, every key of `Old` under it in
-/// order, and the consolidated entries of the keys that `keep` accepts. A kept
-/// key whose entries all cancel is kept with no entry.
+/// What a scan must see: in each touched group, every key of `Old` or of `Dlt`
+/// under it in order, and the consolidated entries of `Old` at the keys that
+/// `keep` accepts, with `Dlt`'s entries there apart. A kept key whose entries
+/// all cancel is kept with no entry.
 fn reference(
     old_runs: &[OldRun],
+    dlt: &DltEntries,
     touched: &[Vec<u8>],
     keep: &dyn Fn(&[u8]) -> bool,
 ) -> Vec<Visited> {
-    let (entries, positions) = consolidate(old_runs);
+    let (entries, mut positions) = consolidate(old_runs);
+    positions.extend(dlt.iter().map(|entry| entry.folded.clone()));
     touched
         .iter()
         .map(|group| {
@@ -332,10 +364,16 @@ fn reference(
                 .filter(|key| keep(key))
                 .map(|key| (key.clone(), entries.get(key).cloned().unwrap_or_default()))
                 .collect();
+            let kept_dlt = dlt
+                .iter()
+                .filter(|entry| entry.folded.starts_with(group) && keep(&entry.folded))
+                .map(|entry| (entry.folded.clone(), entry.values.clone()))
+                .collect();
             Visited {
                 group: group.clone(),
                 positions,
                 kept,
+                kept_dlt,
             }
         })
         .collect()
@@ -437,8 +475,9 @@ fn check_case(case: &Case) -> Result<(), TestCaseError> {
     }
 }
 
-/// Both passes visit every key of each touched group and decode exactly the
-/// kept entries, as the reference does.
+/// Both passes visit every key of each touched group, of `Old` or of `Dlt`, and
+/// decode exactly the kept entries of `Old`, as the reference does; `Dlt`'s
+/// values come apart and cost no decode.
 fn check_case_of<D: MergedIndexDefinition<Payload = u8>>(case: &Case) -> Result<(), TestCaseError> {
     let trie = &D::TRIE;
     let old_runs: Vec<OldRun> = case
@@ -455,23 +494,48 @@ fn check_case_of<D: MergedIndexDefinition<Payload = u8>>(case: &Case) -> Result<
         .into_iter()
         .collect();
 
+    // `Dlt` holds the touching rows, decoded: each key once, with its values
+    // summed per payload, in key order.
+    let mut dlt_sums: BTreeMap<Vec<u8>, BTreeMap<u8, ZWeight>> = BTreeMap::new();
+    for raw in &case.touching {
+        let (key, payload, weight) = fold(trie, raw);
+        *dlt_sums
+            .entry(key)
+            .or_default()
+            .entry(payload[0])
+            .or_insert(0) += weight;
+    }
+    let dlt: DltEntries = dlt_sums
+        .into_iter()
+        .map(|(folded, sums)| DecodedEntry {
+            folded,
+            values: sums
+                .into_iter()
+                .filter(|&(_, weight)| weight != 0)
+                .collect(),
+        })
+        .filter(|entry| !entry.values.is_empty())
+        .collect();
+
     let old = snapshot::<Vec<u8>>(&old_runs);
     let kept_streams: Vec<u8> = case.kept_streams.iter().copied().collect();
-    let expected = reference(&old_runs, &touched, &of_streams(&kept_streams));
+    let expected = reference(&old_runs, &dlt, &touched, &of_streams(&kept_streams));
     let kept_payloads: usize = expected
         .iter()
         .flat_map(|visited| visited.kept.iter().map(|(_, entries)| entries.len()))
         .sum();
 
     for pass in PASSES {
-        let (visited, counts) = run_session::<D>(&old, &touched, pass, of_streams(&kept_streams))
-            .map_err(TestCaseError::fail)?;
+        let (visited, counts) =
+            run_session_with::<D>(&old, &dlt, &touched, pass, of_streams(&kept_streams))
+                .map_err(TestCaseError::fail)?;
         prop_assert_eq!(&visited, &expected, "pass {:?}", pass);
 
         // One decode per kept payload; a cancelled value is never decoded.
         prop_assert_eq!(counts.groups, touched.len() as u64);
         prop_assert_eq!(counts.payload_decodes_old, kept_payloads as u64);
-        prop_assert_eq!(counts.cursor_opens, 1);
+        // `Old`'s run cursors, and `Dlt`'s decoded entries.
+        prop_assert_eq!(counts.cursor_opens, 2);
         if pass == Pass::Step {
             prop_assert_eq!(counts.logical_seeks, 0);
         }
@@ -522,8 +586,8 @@ fn positions_nobody_keeps_and_the_group_end_cost_no_value_weight_or_payload_deco
 
             // Positions: A(1) at open, B(1,1), and A(2), which ends the group.
             // Each costs a key decode. Only A(1) is taken, so one value, one
-            // weight, and one payload are decoded. The session never reads
-            // `Dlt`, so no memory run is read.
+            // weight, and one payload are decoded. `Dlt` has no entry, so its
+            // decoded source reads no memory run.
             assert_eq!(counts.positions, 3, "{pass:?}");
             assert_eq!(counts.payload_decodes_old, 1);
             assert_eq!(counts.logical_steps, 2);
@@ -568,7 +632,8 @@ fn seeking_and_stepping_pass_untouched_groups_with_the_same_outputs() {
         // with a key decode each, two payloads.
         let (counts, reads) = &measured[0];
         assert_eq!(counts.groups, 2);
-        assert_eq!(counts.cursor_opens, 1);
+        // `Old`'s run cursors, and `Dlt`'s decoded entries (here none).
+        assert_eq!(counts.cursor_opens, 2);
         assert_eq!(counts.logical_seeks, 2);
         assert_eq!(counts.logical_steps, 4);
         assert_eq!(counts.positions, 7);
@@ -635,10 +700,12 @@ fn a_group_is_scanned_contiguously_with_no_skip() {
 fn a_taken_position_is_taken_once() {
     let old = snapshot(&[(vec![row(a_key(1), 7, 3)], false)]);
     let touched = [group_of(1)];
-    let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &touched, Pass::Seek);
+    let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &[], &touched, Pass::Seek);
     assert_eq!(session.next_group(), Some(group_of(1).as_slice()));
-    assert_eq!(session.take_and_decode(), Ok(vec![(7, 3)]));
-    assert_eq!(session.take_and_decode(), Ok(vec![]));
+    let first = session.take_and_decode().unwrap();
+    assert_eq!((first.old, first.dlt.len()), (vec![(7, 3)], 0));
+    let second = session.take_and_decode().unwrap();
+    assert_eq!((second.old, second.dlt.len()), (vec![], 0));
     assert_eq!(session.counts().payload_decodes_old, 1);
     session.step();
     assert_eq!(session.key(), None);
@@ -648,7 +715,7 @@ fn a_taken_position_is_taken_once() {
 #[test]
 fn nothing_is_read_outside_the_touched_groups_and_an_empty_list_touches_no_group() {
     let old = snapshot(&[(six_groups(), false)]);
-    let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &[], Pass::Seek);
+    let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &[], &[], Pass::Seek);
     assert!(session.next_group().is_none());
     assert_eq!(session.key(), None);
     assert!(session.take_and_decode().is_err());
@@ -662,6 +729,112 @@ fn nothing_is_read_outside_the_touched_groups_and_an_empty_list_touches_no_group
         assert_eq!(visited[0].positions, Vec::<Vec<u8>>::new());
         assert_eq!(counts.groups, 1);
         assert_eq!(counts.payload_decodes_old, 0);
+    }
+}
+
+// ---- Dlt as a source of the scan ----
+
+fn decoded(folded: Vec<u8>, values: &[(u8, ZWeight)]) -> DecodedEntry<u8> {
+    DecodedEntry {
+        folded,
+        values: values.to_vec(),
+    }
+}
+
+/// `Old` is A(1), B(1,1), B(1,3), A(2). `Dlt` replaces A(1) (a pair), inserts
+/// B(1,2) between Old's two B entries, and inserts B(1,4) and A(3), which `Old`
+/// has no neighbour for. The scan of group 1 visits the keys of both sources in
+/// key order, tells which source holds each, and hands `Old`'s and `Dlt`'s
+/// values over apart.
+#[test]
+fn dlt_keys_interleave_with_olds_and_values_come_apart() {
+    run_in_circuit_with_storage(|| {
+        let old = snapshot(&[(
+            vec![
+                row(a_key(1), 1, 1),
+                row(b_key(1, 1), 11, 1),
+                row(b_key(1, 3), 13, 1),
+                row(a_key(2), 2, 1),
+            ],
+            true,
+        )]);
+        let dlt = vec![
+            decoded(a_key(1), &[(1, -1), (5, 1)]),
+            decoded(b_key(1, 2), &[(12, 1)]),
+            decoded(b_key(1, 4), &[(14, 1)]),
+            decoded(a_key(3), &[(3, 1)]),
+        ];
+        for pass in PASSES {
+            let touched = [group_of(1)];
+            let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &dlt, &touched, pass);
+            assert_eq!(session.next_group(), Some(group_of(1).as_slice()));
+            // (key, in Old, in Dlt, Old's values, Dlt's values)
+            let mut seen = Vec::new();
+            while let Some(key) = session.key() {
+                let key = key.to_vec();
+                let (in_old, in_dlt) = (session.in_old(), session.in_dlt());
+                let decoded = session.take_and_decode().unwrap();
+                let dlt_values: Vec<(u8, ZWeight)> = decoded
+                    .dlt
+                    .iter()
+                    .map(|(payload, weight)| (**payload, *weight))
+                    .collect();
+                seen.push((key, in_old, in_dlt, decoded.old, dlt_values));
+                session.step();
+            }
+            assert_eq!(
+                seen,
+                vec![
+                    (a_key(1), true, true, vec![(1, 1)], vec![(1, -1), (5, 1)]),
+                    (b_key(1, 1), true, false, vec![(11, 1)], vec![]),
+                    (b_key(1, 2), false, true, vec![], vec![(12, 1)]),
+                    (b_key(1, 3), true, false, vec![(13, 1)], vec![]),
+                    (b_key(1, 4), false, true, vec![], vec![(14, 1)]),
+                ],
+                "{pass:?}"
+            );
+            let counts = session.counts();
+            // Old's payloads are decoded where Old holds a key: A(1), B(1,1),
+            // B(1,3). Dlt's were decoded before the session and cost nothing.
+            assert_eq!(counts.payload_decodes_old, 3, "{pass:?}");
+            // Positions: A(1) (both sources) at the seek, then B(1,1), B(1,2),
+            // B(1,3), B(1,4), and A(2), which ends the group; two of them hold
+            // `Dlt`'s entry alone.
+            assert_eq!(counts.positions, 6, "{pass:?}");
+            assert_eq!(counts.logical_steps, 5, "{pass:?}");
+            assert_eq!(counts.cursor_opens, 2);
+        }
+    });
+}
+
+/// A touched group that `Old` lacks entirely is a group of `Dlt`'s keys alone,
+/// and a seek that moves only `Dlt`'s source counts as a move.
+#[test]
+fn a_group_only_dlt_holds_is_scanned_and_its_positions_are_counted() {
+    let old = snapshot(&[(vec![row(a_key(1), 1, 1), row(a_key(9), 9, 1)], false)]);
+    let dlt = vec![
+        decoded(a_key(5), &[(5, 1)]),
+        decoded(b_key(5, 1), &[(51, 2)]),
+    ];
+    for pass in PASSES {
+        let (visited, counts) = run_session_with::<TwoLevelsIndex>(
+            &old,
+            &dlt,
+            &[group_of(5)],
+            pass,
+            of_streams(&[1, 2]),
+        )
+        .unwrap();
+        assert_eq!(visited[0].positions, [a_key(5), b_key(5, 1)]);
+        assert_eq!(visited[0].kept, [(a_key(5), vec![]), (b_key(5, 1), vec![])]);
+        assert_eq!(
+            visited[0].kept_dlt,
+            [(a_key(5), vec![(5, 1)]), (b_key(5, 1), vec![(51, 2)])]
+        );
+        assert_eq!(counts.payload_decodes_old, 0);
+        // Positions: A(1) at the opening, then (by the seek, or the step past
+        // A(1)) `Dlt`'s A(5), then B(5,1), and A(9), which ends the group.
+        assert_eq!(counts.positions, 4, "{pass:?}");
     }
 }
 

@@ -287,6 +287,52 @@ fn a_worked_transaction_reads_the_parts_after_and_the_lines_before() {
     }
 }
 
+/// A transaction with no `ΔP` requests nothing of `L⁻`, so the session takes no
+/// step: each seek passes the rest of the group before it, whether `Old` or
+/// `Dlt` holds it (part 1's new line and part 6's supply are only in `Dlt`).
+#[test]
+fn a_group_that_the_lines_do_not_request_is_left_after_its_first_entry() {
+    let dlt = || {
+        vec![
+            line(1, 10, 104, 1, 1_200, 1),
+            line(3, 20, 103, 1, 3_000, -1),
+            line(4, 20, 103, 1, 3_000, 1),
+            partsupp(6, 40, 8, 1),
+        ]
+    };
+    for pass in [Pass::Seek, Pass::Step] {
+        let (state, _) = published(worked_old(), dlt(), pass);
+        with_readers(&state, |readers| {
+            assert_eq!(
+                tuples(&readers.parts.partner()),
+                vec![
+                    (Tup1(1), Tup1("A".into()), 1),
+                    (Tup1(3), Tup1("C".into()), 1),
+                    (Tup1(4), Tup1("D".into()), 1),
+                ],
+                "{pass:?}"
+            );
+            assert!(tuples(&readers.lines.partner()).is_empty(), "{pass:?}");
+        });
+        let counts = state.finish().unwrap().counts;
+        assert_eq!(counts.groups, 4, "{pass:?}");
+        if pass == Pass::Seek {
+            assert_eq!(counts.logical_steps, 0);
+        }
+    }
+}
+
+/// The worked transaction changes parts 1, 2 and 5, so `L⁻` requests their
+/// groups and the session steps through all 7, 2 and 2 of their entries; it
+/// takes no step in the groups of parts 3, 4 and 6.
+#[test]
+fn a_group_that_the_lines_request_is_scanned_whole() {
+    let (state, _) = published(worked_old(), worked_dlt(), Pass::Seek);
+    let counts = state.finish().unwrap().counts;
+    assert_eq!(counts.groups, 6);
+    assert_eq!(counts.logical_steps, 7 + 2 + 2);
+}
+
 #[test]
 fn a_partner_read_refuses_a_part_outside_its_requests_when_checked() {
     let (state, ..) = published(worked_old(), worked_dlt(), Pass::Seek);

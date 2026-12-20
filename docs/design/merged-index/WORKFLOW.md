@@ -5,10 +5,21 @@ filters for its code. This file holds the commands that cross directories: the p
 DBSP and Java test filters, regenerating an index module, and inspecting the compiler pipeline. See
 [README.md](README.md) for the architecture and the code map.
 
-The Q3 harness commands (generate, test, `verify.sh`, the driver, `measure.py`) are in
-[q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md). The Linux measurement handoff is in
-[LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md). Rules for any index and harness are in
+The Q3 driver commands (generate, test, `verify.sh`, the driver, `measure.py`) are in
+[col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md). The Linux measurement handoff is in
+[LINUX-HANDOFF.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md). Rules for any index and experiment are in
 [experiments/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/CLAUDE.md).
+
+Before a new view lands, `col-ivm/view_check.sh` runs it at small scale on this Mac: dbgen at scale
+factor 0.01, a verified run, images, a pilot, per-trace sizes and the trace inventory. It writes to
+the ignored `col-ivm/target/view-check/<view set>/<timestamp>/` and its `summary.md` holds each
+step's outcome ([decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-small-scale-image-check)):
+
+```bash
+# From sql-to-dbsp-compiler/experiments/col-ivm, with JDK 21 and the compiler built
+./view_check.sh                  # the full view set
+./view_check.sh --views V3,V12   # a subset (its own images; no inventory)
+```
 
 Raw artifacts (logs, graph exports, reports) go in ignored `target/` directories. They are
 local only and not tracked documentation.
@@ -72,7 +83,7 @@ mvn test -pl SQL-compiler -Dtest='MergedIndex*Test' -Dsurefire.failIfNoSpecified
 ## Regenerate an index module
 
 An index's generated module (for COL, `merged-index-col/src/generated.rs`) comes from its spec
-(`col.mi`) and the SQL schema it names (`q3-ivm-baseline/query.sql`), and is committed. Regenerate it
+(`col.mi`) and the SQL schema beside it (`schema.sql`), and is committed. Regenerate it
 after changing the spec, the schema, or the emitter:
 
 ```bash
@@ -86,7 +97,7 @@ cargo +1.96.1 test --offline --locked
 A new index crate needs a `generate.sh` of its own. COL's runs the compiler with
 `--noRust --merged-index col.mi --merged-index-output`, then formats the result with rustfmt 1.96.1.
 The compiler wrapper always exits 0, so the script fails when the compiler writes no file; the
-compiler's errors name `col.mi:line:column`. The harness's `verify.sh` regenerates the module and
+compiler's errors name `col.mi:line:column`. The Q3 driver's `verify.sh` regenerates the module and
 fails if the committed file differs (`col-generated-fresh`).
 
 ## Inspect the compiler pipeline
@@ -102,7 +113,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 RUN_DIR="$REPO/target/q3-ivm-runs/$(date -u +%Y%m%dT%H%M%SZ)"
 COMPILER="$REPO/sql-to-dbsp-compiler/SQL-compiler/sql-to-dbsp"
 mkdir -p "$RUN_DIR/graphs" "$RUN_DIR/incremental"
-cp "$REPO/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/query.sql" "$RUN_DIR/query.sql"
+cp "$REPO/sql-to-dbsp-compiler/experiments/col-ivm/query.sql" "$RUN_DIR/query.sql"
 cd "$RUN_DIR/incremental"
 ```
 
@@ -134,9 +145,9 @@ To export the compiler's expanded logical graph, captured by `MonotoneAnalyzer` 
   -o circuit-expanded.rs > "$RUN_DIR/graphs/compiler.log" 2>&1
 ```
 
-Runtime graphs come from the driver's `--dump-runtime-circuit` (see [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md)). State
+Runtime graphs come from the driver's `--dump-runtime-circuit` (see [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)). State
 colors, text markers, and layout in the styled SVGs are presentation only; they add no nodes or
 edges. The generated operators and their state reads are explained in
-[CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CIRCUIT.md).
+[CIRCUIT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CIRCUIT.md).
 The hooks that render these graphs are `ToDot.exportArtifacts` and `StateDotNodesVisitor` in the
 compiler and `dump_runtime_circuit` and `runtime_node_styles` in `src/main.rs`.

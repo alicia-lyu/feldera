@@ -1,0 +1,14 @@
+% Slide 7: one transaction in three steps (shared-traversal.md, phases A to C).
+\begin{tikzpicture}[node distance=9mm,
+    stepbox/.style={diagram stage, text width=46mm, minimum height=26mm, align=left, font=\small}]
+  \node[stepbox, draw=dltc] (a) {\textbf{1. Read $\mathit{Dlt}$ once}\\[3pt]
+    touched groups\\static requests\\decode each change once};
+  \node[stepbox, draw=teal, right=of a] (b) {\textbf{2. Scan the touched groups}\\[3pt]
+    at each key:\\\quad hook: derived requests\\\quad route: keep if requested};
+  \node[stepbox, right=of b] (c) {\textbf{3. Build the deltas}\\[3pt]
+    $\Delta C$, $\Delta O$, $\Delta L$\\from the decoded changes};
+  \draw[link] (a) -- (b);
+  \draw[link] (b) -- (c);
+  \node[small label, below=3mm of b] {requested slices $\to$ the joins' partners};
+  \node[small label, below=3mm of c] {$\to$ the joins' driving deltas};
+\end{tikzpicture}

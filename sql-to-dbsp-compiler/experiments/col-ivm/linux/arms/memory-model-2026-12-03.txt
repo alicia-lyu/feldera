@@ -1,0 +1,8 @@
+# Pilot 1 of the memory-model A/B (DECISIONS.md, 2026-12-03 "The memory arms are stock and
+# budgets"), clustered, dbgen keys, K = 10, three pairs:
+#   linux/run-arms.sh "$R5_OUT/images-v23" linux/arms/memory-model-2026-12-03.txt
+# stock: rss, cache = target = 512 MiB, memtable off. budgets: cache + memtable = 512 MiB,
+# compaction memory the pool of 2 jobs.
+# <tag> <cache MiB> [extra measure.py flags]
+v23-t512-c512 512
+v23-t512-c448-m64-budgets 448 --memory-model budgets --memtable-mib 64 --compaction-jobs 2

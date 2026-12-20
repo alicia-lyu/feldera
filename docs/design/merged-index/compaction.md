@@ -2,7 +2,7 @@
 
 > **Status (2026-11-19):** option 3, prefix filters, is built as an A/B arm, off by default ([decisions.md](decisions.md#2026-11-19-group-reads-skip-runs-by-a-prefix-filter)); a memtable that supersedes option 1 is designed in [memtable.md](memtable.md). The rest stays documentation only. The `sequence` order-key arm exposed cancelled rows piling up at the front of the key range; it is a watch item, below ([Watch for](#watch-for-cancelled-rows-at-the-front-of-the-key-range)).
 >
-> **Earlier status:** documentation only. The user deferred any compaction change on 2026-11-18 and asked for the options set against measurements, respecting the current spine design and aiming at a good layout for every spine, not only the merged index ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-11-18-compaction-is-deferred-its-options-are-documented-with-measurements)). Nothing here is decided. The figures are from the K = 10 pilots of 2026-11-18 (measurement version 14, one repetition, SF 10, about 12.5 rows per transaction), at DBSP's `critical` memory pressure throughout. The measurement version 15 counters (`run_counts`) will fill in the rows marked *pending*.
+> **Earlier status:** documentation only. The user deferred any compaction change on 2026-11-18 and asked for the options set against measurements, respecting the current spine design and aiming at a good layout for every spine, not only the merged index ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-11-18-compaction-is-deferred-its-options-are-documented-with-measurements)). Nothing here is decided. The figures are from the K = 10 pilots of 2026-11-18 (measurement version 14, one repetition, SF 10, about 12.5 rows per transaction), at DBSP's `critical` memory pressure throughout. The measurement version 15 counters (`run_counts`) will fill in the rows marked *pending*.
 
 ## The current policy, from the code
 
@@ -45,7 +45,7 @@ Each is generic to every spine and applies to both modes alike (the research rul
 
 | | Option | Change | Measured quantity it targets | Cost or risk |
 | --- | --- | --- | --- | --- |
-| 1 | **Spill floor.** No file below X bytes even at high or critical pressure; smaller runs stay in memory until merges make them X. In effect a memtable bounded per spine. | `Runtime::min_insert_storage_bytes` and `min_step_storage_bytes` return X instead of 0. | The ~9 to 10 writes per transaction, and the L0 file runs each group read seeks. | Memory up to X per spine at critical pressure, against the resident cost of a small file run (its reader, trailer, index root, and range filter), which version 15 can measure. |
+| 1 | *Superseded by the memtable ([memtable.md](memtable.md), phase 1 built 2026-11-20).* **Spill floor.** No file below X bytes even at high or critical pressure; smaller runs stay in memory until merges make them X. In effect a memtable bounded per spine. | `Runtime::min_insert_storage_bytes` and `min_step_storage_bytes` return X instead of 0. | The ~9 to 10 writes per transaction, and the L0 file runs each group read seeks. | Memory up to X per spine at critical pressure, against the resident cost of a small file run (its reader, trailer, index root, and range filter), which version 15 can measure. |
 | 2 | **Skip runs by key bounds** on `seek_key`. | The seek loops in `CursorList` and `RunMerge` check each run's resident key range first. | Per-run seeks where a run's key range is narrow: the order-keyed traces (RF1's new keys interleave, RF2's are the lowest). | Little for the customer-folded index, whose small runs span many customers. |
 | 3 | **Prefix filters** (RocksDB's prefix Bloom): a filter over a key prefix, such as the customer part of the index's folded key, so group seeks skip runs without that prefix. | A writer option, the probe in the seek path; stored partitioned like the Bloom filters (decision of 2026-11-18). | The index's 11 to 19 per-run seeks per group. | The prefix length per spine; for the index it comes from the `.mi` spec. |
 | 4 | **Bound the run count** (RocksDB's universal compaction trigger): when a spine holds more than R runs, merge its youngest adjacent runs regardless of level thresholds. | `merge_is_eligible` and `try_start_merge`. | Runs per spine, hence per-run seeks. | More write amplification, competing for the one merger thread. |
@@ -58,7 +58,7 @@ The measurement version 15 rerun (A-seek clustered first) gives, per refresh: ea
 
 ## Watch for: cancelled rows at the front of the key range
 
-Observed on 2026-11-19 in the `sequence` order-key arm; not fixed. The user decided to wait for the `uuid` arm before choosing a fix ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-11-19-the-sequence-arm-is-stopped-cancelled-rows-are-a-watch-item)).
+Observed on 2026-11-19 in the `sequence` order-key arm; not fixed. The user decided to wait for the `uuid` arm before choosing a fix ([DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-11-19-the-sequence-arm-is-stopped-cancelled-rows-are-a-watch-item)).
 
 ### The phenomenon
 

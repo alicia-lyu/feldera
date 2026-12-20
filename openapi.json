@@ -9397,6 +9397,14 @@
           }
         }
       },
+      "CompactionMemory": {
+        "type": "string",
+        "description": "How compaction's working memory is bounded under `memory_model` `budgets`.\nSee [`StorageOptions::compaction_memory`].",
+        "enum": [
+          "pool",
+          "charge"
+        ]
+      },
       "CompletionTokenResponse": {
         "type": "object",
         "description": "Response to a completion token creation request.",
@@ -12163,6 +12171,14 @@
           "claim",
           "derived",
           "api"
+        ]
+      },
+      "MemoryModel": {
+        "type": "string",
+        "description": "How the runtime decides where a new batch goes. See\n[`StorageOptions::memory_model`].",
+        "enum": [
+          "rss",
+          "budgets"
         ]
       },
       "MemoryPressure": {
@@ -15928,6 +15944,21 @@
             "nullable": true,
             "minimum": 0
           },
+          "compaction_jobs": {
+            "type": "integer",
+            "description": "The most merges that `compaction_memory` `pool` lets run at once, as\nRocksDB's `max_background_jobs`. If unset, which is the default, it\nis 2.\n\nThe circuit refuses to start if this is 0, if it is set under\n`compaction_memory` `charge`, or if it is set while `memory_model` is\n`rss`.",
+            "default": null,
+            "nullable": true,
+            "minimum": 0
+          },
+          "compaction_memory": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CompactionMemory"
+              }
+            ],
+            "default": "pool"
+          },
           "compression": {
             "allOf": [
               {
@@ -15950,6 +15981,21 @@
               }
             ],
             "default": "storage"
+          },
+          "memtable_mib": {
+            "type": "integer",
+            "description": "The memory budget of the in-memory write buffers (memtables) of the\nintegral traces, in MiB, shared by all of the runtime's traces.\n\nIf set, an integral trace absorbs the batches of many transactions into\none sorted in-memory tree instead of spilling each batch as its own run.\nWhen the trees together exceed the budget, the largest is sealed in the\nbackground, that is, copied into one run on storage. The live total can\novershoot the budget by at most one batch.\n\nThe budget counts toward the process's memory, so it must be less than\nhalf of `max_rss_bytes`, and the circuit refuses to start otherwise.\nWhile a budget is set, memory pressure is measured on the resident\nmemory without the memtables' bytes against `max_rss_bytes` less the\nbudget, since the memtables can be sealed at will.\n\nIf unset, which is the default, there are no memtables.",
+            "default": null,
+            "nullable": true,
+            "minimum": 0
+          },
+          "memory_model": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MemoryModel"
+              }
+            ],
+            "default": "rss"
           },
           "min_step_storage_bytes": {
             "type": "integer",

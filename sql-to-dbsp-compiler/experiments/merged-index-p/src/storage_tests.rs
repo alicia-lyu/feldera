@@ -28,7 +28,9 @@ use dbsp::{
     circuit::{CircuitConfig, CircuitStorageConfig},
     dynamic::{DowncastTrait, DynData, Erase},
     trace::{
-        merged_index::{batch::index_factories, MergedIndexBatch, MergedIndexDefinition, RunMerge},
+        merged_index::{
+            batch::index_factories, MergedIndexBatch, MergedIndexDefinition, RunMerge, Taken,
+        },
         Batch, BatchLocation, BatchReader, Cursor, RunReads, Spine, SpineSnapshot, Trace,
         TraceRole, WithSnapshot,
     },
@@ -249,6 +251,9 @@ fn read_group(merge: &mut RunMerge, p: i64) -> Vec<Row> {
         }
         merge
             .take(|value, weight| {
+                let Taken::Old(value) = value else {
+                    unreachable!("this merge has no delta source")
+                };
                 rows.push((
                     key.clone(),
                     value.downcast_checked::<StoredPayload>().clone(),

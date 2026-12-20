@@ -1,0 +1,16 @@
+% Slide 6: a group seek asks each run's prefix filter and parks the runs that cannot hold the group.
+\begin{tikzpicture}[
+    run/.style={batch,minimum width=26mm},
+    yes/.style={text=teal,font=\small\bfseries},
+    no/.style={text=quiet,font=\small}]
+  \node[run] (r1) {run 1};
+  \node[run,below=2mm of r1] (r2) {run 2};
+  \node[run,below=2mm of r2] (r3) {run 3};
+  \node[run,below=2mm of r3,draw=quiet,text=quiet] (r4) {run 4};
+  \node[diagram stage,left=18mm of r2,yshift=-4mm] (seek) {seek group c5};
+  \foreach \r in {r1,r2,r3,r4} \draw[link] (seek.east) -- (\r.west);
+  \node[yes,right=3mm of r1] {may hold c5: sought};
+  \node[no,right=3mm of r2] {key range excludes c5: parked};
+  \node[yes,right=3mm of r3] {may hold c5: sought};
+  \node[no,right=3mm of r4] {prefix filter says no: parked};
+\end{tikzpicture}

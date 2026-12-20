@@ -62,6 +62,7 @@ fn customer_group(c: i64) -> Vec<SourceRow> {
         Key::CustomerByCustkey(CustomerByCustkeyKey { custkey: c }),
         Payload::CustomerByCustkey(CustomerByCustkeyPayload {
             c_mktsegment: customer_segment(c),
+            ..crate::placeholder::customer()
         }),
         1,
     )];
@@ -76,6 +77,7 @@ fn customer_group(c: i64) -> Vec<SourceRow> {
             Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
                 o_orderdate: Date::from_days(order_date as i32),
                 o_shippriority: j as i32,
+                ..crate::placeholder::orders()
             }),
             1,
         ));
@@ -95,6 +97,7 @@ fn customer_group(c: i64) -> Vec<SourceRow> {
                         )
                         .unwrap(),
                         l_discount: SqlDecimal::<4, 2>::new(i128::from(c % 101), 2).unwrap(),
+                        ..crate::placeholder::lineitem()
                     },
                 ),
                 1,

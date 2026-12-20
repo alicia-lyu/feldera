@@ -50,6 +50,7 @@ fn line_key(custkey: i64, orderkey: i64, linenumber: i32) -> Key {
 fn customer_payload(segment: &str) -> Payload {
     Payload::CustomerByCustkey(CustomerByCustkeyPayload {
         c_mktsegment: segment.into(),
+        ..crate::placeholder::customer()
     })
 }
 
@@ -57,6 +58,7 @@ fn orders_payload(order_date: i32, ship_priority: i32) -> Payload {
     Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
         o_orderdate: Date::from_days(order_date),
         o_shippriority: ship_priority,
+        ..crate::placeholder::orders()
     })
 }
 
@@ -65,6 +67,7 @@ fn lineitem_payload(ship_date: i32, price_mantissa: i128, discount_mantissa: i12
         l_shipdate: Date::from_days(ship_date),
         l_extendedprice: SqlDecimal::<15, 2>::new(price_mantissa, 2).unwrap(),
         l_discount: SqlDecimal::<4, 2>::new(discount_mantissa, 2).unwrap(),
+        ..crate::placeholder::lineitem()
     })
 }
 
@@ -656,23 +659,88 @@ fn extreme_rows() -> [(Key, Payload); 3] {
     ]
 }
 
+/// Pins each payload's field order and widths. Every field holds a different, recognizable
+/// value, so a reordered or resized column changes the bytes. The widening of 2026-12-03 (the
+/// union of the eleven COL queries' columns) changed these bytes. The pins before it were
+/// `\x08BUILDING`, `[1, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff]` and
+/// `[2, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 5, 0]`.
 #[test]
 fn packed_payloads_have_golden_bytes() {
-    let customer = customer_payload("BUILDING");
-    assert_eq!(encode_payload(&customer), b"\x08BUILDING");
-
-    let orders = orders_payload(1, -2);
+    // A string is a LEB128 length and its bytes; an integer or date is little-endian at its
+    // type's width; a decimal takes the narrowest integer for its precision (8 bytes for
+    // DECIMAL(15, 2), 2 for DECIMAL(4, 2)); nothing is padded and nothing is tagged.
+    let customer = Payload::CustomerByCustkey(CustomerByCustkeyPayload {
+        c_name: "N".into(),
+        c_address: "A1".into(),
+        c_nationkey: 7,
+        c_phone: "P".into(),
+        c_acctbal: SqlDecimal::<15, 2>::new(1234, 2).unwrap(),
+        c_mktsegment: "BUILDING".into(),
+        c_comment: "".into(),
+    });
     assert_eq!(
-        encode_payload(&orders),
-        [1, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff]
+        encode_payload(&customer),
+        [
+            &[1, b'N'][..],
+            &[2, b'A', b'1'],
+            &[7, 0, 0, 0, 0, 0, 0, 0],
+            &[1, b'P'],
+            &[0xd2, 4, 0, 0, 0, 0, 0, 0],
+            &[8, b'B', b'U', b'I', b'L', b'D', b'I', b'N', b'G'],
+            &[0],
+        ]
+        .concat()
     );
 
-    // A date takes 4 bytes, the price 8 (precision 15), the discount 2
-    // (precision 4); nothing is padded and nothing is tagged.
-    let lineitem = lineitem_payload(2, 100, 5);
+    let orders = Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
+        o_orderstatus: "O".into(),
+        o_totalprice: SqlDecimal::<15, 2>::new(99, 2).unwrap(),
+        o_orderdate: Date::from_days(1),
+        o_orderpriority: "5-LOW".into(),
+        o_shippriority: -2,
+        o_comment: "".into(),
+    });
+    assert_eq!(
+        encode_payload(&orders),
+        [
+            &[1, b'O'][..],
+            &[99, 0, 0, 0, 0, 0, 0, 0],
+            &[1, 0, 0, 0],
+            &[5, b'5', b'-', b'L', b'O', b'W'],
+            &[0xfe, 0xff, 0xff, 0xff],
+            &[0],
+        ]
+        .concat()
+    );
+
+    let lineitem =
+        Payload::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberPayload {
+            l_partkey: 3,
+            l_suppkey: 4,
+            l_quantity: SqlDecimal::<15, 2>::new(17, 2).unwrap(),
+            l_extendedprice: SqlDecimal::<15, 2>::new(100, 2).unwrap(),
+            l_discount: SqlDecimal::<4, 2>::new(5, 2).unwrap(),
+            l_returnflag: "R".into(),
+            l_shipdate: Date::from_days(2),
+            l_commitdate: Date::from_days(3),
+            l_receiptdate: Date::from_days(4),
+            l_shipmode: "MAIL".into(),
+        });
     assert_eq!(
         encode_payload(&lineitem),
-        [2, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 5, 0]
+        [
+            &[3, 0, 0, 0, 0, 0, 0, 0][..],
+            &[4, 0, 0, 0, 0, 0, 0, 0],
+            &[17, 0, 0, 0, 0, 0, 0, 0],
+            &[100, 0, 0, 0, 0, 0, 0, 0],
+            &[5, 0],
+            &[1, b'R'],
+            &[2, 0, 0, 0],
+            &[3, 0, 0, 0],
+            &[4, 0, 0, 0],
+            &[4, b'M', b'A', b'I', b'L'],
+        ]
+        .concat()
     );
 }
 
@@ -721,27 +789,44 @@ fn packed_payloads_reject_truncated_trailing_and_out_of_range_bytes() {
     }
 
     let key = line_key(1, 2, 3);
-    let packed = |price: i64, discount: i16| {
-        let mut bytes = vec![0, 0, 0, 0];
+    // A Lineitem payload with the given quantity, price and discount, every other column zero
+    // or empty.
+    let packed = |quantity: i64, price: i64, discount: i16| {
+        let mut bytes = vec![0; 16]; // l_partkey, l_suppkey
+        bytes.extend_from_slice(&quantity.to_le_bytes());
         bytes.extend_from_slice(&price.to_le_bytes());
         bytes.extend_from_slice(&discount.to_le_bytes());
+        bytes.push(0); // l_returnflag
+        bytes.extend_from_slice(&[0; 12]); // l_shipdate, l_commitdate, l_receiptdate
+        bytes.push(0); // l_shipmode
         bytes
     };
-    assert!(decode_payload(&key, &packed(0, 0)).is_ok());
+    assert!(decode_payload(&key, &packed(0, 0, 0)).is_ok());
     // The narrow integers hold these mantissas, but the declared precisions
     // do not: precision 4 ends at 9,999 and precision 15 at 10^15 - 1.
     for discount in [10_000, -10_000, i16::MAX, i16::MIN] {
-        assert!(decode_payload(&key, &packed(0, discount)).is_err());
+        assert!(decode_payload(&key, &packed(0, 0, discount)).is_err());
     }
-    for price in [10_i64.pow(15), -(10_i64.pow(15)), i64::MAX, i64::MIN] {
-        assert!(decode_payload(&key, &packed(price, 0)).is_err());
+    for amount in [10_i64.pow(15), -(10_i64.pow(15)), i64::MAX, i64::MIN] {
+        assert!(decode_payload(&key, &packed(0, amount, 0)).is_err());
+        assert!(decode_payload(&key, &packed(amount, 0, 0)).is_err());
     }
 
-    // Strings: a padded length, invalid UTF-8, and a length past the input.
+    // Strings: a padded length, invalid UTF-8, and a length past the input. A Customer payload
+    // opens with `c_name`; the other six columns are zero or empty.
     let customer = customer_key(1);
-    assert!(decode_payload(&customer, b"\x01A").is_ok());
-    assert!(decode_payload(&customer, b"\x81\x00A").is_err());
-    assert!(decode_payload(&customer, b"\x01\xff").is_err());
+    let with_name = |name: &[u8]| {
+        let mut bytes = name.to_vec();
+        bytes.push(0); // c_address
+        bytes.extend_from_slice(&[0; 8]); // c_nationkey
+        bytes.push(0); // c_phone
+        bytes.extend_from_slice(&[0; 8]); // c_acctbal
+        bytes.extend_from_slice(&[0, 0]); // c_mktsegment, c_comment
+        bytes
+    };
+    assert!(decode_payload(&customer, &with_name(b"\x01A")).is_ok());
+    assert!(decode_payload(&customer, &with_name(b"\x81\x00A")).is_err());
+    assert!(decode_payload(&customer, &with_name(b"\x01\xff")).is_err());
     assert!(decode_payload(&customer, b"\x02A").is_err());
 }
 

@@ -1,33 +1,50 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use super::*;
+use crate::narrow::*;
+use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
+use crate::CustomerOrdersLineitemDefinition;
 use crate::{
-    build_batch, prefix_custkey, CustomerByCustkeyKey, CustomerByCustkeyPayload,
+    build_batch,
+    col_scan::CollectedReaders,
+    col_views::{SessionReads, SourceSnapshot},
+    prefix_custkey, prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
-    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, StoredPayload,
+    OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
 };
 use dbsp::{
     circuit::{CircuitConfig, CircuitStorageConfig},
-    dynamic::{DowncastTrait, DynData, Erase},
+    dynamic::{DynData, Erase},
     storage::attribution::Component,
     trace::{
-        merged_index::{Pass, ScanSession, SessionCounts},
+        merged_index::{
+            DecodedEntry, MergedIndexBatch, MergedIndexDefinition, Pass, Published, ScanSession,
+            SessionCounts,
+        },
         with_read_owner, Batch, BatchLocation, BatchReader as DynamicBatchReader,
         BatchReaderFactories, Builder, Cursor, OrdIndexedWSetFactories, RunReads, WithSnapshot,
     },
     typed_batch::{BatchReader, TypedBatch},
     DynZWeight, Runtime,
 };
+use dbsp::{
+    typed_batch::SpineSnapshot,
+    utils::{Tup1, Tup2, Tup3, Tup4},
+    DBData, OrdIndexedZSet,
+};
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 use feldera_types::config::{StorageConfig, StorageOptions};
 use proptest::{prelude::*, test_runner::TestCaseError};
-
-type SourceRow = (Key, Payload, i64);
 
 fn customer(custkey: i64, segment: &str, weight: i64) -> SourceRow {
     (
         Key::CustomerByCustkey(CustomerByCustkeyKey { custkey }),
         Payload::CustomerByCustkey(CustomerByCustkeyPayload {
             c_mktsegment: segment.into(),
+            ..crate::placeholder::customer()
         }),
         weight,
     )
@@ -39,6 +56,7 @@ fn order(custkey: i64, orderkey: i64, day: i32, weight: i64) -> SourceRow {
         Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
             o_orderdate: Date::from_days(day),
             o_shippriority: 7,
+            ..crate::placeholder::orders()
         }),
         weight,
     )
@@ -55,29 +73,10 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
             l_shipdate: Date::from_days(30),
             l_extendedprice: SqlDecimal::new(price, 2).unwrap(),
             l_discount: SqlDecimal::new(4, 2).unwrap(),
+            ..crate::placeholder::lineitem()
         }),
         weight,
     )
-}
-
-fn source(batches: Vec<Vec<SourceRow>>) -> SourceSnapshot {
-    let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
-        Vec<u8>,
-        StoredPayload,
-        i64,
-    >();
-    SourceSnapshot::with_batches(
-        &factories,
-        batches
-            .into_iter()
-            .map(|rows| Arc::new(build_batch(rows).unwrap()))
-            .collect(),
-    )
-}
-
-/// One `Dlt` run of `rows`.
-fn run(rows: Vec<SourceRow>) -> Arc<MergedIndexBatch> {
-    Arc::new(build_batch(rows).unwrap())
 }
 
 fn delta<K: DBData, V: DBData>(rows: Vec<(K, V, i64)>) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
@@ -88,30 +87,6 @@ fn delta<K: DBData, V: DBData>(rows: Vec<(K, V, i64)>) -> SpineSnapshot<OrdIndex
             .collect(),
     );
     TypedBatch::new(batch.into_inner().into_ro_snapshot())
-}
-
-/// The rows of `batch` with nonzero weights. The cursor of a snapshot of
-/// several batches sums each row's weights across them.
-fn tuples<K: DBData, V: DBData>(
-    batch: &impl BatchReader<Key = K, Val = V, DynR = DynZWeight, Time = ()>,
-) -> Vec<(K, V, i64)> {
-    let mut cursor = batch.inner().cursor();
-    let mut rows = Vec::new();
-    while cursor.key_valid() {
-        while cursor.val_valid() {
-            let weight = **cursor.weight();
-            if weight != 0 {
-                rows.push((
-                    cursor.key().downcast_checked::<K>().clone(),
-                    cursor.val().downcast_checked::<V>().clone(),
-                    weight,
-                ));
-            }
-            cursor.step_val();
-        }
-        cursor.step_key();
-    }
-    rows
 }
 
 fn money(hundredths: i128) -> SqlDecimal<15, 2> {
@@ -131,23 +106,23 @@ fn line_value(
 
 /// A state whose partner reads check their contract, as the tests and the validation runs do;
 /// the measured driver's state does not.
-fn checked_state() -> Q3State {
-    let state = Q3State::default();
+fn checked_state() -> ColViews {
+    let state = ColViews::default();
     state.enable_contract_check();
     state
 }
 
 /// Publishes `old` and `dlt` and collects their groups with the `Seek` pass.
 /// Returns the state and the driving deltas that the collection handed over.
-fn published(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> (Q3State, DrivingDeltas) {
+fn published(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> (ColViews, DrivingDeltas) {
     let state = checked_state();
     state.publish(source(old), run(dlt)).unwrap();
-    let driving = state.collect(Pass::Seek).unwrap().driving;
+    let driving = state.collect(Pass::Seek).unwrap().q3();
     (state, driving)
 }
 
 /// [`published`], for a test that does not use the driving deltas.
-fn published_state(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> Q3State {
+fn published_state(old: Vec<Vec<SourceRow>>, dlt: Vec<SourceRow>) -> ColViews {
     published(old, dlt).0
 }
 
@@ -273,20 +248,11 @@ fn reads(
     }
 }
 
-/// A driving delta as the snapshot that a join hands its reader.
-fn snap<K: DBData, V: DBData>(batch: OrdIndexedZSet<K, V>) -> SpineSnapshot<OrdIndexedZSet<K, V>> {
-    TypedBatch::new(batch.into_inner().into_ro_snapshot())
-}
-
 /// The readers of a published and collected `state`.
-fn with_readers<T>(state: &Q3State, f: impl FnOnce(&CollectedReaders) -> T) -> T {
+fn with_readers<T>(state: &ColViews, f: impl FnOnce(&CollectedReaders) -> T) -> T {
     let views = state.views().unwrap();
     let readers = views.collected().unwrap();
     f(readers)
-}
-
-fn requests_of<R: ReaderDefinition>(reader: &SealedReader<R>) -> Vec<Vec<u8>> {
-    reader.requests().iter().map(<[u8]>::to_vec).collect()
 }
 
 #[test]
@@ -428,13 +394,13 @@ fn joined_orders_are_read_at_the_customer_and_order_of_the_request() {
         ]
     );
     // The order `(2, 21)` has a row in `ΔJ` too (it is in `ΔC`'s customer), and
-    // is requested, but holds no line item.
+    // is requested, but holds no line item: the read at its key is empty.
     let with_empty = delta(vec![(
         Tup2(2, 21),
         Tup3(SqlString::from("x"), Date::from_days(10), 7),
         1,
     )]);
-    assert!(tuples(&state_with_lines.lineitems_before(&with_empty).unwrap()).len() == 2);
+    assert!(tuples(&state_with_lines.lineitems_before(&with_empty).unwrap()).is_empty());
     // `(2, 22)` has a line item but no order: `ΔJ` has no row there, so a
     // request for it is outside `L⁻`'s requests.
     let stray = delta(vec![(
@@ -534,7 +500,7 @@ fn the_after_read_is_the_requested_slice_of_old_and_dlt() {
         &state.old().unwrap().batches()[0],
         &old.batches()[0]
     ));
-    let driving = state.collect(Pass::Seek).unwrap().driving;
+    let driving = state.collect(Pass::Seek).unwrap().q3();
     // `ΔC` holds all three customers' changes, and goes whole to the circuit.
     assert_eq!(tuples(&driving.customers).len(), 5);
     // `C⁺` holds the customers that `ΔO` requests (2 and 4), not customer 3
@@ -593,7 +559,12 @@ fn publication_collection_and_release_follow_one_order() {
         .err()
         .unwrap()
         .contains("already collected"));
-    assert!(tuples(&state.lineitems_before(&delta(Vec::new())).unwrap()).is_empty());
+    assert!(tuples(
+        &state
+            .lineitems_before(&delta::<Tup2<i64, i64>, Tup1<SqlString>>(Vec::new()))
+            .unwrap()
+    )
+    .is_empty());
     state.finish().unwrap();
     assert!(state.finish().is_err());
 }
@@ -818,15 +789,18 @@ fn check_readers(
                 .collect()
         };
         prop_assert_eq!(
-            requests_of(&readers.customers),
+            requests_of(&readers.chain().customers),
             groups(&customers_of_delta_orders)
         );
         prop_assert_eq!(
-            requests_of(&readers.orders),
+            requests_of(&readers.chain().orders),
             groups(&customers_of_delta_customers)
         );
-        prop_assert_eq!(requests_of(&readers.joined), nodes(&nodes_of_delta_lines));
-        prop_assert_eq!(requests_of(&readers.lines), nodes(&nodes_of_delta_joined));
+        prop_assert_eq!(
+            readers.chain().joined_requests(),
+            nodes(&nodes_of_delta_lines)
+        );
+        prop_assert_eq!(chain_lines_requests(readers), nodes(&nodes_of_delta_joined));
 
         // `C⁺`: the customers after, at the customers of `ΔO`.
         let customers: Vec<_> = after
@@ -840,7 +814,10 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.customers.partner()), wanted(customers));
+        prop_assert_eq!(
+            tuples(&q3_customers_partner(readers.chain())),
+            wanted(customers)
+        );
 
         // `O⁻`: the orders before, at the customers of `ΔC`.
         let orders: Vec<_> = before
@@ -851,14 +828,14 @@ fn check_readers(
                 {
                     Some((
                         Tup1(k.custkey),
-                        Tup3(k.orderkey, p.o_orderdate, p.o_shippriority),
+                        Tup4(k.orderkey, p.o_orderdate, p.o_shippriority, p.o_totalprice),
                         *weight,
                     ))
                 }
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.orders.partner()), wanted(orders));
+        prop_assert_eq!(tuples(&readers.chain().orders.partner()), wanted(orders));
 
         // `J⁺`: `J` after, at the nodes of `ΔL`.
         let joined: Vec<_> = joined_rows(&after)
@@ -874,7 +851,7 @@ fn check_readers(
                 )
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.joined.partner()), wanted(joined));
+        prop_assert_eq!(tuples(&q3_joined_partner(readers.chain())), wanted(joined));
 
         // `L⁻`: the line items before, at the nodes where `ΔJ` has a row.
         let lines: Vec<_> = before
@@ -891,7 +868,7 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.lines.partner()), wanted(lines));
+        prop_assert_eq!(tuples(&q3_lines_partner(readers)), wanted(lines));
         Ok(())
     })?;
     // Whatever the delta, the collecting thread reads under no owner but the index's and the
@@ -1075,14 +1052,14 @@ fn delta_joined_requests_follow_customer_changes_and_moved_orders() {
     );
     with_readers(&state, |readers| {
         assert_eq!(
-            requests_of(&readers.lines),
+            chain_lines_requests(readers),
             vec![
                 prefix_custkey_orderkey(2, 20),
                 prefix_custkey_orderkey(2, 21)
             ]
         );
-        assert!(requests_of(&readers.customers).is_empty());
-        assert!(requests_of(&readers.joined).is_empty());
+        assert!(requests_of(&readers.chain().customers).is_empty());
+        assert!(readers.chain().joined_requests().is_empty());
     });
 }
 
@@ -1090,13 +1067,13 @@ fn delta_joined_requests_follow_customer_changes_and_moved_orders() {
 /// requests then returns the batch, and the partner read walks nothing of the circuit's delta.
 #[test]
 fn the_contract_check_is_off_unless_enabled() {
-    let state = Q3State::default();
+    let state = ColViews::default();
     state
         .publish(source(vec![]), run(vec![order(2, 20, 10, 1)]))
         .unwrap();
     state.collect(Pass::Seek).unwrap();
     let outside = delta(vec![(Tup1(9), Tup3(90, Date::from_days(0), 0), 1)]);
-    let (result, _, other) = run_reads_of(|| state.customers_after(&outside));
+    let (result, _, other) = run_reads_of(|| state.chain_customers_after(&outside));
     assert!(tuples(&result.unwrap()).is_empty());
     // Nothing of the delta was read under any owner.
     assert_eq!(other, RunReads::default());
@@ -1108,7 +1085,7 @@ fn the_contract_check_is_off_unless_enabled() {
         .unwrap();
     checked.collect(Pass::Seek).unwrap();
     assert!(checked
-        .customers_after(&outside)
+        .chain_customers_after(&outside)
         .unwrap_err()
         .contains("outside the requests"));
 }
@@ -1122,8 +1099,8 @@ fn a_node_where_the_delta_terms_cancel_is_not_requested() {
         vec![customer(5, "A", 1), order(5, 50, 10, -1)],
     );
     with_readers(&state, |readers| {
-        assert!(requests_of(&readers.lines).is_empty());
-        assert!(tuples(&readers.lines.partner()).is_empty());
+        assert!(chain_lines_requests(readers).is_empty());
+        assert!(tuples(&q3_lines_partner(readers)).is_empty());
     });
 }
 
@@ -1148,14 +1125,14 @@ fn an_inserted_order_is_stepped_between_the_orders_of_old() {
     );
     with_readers(&state, |readers| {
         assert_eq!(
-            requests_of(&readers.lines),
+            chain_lines_requests(readers),
             vec![
                 prefix_custkey_orderkey(2, 20),
                 prefix_custkey_orderkey(2, 40)
             ]
         );
         assert_eq!(
-            tuples(&readers.joined.partner())
+            tuples(&q3_joined_partner(readers.chain()))
                 .into_iter()
                 .map(|(Tup2(_, order), _, weight)| (order, weight))
                 .collect::<Vec<_>>(),
@@ -1168,9 +1145,9 @@ fn an_inserted_order_is_stepped_between_the_orders_of_old() {
 
 /// The run reads that `collect` makes on this thread for the merged index, and
 /// for every other owner together.
-fn collect_reads_of(state: &Q3State, pass: Pass) -> (DrivingDeltas, RunReads, RunReads) {
+fn collect_reads_of(state: &ColViews, pass: Pass) -> (DrivingDeltas, RunReads, RunReads) {
     let (collection, index, other) = run_reads_of(|| state.collect(pass).unwrap());
-    (collection.driving, index, other)
+    (collection.q3(), index, other)
 }
 
 /// `collect` is one pass over `Dlt` and one scan session over the worked
@@ -1194,19 +1171,11 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
         state.publish(old, Arc::new(dlt)).unwrap();
 
         let (driving, collecting, collecting_other) = collect_reads_of(&state, Pass::Seek);
-        // The routing's reads of the driving deltas `ΔC` and `ΔO`, which it merges forward
-        // alongside the scan, are the requested-slice owner's: each cursor lands on its first
-        // key (2 key reads), and customer 5's rows are read (`ΔC`'s two and `ΔO`'s one, 3 value
-        // and 3 weight reads). No seek, and nothing is left to the default owner.
-        assert_eq!(
-            collecting_other,
-            RunReads {
-                memory_key_reads: 2,
-                memory_value_reads: 3,
-                memory_weight_reads: 3,
-                ..RunReads::default()
-            }
-        );
+        // The routing no longer reads the driving deltas `ΔC` and `ΔO`: it takes `Dlt`'s values
+        // from the scan, where the capture decoded them once, so the requested-slice owner and
+        // every owner but the index's read nothing here (they read 2 keys, 3 values and 3
+        // weights of `ΔC` and `ΔO` before the overlay moved into the scan).
+        assert_eq!(collecting_other, RunReads::default());
 
         let DrivingDeltas {
             customers: customers_delta,
@@ -1265,15 +1234,22 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
         // One group, c5, and every entry of it is kept: `ΔO` requests c5 (so
         // `C⁺` keeps c5), `ΔC` requests c5 (so `O⁻` keeps o3 and o4), and
         // `ΔJ` has a row at (5, 3), (5, 4), and (5, 5) (so `L⁻` keeps l7, l8,
-        // and l9). Six payloads are decoded, as when the group was buffered
-        // whole; five of `Dlt` (`ΔC` two, `ΔO` one, `ΔL` two), now in the
-        // capture. One cursor is opened, over `Old`: the session does not read
-        // `Dlt`.
+        // and l9). Six payloads of `Old` are decoded, as when the group was
+        // buffered whole; five of `Dlt` (`ΔC` two, `ΔO` one, `ΔL` two), in the
+        // capture, and never again.
         //
-        // Index reads: seven key decodes (the positions c5, o3, l7, l8, o4,
-        // l9, c6), six value and six weight decodes for the kept entries;
-        // memory: the memory run's first key (c7), and `Dlt`'s four keys, five
-        // values, and five weights, read by the capture.
+        // Two cursors are opened, over `Old`'s runs and over `Dlt`'s decoded
+        // entries (version 26; it was one before the overlay moved into the
+        // scan). The scan merges them in key order, so the keys that only `Dlt`
+        // holds are positions: o5, l10, and l11 join the seven of `Old` (c5, o3,
+        // l7, l8, o4, l9, c6), which makes ten positions and nine steps where
+        // there were seven and six. They are memory reads of the decoded
+        // entries: no key decode, no value or weight read.
+        //
+        // Index reads: seven key decodes (the positions of `Old`), six value and
+        // six weight decodes for the kept entries of `Old`; memory: the memory
+        // run's first key (c7), and `Dlt`'s four keys, five values, and five
+        // weights, read by the capture.
         let report = state.finish().unwrap();
         assert_eq!(report.run_reads, collecting);
         // The collecting thread's reads, per owner: the index's, the routing's under the
@@ -1293,12 +1269,63 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
             report.counts,
             SessionCounts {
                 groups: 1,
-                cursor_opens: 1,
+                cursor_opens: 2,
                 logical_seeks: 0,
-                logical_steps: 6,
-                positions: 7,
+                logical_steps: 9,
+                positions: 10,
                 payload_decodes_old: 6,
                 payload_decodes_dlt: 5,
+                cancelled: 0,
+            }
+        );
+    });
+}
+
+/// The worked transaction's insert without its customer change: order 5 with line
+/// items 10 and 11 under an unchanged customer 5, as TPC-H's RF1 inserts. `ΔC` is
+/// empty, so `O⁻` requests nothing and no old order has a row of `ΔJ`: of `Old`'s
+/// six entries in the group, only the customer is decoded, for `C⁺`. The scan still
+/// reads a key at every position of the group (skipping the unrequested subtrees of
+/// orders 3 and 4 is deferred).
+#[test]
+fn an_insert_under_an_unchanged_customer_decodes_only_the_customer() {
+    in_storage_runtime(|| {
+        let (old_file, old_memory, _) = worked_runs();
+        let dlt = build_batch(vec![
+            order(5, 5, 11, 1),
+            line(5, 5, 10, 200, 1),
+            line(5, 5, 11, 200, 1),
+        ])
+        .unwrap();
+        let factories = OrdIndexedWSetFactories::<DynData, DynData, DynZWeight>::new::<
+            Vec<u8>,
+            StoredPayload,
+            i64,
+        >();
+        let old = SourceSnapshot::with_batches(
+            &factories,
+            vec![Arc::new(old_file), Arc::new(old_memory)],
+        );
+        let state = checked_state();
+        state.publish(old, Arc::new(dlt)).unwrap();
+        let (_, collecting, _) = collect_reads_of(&state, Pass::Seek);
+
+        // Ten positions as in the worked transaction (`Old`'s seven, c5 to c6,
+        // and o5, l10, l11 from `Dlt`), seven key decodes, but one value, one
+        // weight, and one payload decode: the customer. Memory: the memory
+        // run's first key (c7), and `Dlt`'s three keys, values, and weights.
+        assert_eq!(collecting, with_memory(reads(0, 0, 7, 1, 1), 4, 3, 3));
+        let report = state.finish().unwrap();
+        assert_eq!(
+            report.counts,
+            SessionCounts {
+                groups: 1,
+                cursor_opens: 2,
+                logical_seeks: 0,
+                logical_steps: 9,
+                positions: 10,
+                payload_decodes_old: 1,
+                payload_decodes_dlt: 3,
                 cancelled: 0,
             }
         );
@@ -1345,7 +1372,7 @@ fn finish_returns_each_transactions_session_reads() {
 }
 
 /// Collecting leaves no read to the default owner on the collecting thread: the capture of
-/// `Dlt` is the index's, and the routing's merge of the driving deltas is the requested slice's.
+/// `Dlt` is the index's, and no other owner reads.
 #[test]
 fn collect_leaves_zero_query_reads_on_the_collecting_thread() {
     let state = published_state(
@@ -1372,32 +1399,45 @@ fn collect_leaves_zero_query_reads_on_the_collecting_thread() {
         RunReads::default()
     );
     assert!(reads.driver_reads[Component::MergedIndex as usize].memory_key_reads > 0);
-    // The routing merged `ΔC` and `ΔO` forward: reads, and no seek.
-    let slice = reads.driver_reads[Component::RequestedSlice as usize];
-    assert!(slice.memory_key_reads > 0);
-    assert_eq!(slice.seeks, 0);
+    // The routing no longer merges `ΔC` and `ΔO` forward: `Dlt`'s values come from the scan,
+    // so the requested-slice owner reads nothing while collecting.
+    assert_eq!(
+        reads.driver_reads[Component::RequestedSlice as usize],
+        RunReads::default()
+    );
 }
 
 /// What a scan of the touched groups saw: per group, the positions and the
-/// payloads decoded.
+/// payloads of `Old` decoded.
 type Scanned = Vec<(Vec<u8>, usize, usize)>;
 
-/// Scans the touched groups, reading every entry, with the run reads of the
-/// merged index and of every other owner.
+/// A row as the decoded entry of `Dlt` that the capture makes of it: one value.
+fn decoded_entry((key, payload, weight): SourceRow) -> DecodedEntry<Payload> {
+    DecodedEntry {
+        folded: CustomerOrdersLineitemDefinition::fold(&key)
+            .as_bytes()
+            .to_vec(),
+        values: vec![(payload, weight)],
+    }
+}
+
+/// Scans the touched groups of `old` and the decoded entries of `Dlt`, reading
+/// every entry, with the run reads of the merged index and of every other owner.
 fn scan_col(
     old: &SourceSnapshot,
+    dlt: &[DecodedEntry<Payload>],
     touched: &[Vec<u8>],
     pass: Pass,
 ) -> ((Scanned, SessionCounts), RunReads, RunReads) {
     run_reads_of(|| {
         with_read_owner(Component::MergedIndex, || {
             let mut session =
-                ScanSession::<CustomerOrdersLineitemDefinition>::new(old, touched, pass);
+                ScanSession::<CustomerOrdersLineitemDefinition>::new(old, dlt, touched, pass);
             let mut scanned = Vec::new();
             while let Some(group) = session.next_group() {
                 let (mut positions, mut payloads) = (0, 0);
                 while session.key().is_some() {
-                    payloads += session.take_and_decode().unwrap().len();
+                    payloads += session.take_and_decode().unwrap().old.len();
                     positions += 1;
                     session.step();
                 }
@@ -1462,18 +1502,25 @@ fn the_passes_pass_untouched_groups_in_different_ways() {
         );
         let touched = [5, 8, 10].map(prefix_custkey).to_vec();
 
-        let ((seek_scanned, seek), seek_reads, seek_other) = scan_col(&old, &touched, Pass::Seek);
-        let ((step_scanned, step), step_reads, step_other) = scan_col(&old, &touched, Pass::Step);
+        // `Dlt` inserts customer c10, whom `Old` lacks: the one key of a group that only `Dlt`
+        // holds.
+        let dlt = [decoded_entry(customer(10, "NEW", 1))];
+
+        let ((seek_scanned, seek), seek_reads, seek_other) =
+            scan_col(&old, &dlt, &touched, Pass::Seek);
+        let ((step_scanned, step), step_reads, step_other) =
+            scan_col(&old, &dlt, &touched, Pass::Step);
 
         // The outputs are equal: the six entries of c5, the three of c8, and
-        // nothing of c10, which has no entry in `Old`.
+        // the one position of c10, which `Old` lacks and `Dlt` holds (no
+        // payload of `Old` is decoded there).
         assert_eq!(step_scanned, seek_scanned);
         assert_eq!(
             seek_scanned,
             vec![
                 (prefix_custkey(5), 6, 6),
                 (prefix_custkey(8), 3, 3),
-                (prefix_custkey(10), 0, 0),
+                (prefix_custkey(10), 1, 0),
             ]
         );
         for other in [seek_other, step_other] {
@@ -1481,7 +1528,7 @@ fn the_passes_pass_untouched_groups_in_different_ways() {
         }
         for counts in [seek, step] {
             assert_eq!(counts.groups, 3);
-            assert_eq!(counts.cursor_opens, 1);
+            assert_eq!(counts.cursor_opens, 2);
             assert_eq!(counts.payload_decodes_old, 9);
             assert_eq!(counts.cancelled, 0);
         }
@@ -1496,24 +1543,30 @@ fn the_passes_pass_untouched_groups_in_different_ways() {
         // - c8: the seek moves F from c6 and M from c7 (run seeks 2 and 3),
         //   landing on c8 (9); M is exhausted. The scan steps through o8 and
         //   l13 (10, 11) to c9 (12): 3 steps. Nothing is skipped.
-        // - c10: the seek moves F from c9 (run seek 4) past the end.
-        // 3 logical seeks, 4 run seeks, 9 steps, 12 positions; F decodes a key
-        // for each of them (the memory run decodes nothing, and the seek past
-        // the end lands on no key). The one memory key read is M's opening
-        // key; `Dlt` is not read.
+        // - c10: the seek moves F from c9 (run seek 4) past the end, and the
+        //   position is `Dlt`'s c10 (13), a key that no run holds. The scan takes
+        //   it and steps past it (1 step) to the end.
+        // 3 logical seeks, 4 run seeks, 10 steps, 13 positions; F decodes a key
+        // for each position but the last (the memory run decodes nothing, and
+        // `Dlt`'s c10 is a read of a decoded entry, not a key decode). The one
+        // memory key read is M's opening key; the decoded `Dlt` is not a run.
+        // Before version 26 `Dlt` was not in the scan: the seek past the end
+        // landed on no key, so there were 9 steps and 12 positions.
         assert_eq!(
             (seek.logical_seeks, seek.logical_steps, seek.positions),
-            (3, 9, 12)
+            (3, 10, 13)
         );
         assert_eq!(seek_reads, with_memory(reads(4, 0, 12, 9, 9), 1, 0, 0));
 
         // Step. Every key up to c9 and o9 is a position, 18 in all, and every
         // one is stepped past once: 18 steps and, F having 17 of the keys,
-        // 17 key decodes (c7 is in memory). No seek. The memory read is again
-        // M's opening key.
+        // 17 key decodes (c7 is in memory). The 18th step lands on `Dlt`'s c10,
+        // the 19th position, which the scan takes and steps past (the 19th
+        // step; before version 26 the 18th step ended the walk). No seek. The
+        // memory read is again M's opening key.
         assert_eq!(
             (step.logical_seeks, step.logical_steps, step.positions),
-            (0, 18, 18)
+            (0, 19, 19)
         );
         assert_eq!(step_reads, with_memory(reads(0, 0, 17, 9, 9), 1, 0, 0));
     });

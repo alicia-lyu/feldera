@@ -1,10 +1,23 @@
-//! A merging cursor over the runs of a merged-index snapshot.
+//! A merging cursor over the runs of a merged-index snapshot, and the decoded
+//! entries of a transaction's delta.
 //!
 //! A snapshot of the index is several immutable runs, and an entry may be
 //! split across them: a deletion not yet compacted sits in one run, the
 //! insertion it cancels in another. [`RunMerge`] walks the union of the runs'
 //! folded keys in order, and reads weights and values only when the caller
 //! takes an entry.
+//!
+//! # The delta source
+//!
+//! Beside the byte runs, a merge may take the transaction's delta (`Dlt`) as a
+//! source of *decoded* entries ([`DecodedEntry`]: a folded key and its decoded
+//! payloads with their weights, ascending by key). The delta was decoded once
+//! before the scan, so the merge only walks it. Its keys interleave with the
+//! runs' keys, so a key that only `Dlt` holds is a position like any other.
+//! The runs and the delta stay apart: [`RunMerge::take`] reports each value
+//! tagged with its source ([`Taken`]) and never adds a delta weight to a run's,
+//! since a join is bilinear and the after state is the unconsolidated sum
+//! (`prop:overlay` of the write-up).
 //!
 //! Compare [`CursorList`](crate::trace::cursor::CursorList), which consolidates
 //! as it moves: at every landing it reads each run's first value and weight, to
@@ -27,7 +40,7 @@
 //! each with its weight summed over the runs, and skips a value whose weights
 //! sum to zero. It counts the skipped values ([`RunMerge::cancelled`]): they
 //! cost a value and a weight read each, an inherent price of reading an
-//! uncompacted run set. `take` consumes the values of the runs at the key, so
+//! uncompacted run set. `take` consumes the values at the key, so
 //! it visits nothing the second time. [`RunMerge::step`] and
 //! [`RunMerge::seek`] reposition the values of the keys they land on.
 //!
@@ -57,8 +70,28 @@ use super::MergedIndexBatch;
 
 type RunCursor<'a> = <MergedIndexBatch as BatchReader>::Cursor<'a>;
 
-/// A merging cursor over the runs of a snapshot; see the [module docs](self).
-pub struct RunMerge<'a> {
+/// One entry of the delta, decoded: the values of one folded key with their
+/// weights. The delta's entries are ascending by `folded`, and each value is
+/// distinct within its key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedEntry<P> {
+    pub folded: Vec<u8>,
+    pub values: Vec<(P, ZWeight)>,
+}
+
+/// A value that [`RunMerge::take`] visits, tagged with the source that holds it.
+pub enum Taken<'v, 'd, P> {
+    /// A value of the runs, still encoded. Its weight is summed over the runs.
+    /// The caller decodes it, and only if it keeps the entry.
+    Old(&'v DynData),
+    /// A value of the delta, already decoded, with the weight it was stored with.
+    Dlt(&'d P),
+}
+
+/// A merging cursor over the runs of a snapshot and the decoded entries of a
+/// delta; see the [module docs](self). `P` is the decoded payload type of the
+/// delta source, `()` for a merge with none.
+pub struct RunMerge<'a, P = ()> {
     runs: Vec<RunCursor<'a>>,
 
     /// The batch of each run, which answers group-scoped probes.
@@ -85,9 +118,21 @@ pub struct RunMerge<'a> {
     /// Set by [`RunMerge::exhaust`]: the position is past every key, though
     /// the run cursors are not.
     exhausted: bool,
+
+    /// The decoded entries of the delta, and the index of the first one at or
+    /// past the position. The delta holds only the touched groups and is never
+    /// parked.
+    delta: &'a [DecodedEntry<P>],
+    delta_next: usize,
+
+    /// Whether the delta's next entry is at the smallest key.
+    delta_at_key: bool,
+
+    /// Whether [`RunMerge::take`] has visited the delta's entry at the key.
+    delta_taken: bool,
 }
 
-impl<'a> RunMerge<'a> {
+impl<'a> RunMerge<'a, ()> {
     /// Opens one cursor per run of `snapshot`, and positions on the smallest
     /// first key. A file run decodes its first key and nothing else.
     pub fn new(snapshot: &'a SpineSnapshot<MergedIndexBatch>) -> Self {
@@ -101,6 +146,23 @@ impl<'a> RunMerge<'a> {
         snapshot: &'a SpineSnapshot<MergedIndexBatch>,
         group_prefix: Option<PrefixSpec<DynData>>,
     ) -> Self {
+        Self::with_delta(snapshot, group_prefix, &[])
+    }
+}
+
+impl<'a, P> RunMerge<'a, P> {
+    /// Like [`with_group_prefix`](RunMerge::with_group_prefix), with the decoded
+    /// entries of the delta as a source beside the runs. `delta` must be
+    /// ascending by folded key, with no key twice.
+    pub fn with_delta(
+        snapshot: &'a SpineSnapshot<MergedIndexBatch>,
+        group_prefix: Option<PrefixSpec<DynData>>,
+        delta: &'a [DecodedEntry<P>],
+    ) -> Self {
+        debug_assert!(
+            delta.windows(2).all(|pair| pair[0].folded < pair[1].folded),
+            "the delta's entries must be strictly ascending by folded key"
+        );
         let batches: Vec<&'a MergedIndexBatch> =
             snapshot.batches().iter().map(|run| &**run).collect();
         let mut merge = Self {
@@ -112,6 +174,10 @@ impl<'a> RunMerge<'a> {
             at_key: Vec::new(),
             cancelled: 0,
             exhausted: false,
+            delta,
+            delta_next: 0,
+            delta_at_key: false,
+            delta_taken: false,
         };
         merge.find_smallest_key();
         merge
@@ -122,11 +188,15 @@ impl<'a> RunMerge<'a> {
         self.runs.len()
     }
 
-    /// The smallest key over the runs, or `None` when every run is exhausted.
-    /// After a [`seek_group`](Self::seek_group) that parked some run, `None`
-    /// also once the smallest key leaves the group.
+    /// The smallest key over the runs and the delta, or `None` when every
+    /// source is exhausted. After a [`seek_group`](Self::seek_group) that parked
+    /// some run, `None` also once the smallest key leaves the group.
     pub fn key(&self) -> Option<&[u8]> {
-        let key = self.at_key.first().map(|&run| key_of(&self.runs[run]))?;
+        let key = match self.at_key.first() {
+            Some(&run) => key_of(&self.runs[run]),
+            None if self.delta_at_key => self.delta[self.delta_next].folded.as_slice(),
+            None => return None,
+        };
         match &self.parked_group {
             Some(group) if !key.starts_with(group) => None,
             _ => Some(key),
@@ -143,19 +213,45 @@ impl<'a> RunMerge<'a> {
         self.cancelled
     }
 
-    /// Moves past the current key in every run at it. Reads no value or weight.
-    /// Does nothing when every run is exhausted.
+    /// Whether some run holds the current key, parked runs excluded. A run
+    /// that holds it may still have nothing left after the weights cancel.
+    pub fn holds_old(&self) -> bool {
+        !self.at_key.is_empty()
+    }
+
+    /// Whether the delta has an entry at the current key.
+    pub fn holds_delta(&self) -> bool {
+        self.delta_at_key
+    }
+
+    /// The delta's values at the current key, decoded, or nothing if the delta
+    /// has no entry there. Unlike [`take`](Self::take) this does not consume
+    /// them, and it reads nothing.
+    pub fn delta_values(&self) -> &'a [(P, ZWeight)] {
+        if self.delta_at_key {
+            &self.delta[self.delta_next].values
+        } else {
+            &[]
+        }
+    }
+
+    /// Moves past the current key in every source at it. Reads no value or
+    /// weight. Does nothing when every source is exhausted.
     pub fn step(&mut self) {
         for &run in &self.at_key {
             self.runs[run].step_key();
+        }
+        if self.delta_at_key {
+            self.delta_next += 1;
+            self.delta_taken = false;
         }
         self.find_smallest_key();
     }
 
     /// Moves every run whose key is below `target` to its first key at or past
-    /// `target`, one seek per such run. Reads no value or weight. Returns
-    /// whether any run moved, so `false` means the position was already at or
-    /// past `target`.
+    /// `target`, one seek per such run, and the delta likewise. Reads no value
+    /// or weight. Returns whether any source moved, so `false` means the
+    /// position was already at or past `target`.
     pub fn seek(&mut self, target: &[u8]) -> bool {
         if self.exhausted {
             return false;
@@ -169,16 +265,30 @@ impl<'a> RunMerge<'a> {
                 moved = true;
             }
         }
+        moved |= self.seek_delta(&target);
         self.find_smallest_key();
         moved
+    }
+
+    /// Moves the delta to its first entry at or past `target`. Returns whether
+    /// it moved.
+    fn seek_delta(&mut self, target: &[u8]) -> bool {
+        let skipped =
+            self.delta[self.delta_next..].partition_point(|entry| entry.folded.as_slice() < target);
+        if skipped > 0 {
+            self.delta_next += skipped;
+            self.delta_taken = false;
+        }
+        skipped > 0
     }
 
     /// Seeks to `group`, a group prefix, as [`seek`](Self::seek) does, except
     /// that a run behind `group` that cannot hold a key with `group`'s prefix
     /// is parked instead of sought; see the [module docs](self#group-scoped-seeks).
-    /// Returns whether any run moved.
+    /// Returns whether any source moved. The delta is sought like any run, and
+    /// is never parked.
     ///
-    /// Without a group prefix (see [`with_group_prefix`](Self::with_group_prefix))
+    /// Without a group prefix (see [`with_group_prefix`](RunMerge::with_group_prefix))
     /// this is [`seek`](Self::seek).
     pub fn seek_group(&mut self, group: &[u8]) -> bool {
         let Some(spec) = self.group_prefix else {
@@ -204,6 +314,7 @@ impl<'a> RunMerge<'a> {
         if self.parked.contains(&true) {
             self.parked_group = Some(probe);
         }
+        moved |= self.seek_delta(group);
         self.find_smallest_key();
         moved
     }
@@ -221,25 +332,27 @@ impl<'a> RunMerge<'a> {
     pub fn exhaust(&mut self) {
         self.exhausted = true;
         self.at_key.clear();
+        self.delta_at_key = false;
     }
 
-    /// Visits each value at the current key in ascending order, with its
-    /// weight summed over the runs at the key. A value whose weights sum to
-    /// zero is skipped and counted in [`cancelled`](Self::cancelled).
+    /// Visits the values at the current key, each tagged with its source
+    /// ([`Taken`]). First the runs' values in ascending order, each with its
+    /// weight summed over the runs at the key; a value whose weights sum to zero
+    /// is skipped and counted in [`cancelled`](Self::cancelled). Then the delta's
+    /// values, already decoded, each with its own weight. A delta value is never
+    /// added to a run's, so a delta weight that cancels a run's is visited as
+    /// two values.
     ///
     /// Stops at the first error of `visit` and returns it, leaving the runs
     /// part-way through their values. Consumes the values: after a complete
     /// `take`, a second visits nothing, until the position moves.
     pub fn take<E>(
         &mut self,
-        mut visit: impl FnMut(&DynData, ZWeight) -> Result<(), E>,
+        mut visit: impl FnMut(Taken<'_, 'a, P>, ZWeight) -> Result<(), E>,
     ) -> Result<(), E> {
         // The runs holding the value being summed, reused across values.
         let mut holding: Vec<usize> = Vec::with_capacity(self.at_key.len());
-        loop {
-            let Some(smallest) = self.smallest_value() else {
-                return Ok(());
-            };
+        while let Some(smallest) = self.smallest_value() {
             holding.clear();
             holding.extend(self.at_key.iter().copied().filter(|&run| {
                 let cursor = &self.runs[run];
@@ -256,12 +369,19 @@ impl<'a> RunMerge<'a> {
             if total == 0 {
                 self.cancelled += 1;
             } else {
-                visit(self.runs[holding[0]].val(), total)?;
+                visit(Taken::Old(self.runs[holding[0]].val()), total)?;
             }
             for &run in &holding {
                 self.runs[run].step_val();
             }
         }
+        if self.delta_at_key && !self.delta_taken {
+            self.delta_taken = true;
+            for (value, weight) in self.delta_values() {
+                visit(Taken::Dlt(value), *weight)?;
+            }
+        }
+        Ok(())
     }
 
     /// The run at the current key whose current value is smallest, or `None`
@@ -282,9 +402,11 @@ impl<'a> RunMerge<'a> {
         smallest
     }
 
-    /// Finds the runs at the smallest key, by a linear scan over the runs.
+    /// Finds the sources at the smallest key: the runs by a linear scan, then
+    /// the delta's next entry against it.
     fn find_smallest_key(&mut self) {
         self.at_key.clear();
+        self.delta_at_key = false;
         if self.exhausted {
             return;
         }
@@ -301,6 +423,16 @@ impl<'a> RunMerge<'a> {
                     smallest = Some(key);
                     self.at_key.clear();
                     self.at_key.push(index);
+                }
+            }
+        }
+        if let Some(entry) = self.delta.get(self.delta_next) {
+            match smallest.map(|key| entry.folded.as_slice().cmp(key)) {
+                Some(Ordering::Greater) => {}
+                Some(Ordering::Equal) => self.delta_at_key = true,
+                Some(Ordering::Less) | None => {
+                    self.at_key.clear();
+                    self.delta_at_key = true;
                 }
             }
         }
@@ -343,7 +475,7 @@ pub(crate) mod tests {
     type Row = (Vec<u8>, u8, ZWeight);
 
     /// What `take` reports for one key: payloads with their summed weights.
-    type Taken = BTreeMap<Vec<u8>, Vec<(u8, ZWeight)>>;
+    type TakenByKey = BTreeMap<Vec<u8>, Vec<(u8, ZWeight)>>;
 
     /// Builds one in-memory run from rows of payload type `P`.
     pub(crate) fn memory_run<P: DBData>(rows: &[(Vec<u8>, P, ZWeight)]) -> MergedIndexBatch {
@@ -413,8 +545,8 @@ pub(crate) mod tests {
     }
 
     /// Every key of the union of the runs, with `take`'s expected output.
-    fn brute_force_taken(runs: &[(Vec<Row>, bool)]) -> Taken {
-        let mut taken = Taken::new();
+    fn brute_force_taken(runs: &[(Vec<Row>, bool)]) -> TakenByKey {
+        let mut taken = TakenByKey::new();
         for ((key, payload), weight) in brute_force_sums(runs) {
             let values = taken.entry(key).or_default();
             if weight != 0 {
@@ -424,10 +556,14 @@ pub(crate) mod tests {
         taken
     }
 
+    /// The runs' values at the position, for a merge with no delta source.
     fn take_all(merge: &mut RunMerge<'_>) -> Vec<(u8, ZWeight)> {
         let mut values = Vec::new();
         merge
             .take(|value, weight| -> Result<(), ()> {
+                let Taken::Old(value) = value else {
+                    unreachable!("a merge with no delta source visits no delta value")
+                };
                 values.push((*value.downcast_checked::<u8>(), weight));
                 Ok(())
             })
@@ -463,7 +599,7 @@ pub(crate) mod tests {
     fn check_walk_by_steps(runs: &[(Vec<Row>, bool)]) -> Result<(), TestCaseError> {
         let snapshot = snapshot(runs);
         let mut merge = RunMerge::new(&snapshot);
-        let mut taken = Taken::new();
+        let mut taken = TakenByKey::new();
         while let Some(key) = merge.key().map(<[u8]>::to_vec) {
             let values = take_all(&mut merge);
             prop_assert!(taken.insert(key, values).is_none(), "a key came up twice");
@@ -789,6 +925,285 @@ pub(crate) mod tests {
         });
     }
 
+    // ---- A delta source ----
+
+    /// The decoded values of one key of a delta: a payload with its weight.
+    type DeltaValues = Vec<(u8, ZWeight)>;
+
+    /// What `take` reports for one key of a merge with a delta source: the
+    /// runs' values, then the delta's.
+    type TaggedTaken = BTreeMap<Vec<u8>, (DeltaValues, DeltaValues)>;
+
+    /// The runs' values and the delta's at the current key, apart.
+    fn take_tagged(merge: &mut RunMerge<'_, u8>) -> (DeltaValues, DeltaValues) {
+        let (mut old, mut dlt) = (Vec::new(), Vec::new());
+        merge
+            .take(|value, weight| -> Result<(), ()> {
+                match value {
+                    Taken::Old(value) => old.push((*value.downcast_checked::<u8>(), weight)),
+                    Taken::Dlt(value) => dlt.push((*value, weight)),
+                }
+                Ok(())
+            })
+            .unwrap();
+        (old, dlt)
+    }
+
+    /// A delta of decoded entries from a key-ordered map.
+    fn delta_entries(rows: &BTreeMap<Vec<u8>, BTreeMap<u8, ZWeight>>) -> Vec<DecodedEntry<u8>> {
+        rows.iter()
+            .map(|(folded, values)| DecodedEntry {
+                folded: folded.clone(),
+                values: values
+                    .iter()
+                    .map(|(&value, &weight)| (value, weight))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Random delta entries over the same small key space as the runs: each
+    /// key has one to three distinct payloads, each with a nonzero weight.
+    fn delta_rows() -> impl Strategy<Value = BTreeMap<Vec<u8>, BTreeMap<u8, ZWeight>>> {
+        let key = vec(0u8..4, 1..3);
+        let weight = prop_oneof![-2i64..=-1, 1i64..=2];
+        proptest::collection::btree_map(
+            key,
+            proptest::collection::btree_map(0u8..3, weight, 1..3),
+            0..6,
+        )
+    }
+
+    /// Every key of the runs or the delta, with the brute force's values of
+    /// each source. A key whose run values all cancel is still a key.
+    fn brute_force_tagged(
+        runs: &[(Vec<Row>, bool)],
+        delta: &BTreeMap<Vec<u8>, BTreeMap<u8, ZWeight>>,
+    ) -> TaggedTaken {
+        let mut tagged = TaggedTaken::new();
+        for (key, values) in brute_force_taken(runs) {
+            tagged.entry(key).or_default().0 = values;
+        }
+        for (key, values) in delta {
+            tagged.entry(key.clone()).or_default().1 = values
+                .iter()
+                .map(|(&value, &weight)| (value, weight))
+                .collect();
+        }
+        tagged
+    }
+
+    /// Stepping through runs and a delta visits the union of their keys, each
+    /// once, with the runs' values summed and the delta's apart.
+    #[test]
+    fn stepping_through_runs_and_a_delta_matches_the_brute_force() {
+        run_in_circuit_with_storage(|| {
+            let mut runner = TestRunner::new(Config::with_cases(96));
+            runner
+                .run(&(runs(), delta_rows()), |(runs, delta)| {
+                    let snapshot = snapshot(&runs);
+                    let entries = delta_entries(&delta);
+                    let mut merge = RunMerge::with_delta(&snapshot, None, &entries);
+                    let mut taken = TaggedTaken::new();
+                    while let Some(key) = merge.key().map(<[u8]>::to_vec) {
+                        prop_assert_eq!(merge.holds_delta(), delta.contains_key(&key));
+                        let shown: DeltaValues = merge.delta_values().to_vec();
+                        let values = take_tagged(&mut merge);
+                        prop_assert_eq!(&shown, &values.1);
+                        prop_assert!(taken.insert(key, values).is_none(), "a key came up twice");
+                        merge.step();
+                    }
+                    prop_assert_eq!(&taken, &brute_force_tagged(&runs, &delta));
+                    // Only the runs' values cancel; the delta's are never summed with them.
+                    let cancelled = brute_force_sums(&runs)
+                        .values()
+                        .filter(|&&weight| weight == 0)
+                        .count() as u64;
+                    prop_assert_eq!(merge.cancelled(), cancelled);
+                    Ok(())
+                })
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        });
+    }
+
+    /// Random steps, seeks, and takes over runs and a delta follow a model that
+    /// holds the position as a key of the brute force's union.
+    #[test]
+    fn seeks_steps_and_takes_over_runs_and_a_delta_follow_a_model_of_the_union() {
+        run_in_circuit_with_storage(|| {
+            let mut runner = TestRunner::new(Config::with_cases(96));
+            runner
+                .run(&(runs(), delta_rows(), moves()), |(runs, delta, moves)| {
+                    let snapshot = snapshot(&runs);
+                    let entries = delta_entries(&delta);
+                    let expected = brute_force_tagged(&runs, &delta);
+                    let mut merge = RunMerge::with_delta(&snapshot, None, &entries);
+                    let first_at_or_after = |from: &[u8]| {
+                        expected
+                            .range(from.to_vec()..)
+                            .next()
+                            .map(|(key, _)| key.clone())
+                    };
+                    let after = |key: Vec<u8>| {
+                        let mut after = key;
+                        after.push(0);
+                        first_at_or_after(&after)
+                    };
+                    let mut position = expected.keys().next().cloned();
+                    for step in moves {
+                        prop_assert_eq!(merge.key(), position.as_deref());
+                        match step {
+                            Move::Step => {
+                                merge.step();
+                                position = position.and_then(after);
+                            }
+                            Move::Seek(target) => {
+                                let moved = merge.seek(&target);
+                                let behind = position.as_ref().is_some_and(|key| *key < target);
+                                prop_assert_eq!(moved, behind);
+                                if behind {
+                                    position = first_at_or_after(&target);
+                                }
+                            }
+                            Move::TakeThenStep => {
+                                if let Some(key) = position.clone() {
+                                    prop_assert_eq!(
+                                        take_tagged(&mut merge),
+                                        expected[&key].clone()
+                                    );
+                                    prop_assert_eq!(take_tagged(&mut merge), (vec![], vec![]));
+                                }
+                                merge.step();
+                                position = position.and_then(after);
+                            }
+                        }
+                    }
+                    prop_assert_eq!(merge.key(), position.as_deref());
+                    Ok(())
+                })
+                .unwrap_or_else(|failure| panic!("{failure}"));
+        });
+    }
+
+    /// A delta weight that cancels a run's weight at the same key and value is
+    /// visited as two values, one per source, and cancels nothing: the after
+    /// state is the unconsolidated sum. Keys that only one source holds come
+    /// through too.
+    #[test]
+    fn a_delta_weight_that_cancels_a_runs_is_visited_beside_it_not_summed() {
+        let runs = vec![(
+            vec![row(b"a", 1, 1), row(b"b", 1, 1), row(b"d", 2, 3)],
+            false,
+        )];
+        let snapshot = snapshot(&runs);
+        let entries = vec![
+            DecodedEntry {
+                folded: b"b".to_vec(),
+                values: vec![(1, -1), (4, 1)],
+            },
+            DecodedEntry {
+                folded: b"c".to_vec(),
+                values: vec![(3, 5)],
+            },
+        ];
+        let mut merge = RunMerge::with_delta(&snapshot, None, &entries);
+        let mut seen = Vec::new();
+        while let Some(key) = merge.key().map(<[u8]>::to_vec) {
+            seen.push((key, take_tagged(&mut merge)));
+            merge.step();
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (b"a".to_vec(), (vec![(1, 1)], vec![])),
+                (b"b".to_vec(), (vec![(1, 1)], vec![(1, -1), (4, 1)])),
+                (b"c".to_vec(), (vec![], vec![(3, 5)])),
+                (b"d".to_vec(), (vec![(2, 3)], vec![])),
+            ]
+        );
+        // The runs' own weights did not cancel, so nothing is counted.
+        assert_eq!(merge.cancelled(), 0);
+    }
+
+    /// The delta's entries are in memory: stepping over them reads no run, and
+    /// taking them reads no value or weight of any run.
+    #[test]
+    fn a_delta_only_key_costs_no_run_read() {
+        run_in_circuit_with_storage(|| {
+            let snapshot = snapshot::<u8>(&[(vec![row(b"z", 1, 1)], true)]);
+            let entries = vec![
+                DecodedEntry {
+                    folded: b"a".to_vec(),
+                    values: vec![(1, 1)],
+                },
+                DecodedEntry {
+                    folded: b"b".to_vec(),
+                    values: vec![(2, 1)],
+                },
+            ];
+            let mut merge = RunMerge::with_delta(&snapshot, None, &entries);
+            // The file run's first key was read at the opening; the two delta
+            // keys below it read nothing.
+            let ((), reads) = reads_of(|| {
+                assert_eq!(merge.key(), Some(&b"a"[..]));
+                assert!(merge.holds_delta() && !merge.holds_old());
+                assert_eq!(take_tagged(&mut merge), (vec![], vec![(1, 1)]));
+                merge.step();
+                assert_eq!(take_tagged(&mut merge), (vec![], vec![(2, 1)]));
+                merge.step();
+                assert_eq!(merge.key(), Some(&b"z"[..]));
+                assert!(merge.holds_old() && !merge.holds_delta());
+            });
+            assert_eq!(reads, RunReads::default());
+        });
+    }
+
+    /// A group seek moves the delta too: a group that only the delta holds is
+    /// found, a run that cannot hold it stays parked, and the position ends with
+    /// the group.
+    #[test]
+    fn a_group_seek_finds_a_group_only_the_delta_holds() {
+        run_in_circuit_with_storage(|| {
+            let run = prefix_file_run::<1>(&[(vec![1, 0], 1, 1), (vec![7, 0], 1, 1)]);
+            let snapshot =
+                SpineSnapshot::with_batches(&prefix_factories::<1>(), vec![Arc::new(run)]);
+            let entries = vec![
+                DecodedEntry {
+                    folded: vec![4, 0],
+                    values: vec![(4, 1)],
+                },
+                DecodedEntry {
+                    folded: vec![4, 1],
+                    values: vec![(5, 1)],
+                },
+                DecodedEntry {
+                    folded: vec![8, 0],
+                    values: vec![(8, 1)],
+                },
+            ];
+            let mut merge =
+                RunMerge::with_delta(&snapshot, Some(PrefixSpec::bytes::<1>()), &entries);
+            assert_eq!(merge.key(), Some(&[1u8, 0][..]));
+            // The run is parked, not sought, and the delta already lies in the
+            // group: nothing moves, yet the position is the delta's key.
+            assert!(!merge.seek_group(&[4]));
+            // The run has [7, 0] behind the group but cannot hold group 4.
+            assert_eq!(merge.parked_count(), 1);
+            assert_eq!(merge.key(), Some(&[4u8, 0][..]));
+            assert_eq!(take_tagged(&mut merge), (vec![], vec![(4, 1)]));
+            merge.step();
+            assert_eq!(merge.key(), Some(&[4u8, 1][..]));
+            merge.step();
+            // The delta's [8, 0] and the parked run's [7, 0] lie beyond the group.
+            assert_eq!(merge.key(), None);
+            assert!(!merge.seek_group(&[8]));
+            assert_eq!(merge.key(), Some(&[8u8, 0][..]));
+            merge.exhaust();
+            assert_eq!(merge.key(), None);
+            assert!(!merge.holds_delta());
+        });
+    }
+
     /// The factories of runs whose files get a prefix filter over the first
     /// `N` key bytes and no whole-key filter.
     fn prefix_factories<const N: usize>() -> OrdIndexedWSetFactories<DynData, DynData, DynZWeight> {
@@ -864,7 +1279,7 @@ pub(crate) mod tests {
                     let expected = brute_force_taken(&runs);
                     for group in groups {
                         merge.seek_group(&[group]);
-                        let mut taken = Taken::new();
+                        let mut taken = TakenByKey::new();
                         while let Some(key) = merge.key().map(<[u8]>::to_vec) {
                             if key[0] != group {
                                 break;
@@ -872,7 +1287,7 @@ pub(crate) mod tests {
                             taken.insert(key, take_all(&mut merge));
                             merge.step();
                         }
-                        let wanted: Taken = expected
+                        let wanted: TakenByKey = expected
                             .iter()
                             .filter(|(key, _)| key[0] == group)
                             .map(|(key, values)| (key.clone(), values.clone()))

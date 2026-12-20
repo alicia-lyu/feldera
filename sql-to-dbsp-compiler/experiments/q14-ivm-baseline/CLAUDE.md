@@ -1,6 +1,6 @@
 # q14-ivm-baseline: TPC-H Q14 over MI_P
 
-This harness maintains `V = Part ⋈ Lineitem` on `partkey` (Q14 without its predicates) in two modes, native and reconstructed from the MI_P merged index, and checks that they agree. It is step 5 of [new-merged-index.md](../../../docs/design/merged-index/new-merged-index.md), reduced to correctness (user decision of 2026-11-20), and its measurement, which uses Q3's image and cgroup method ("Measuring from images"). The index, its readers, and `Q14State` are in [merged-index-p](../merged-index-p/CLAUDE.md); the rules for any index and harness are in [experiments/CLAUDE.md](../CLAUDE.md). The Q3 counterpart, whose structure this follows, is [q3-ivm-baseline](../q3-ivm-baseline/CLAUDE.md).
+This experiment maintains `V = Part ⋈ Lineitem` on `partkey` (Q14 without its predicates) in two modes, native and reconstructed from the MI_P merged index, and checks that they agree. It is step 5 of [new-merged-index.md](../../../docs/design/merged-index/new-merged-index.md), reduced to correctness (user decision of 2026-11-20), and its measurement, which uses Q3's image and cgroup method ("Measuring from images"). The index, its readers, and `Q14State` are in [merged-index-p](../merged-index-p/CLAUDE.md); the rules for any index and experiment are in [experiments/CLAUDE.md](../CLAUDE.md). The Q3 counterpart, whose structure this follows, is [col-ivm](../col-ivm/CLAUDE.md).
 
 ## Files
 
@@ -30,7 +30,7 @@ Q14's tables are Part, Partsupp, and Lineitem, so TPC-H's refreshes reach it onl
 
 ## Measuring from images
 
-As in Q3 ([LINUX-HANDOFF.md](../q3-ivm-baseline/LINUX-HANDOFF.md)), loading is not measured; the user asked on 2026-11-22 for Q3's method:
+As in Q3 ([LINUX-HANDOFF.md](../col-ivm/LINUX-HANDOFF.md)), loading is not measured; the user asked on 2026-11-22 for Q3's method:
 
 - **Images.** The load program (`--write-image DIR`) loads, waits for the background merges, and checkpoints both circuits and the index (`Pipeline::write_checkpoint`) into `DIR/storage`, with `DIR/image.json` (`ImageManifest`: format, storage settings, checkpoint, inputs, `LoadRecord`). The refresh program (`--from-image DIR --refresh-list F --no-verify`) checks the settings, reopens the image in place (`Pipeline::reopen`), runs one empty transaction so the outputs are published, checks `V`'s rows against the load's, and runs the refreshes. `DIR` must be the run's own copy.
 - **Base-block eviction.** The refreshes of every program evict the base tables' blocks from the buffer cache after each base transaction (`Pipeline::set_evict_base`; `base_eviction_ms` and `base_evicted_bytes`, in neither phase), as Q3 measurement version 16 does. Loading does not evict.

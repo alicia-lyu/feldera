@@ -1,11 +1,11 @@
 //! The scan session: one forward pass over a merged index per transaction.
 //!
 //! View maintenance needs, for each *touched group* (for Q3, a customer that
-//! the transaction's delta mentions), the old entries of that group that some
+//! the transaction's delta mentions), the entries of that group that some
 //! reader keeps. [`ScanSession`] is a cursor over the touched groups' ranges of
-//! `Old`: for each group it positions once, then the caller scans the group's
-//! range contiguously, entry by entry, and decides from the folded key alone
-//! whether to read an entry's payload. The pseudocode is `alg:session` and
+//! `Old` and of the decoded entries of `Dlt`: for each group it positions once,
+//! then the caller scans the group's range contiguously, entry by entry, and
+//! decides from the folded key alone whether to read an entry's payload. The pseudocode is `alg:session` and
 //! `alg:ivm-buffered` of the write-up, and the rules are in
 //! `docs/design/merged-index/shared-traversal.md`.
 //!
@@ -13,10 +13,13 @@
 //!
 //! * `Old`, a pinned snapshot of the index before the transaction, read
 //!   through [`RunMerge`].
-//! * The touched groups, as a sorted list of group prefixes (the root domain's
-//!   tag and value, `1 + root width` bytes). The session never sees `Dlt`:
-//!   whoever builds the list reads `Dlt` once, before the session
-//!   ([`reader::capture`](super::reader::capture)).
+//! * The decoded entries of `Dlt`, ascending by folded key, and the touched
+//!   groups, as a sorted list of group prefixes (the root domain's tag and
+//!   value, `1 + root width` bytes). Whoever builds them reads `Dlt` once,
+//!   before the session ([`reader::capture`](super::reader::capture)), and
+//!   decodes each payload then. The session only walks the decoded entries,
+//!   interleaved with `Old`'s keys, so a key that only `Dlt` holds is a
+//!   position.
 //! * The index definition `D` ([`MergedIndexDefinition`]), which gives the
 //!   payload decoder (`D::decode_payload`).
 //!
@@ -27,17 +30,21 @@
 //!   [`Pass::Step`] (the untouched groups in between are passed, not read).
 //! * [`ScanSession::key`] is the folded key at the position while it lies in
 //!   the group, and nothing at the position that ends the group. It reads no
-//!   value or weight.
-//! * [`ScanSession::take_and_decode`] reads the position's payloads, sums their
-//!   weights across runs, and decodes them. A caller calls it only for an entry
-//!   that some reader keeps, so a payload nobody keeps costs no value read, no
-//!   weight read, and no decode.
+//!   value or weight. [`ScanSession::in_old`] and [`ScanSession::in_dlt`] say
+//!   which sources hold the key, and [`ScanSession::dlt_values`] shows `Dlt`'s
+//!   decoded values there; none of them reads the index.
+//! * [`ScanSession::take_and_decode`] reads the position's payloads of `Old`,
+//!   sums their weights across runs, and decodes them, and hands over `Dlt`'s
+//!   values, already decoded, apart ([`Decoded`]). A caller calls it only for an
+//!   entry that some reader keeps, so a payload of `Old` nobody keeps costs no
+//!   value read, no weight read, and no decode.
 //! * [`ScanSession::step`] moves to the next position. The group's range is
 //!   scanned with no skips: skipping the subtrees that no reader requests is a
 //!   deferred refinement (`deferred.md`).
 //!
-//! `Old` entries and the delta's entries stay apart and unconsolidated by the
-//! session, since a join is bilinear (`prop:overlay`).
+//! `Old`'s values and the delta's stay apart and unconsolidated by the
+//! session, since a join is bilinear (`prop:overlay`): a before reader keeps
+//! `Old`'s, an after reader both.
 //!
 //! # Knob
 //!
@@ -57,7 +64,10 @@ use crate::{
     trace::{BatchReader, SpineSnapshot},
 };
 
-use super::{INDEX_TAG, MergedIndexBatch, MergedIndexDefinition, RunMerge};
+use super::{
+    INDEX_TAG, MergedIndexBatch, MergedIndexDefinition, RunMerge,
+    run_merge::{DecodedEntry, Taken},
+};
 
 /// How the session passes entries that it keeps nothing from: the untouched
 /// groups between two touched ones.
@@ -76,24 +86,27 @@ pub struct SessionCounts {
     /// Groups the session positioned on.
     pub groups: u64,
     /// Logical cursors opened: one over `Old`, which is one run cursor per
-    /// run. The delta is read before the session, so the session opens no
-    /// cursor on it.
+    /// run, and one over `Dlt`'s decoded entries, which are in memory. The
+    /// delta is decoded before the session; the session only walks it.
     pub cursor_opens: u64,
-    /// Seeks over `Old` that moved some run. A seek that finds `Old` already
-    /// at or past its target moves nothing and counts nothing. One logical
-    /// seek costs one run seek for each run that it moves.
+    /// Seeks that moved some source, a run of `Old` or `Dlt`'s decoded
+    /// entries. A seek that finds every source already at or past its target
+    /// moves nothing and counts nothing. One logical seek costs one run seek
+    /// for each run that it moves.
     pub logical_seeks: u64,
     /// Steps over `Old`, past one position each.
     pub logical_steps: u64,
-    /// Positions of `Old` that the session reached: its first key, and each
-    /// key a step or seek landed on. Each costs one key decode in a
-    /// file run.
+    /// Positions that the session reached: its first key, and each key a step
+    /// or seek landed on. A key that some run holds costs one key decode in a
+    /// file run; a key that only `Dlt` holds is a read of its decoded entry in
+    /// memory and no decode.
     pub positions: u64,
     /// Payloads of `Old` decoded: one per entry that a reader kept.
     pub payload_decodes_old: u64,
     /// Payloads of `Dlt` decoded: one per delta entry that a reader's driving
-    /// delta took. The session does not read `Dlt`; the capture before it
-    /// does, and fills this count in when it hands the session's counts on.
+    /// delta or after state needs. The session does not decode `Dlt`; the
+    /// capture before it does, and fills this count in when it hands the
+    /// session's counts on.
     pub payload_decodes_dlt: u64,
     /// Values of `Old` whose weights cancelled across runs. They cost a
     /// value and a weight decode each and are not kept.
@@ -114,10 +127,19 @@ impl AddAssign for SessionCounts {
     }
 }
 
-/// A cursor over the touched groups of `Old` of the index that `D` defines;
-/// see the [module docs](self).
+/// The payloads at one position, decoded: `Old`'s, with their weights summed
+/// over the runs, and `Dlt`'s, which were decoded by the capture and are only
+/// borrowed here.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Decoded<'a, P> {
+    pub old: Vec<(P, ZWeight)>,
+    pub dlt: Vec<(&'a P, ZWeight)>,
+}
+
+/// A cursor over the touched groups of `Old` and `Dlt` of the index that `D`
+/// defines; see the [module docs](self).
 pub struct ScanSession<'a, D: MergedIndexDefinition> {
-    old: RunMerge<'a>,
+    old: RunMerge<'a, D::Payload>,
     pass: Pass,
 
     /// The touched groups, ascending, and how many the session has entered.
@@ -129,10 +151,12 @@ pub struct ScanSession<'a, D: MergedIndexDefinition> {
 }
 
 impl<'a, D: MergedIndexDefinition> ScanSession<'a, D> {
-    /// Opens the session's cursor over `old`. `touched` lists the group
-    /// prefixes to visit, strictly ascending.
+    /// Opens the session's cursor over `old` and the decoded entries of `Dlt`.
+    /// `dlt` is ascending by folded key; `touched` lists the group prefixes to
+    /// visit, strictly ascending.
     pub fn new(
         old: &'a SpineSnapshot<MergedIndexBatch>,
+        dlt: &'a [DecodedEntry<D::Payload>],
         touched: &'a [Vec<u8>],
         pass: Pass,
     ) -> Self {
@@ -142,9 +166,9 @@ impl<'a, D: MergedIndexDefinition> ScanSession<'a, D> {
         );
         // Group seeks probe the prefix the index's spine builds its filters over
         // (`batch::index_factories`); a spine without one is sought run by run.
-        let old = RunMerge::with_group_prefix(old, old.factories().filter_spec().prefix);
+        let old = RunMerge::with_delta(old, old.factories().filter_spec().prefix, dlt);
         let mut counts = SessionCounts {
-            cursor_opens: 1,
+            cursor_opens: 2,
             ..SessionCounts::default()
         };
         counts.positions += u64::from(old.key().is_some());
@@ -195,24 +219,57 @@ impl<'a, D: MergedIndexDefinition> ScanSession<'a, D> {
         self.old.key().filter(|key| key.starts_with(group))
     }
 
-    /// Reads the position's payloads: each distinct payload with its weight
-    /// summed over the runs, decoded by `D::decode_payload` from the stream
-    /// id, the last byte of the key. Counts one decode per payload. A second
-    /// call at the same position finds nothing.
-    pub fn take_and_decode(&mut self) -> Result<Vec<(D::Payload, ZWeight)>, String> {
+    /// Whether some run of `Old` holds the key at the position, while the
+    /// position lies in the group. Reads nothing.
+    pub fn in_old(&self) -> bool {
+        self.key().is_some() && self.old.holds_old()
+    }
+
+    /// Whether `Dlt` has an entry at the key at the position, while the
+    /// position lies in the group. Reads nothing.
+    pub fn in_dlt(&self) -> bool {
+        self.key().is_some() && self.old.holds_delta()
+    }
+
+    /// `Dlt`'s decoded values at the position, or none. It shows them without
+    /// taking them ([`take_and_decode`](Self::take_and_decode) still hands them
+    /// over), and reads nothing.
+    pub fn dlt_values(&self) -> &'a [(D::Payload, ZWeight)] {
+        if self.key().is_some() {
+            self.old.delta_values()
+        } else {
+            &[]
+        }
+    }
+
+    /// Reads the position's payloads: each distinct payload of `Old` with its
+    /// weight summed over the runs, decoded by `D::decode_payload` from the
+    /// stream id, the last byte of the key (one decode per payload, counted),
+    /// and `Dlt`'s values, which are already decoded. A second call at the same
+    /// position finds nothing.
+    pub fn take_and_decode(&mut self) -> Result<Decoded<'a, D::Payload>, String> {
         let key = self
             .key()
             .ok_or("take_and_decode outside a group's range")?;
         let (_, stream_id) = split_key(key)?;
-        let mut taken = Vec::new();
+        let mut decoded = Decoded {
+            old: Vec::new(),
+            dlt: Vec::new(),
+        };
         let payload_decodes = &mut self.counts.payload_decodes_old;
-        self.old.take(|payload, weight| {
-            *payload_decodes += 1;
-            let payload = D::decode_payload(stream_id, payload.downcast_checked::<Vec<u8>>())?;
-            taken.push((payload, weight));
+        self.old.take(|taken, weight| {
+            match taken {
+                Taken::Old(payload) => {
+                    *payload_decodes += 1;
+                    let payload =
+                        D::decode_payload(stream_id, payload.downcast_checked::<Vec<u8>>())?;
+                    decoded.old.push((payload, weight));
+                }
+                Taken::Dlt(payload) => decoded.dlt.push((payload, weight)),
+            }
             Ok::<(), String>(())
         })?;
-        Ok(taken)
+        Ok(decoded)
     }
 
     /// Steps `Old` past its current position.
@@ -222,9 +279,9 @@ impl<'a, D: MergedIndexDefinition> ScanSession<'a, D> {
         self.counts.positions += u64::from(self.old.key().is_some());
     }
 
-    /// Seeks `Old` to the group `target`, skipping the runs that cannot hold
-    /// it (`RunMerge::seek_group`), and counting only a seek that moves some
-    /// run.
+    /// Seeks `Old` and `Dlt` to the group `target`, skipping the runs that
+    /// cannot hold it (`RunMerge::seek_group`), and counting only a seek that
+    /// moves some source.
     fn seek_old(&mut self, target: &[u8]) {
         if self.old.seek_group(target) {
             self.counts.logical_seeks += 1;

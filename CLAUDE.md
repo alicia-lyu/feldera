@@ -61,11 +61,11 @@ uv run python -m pytest tests/platform/test_pipeline_crud.py::test_pipeline_post
 
 Active branch: `main` (since 2026-11-17; `docs/merged-index-tidy-up` is retired and was fast-forwarded into it). Commit and push to `main`. The former `feat/merged-index-storage` is archived as `archive/q3-investigation-abandoned`; do not build on it.
 
-The fork maintains SQL views incrementally by reading join partners from a secondary *merged index* instead of DBSP's integrator traces. A merged index stores several tables in one run, sorted by folded keys along a key trie (for COL: customer > order > line). The first prototype is TPC-H Q3 over COL. The view `V = Customer ⋈ Orders ⋈ Lineitem` is compared in two modes. **Native** is ordinary Feldera state. **Reconstructed** uses the same DBSP operators, but their partner reads come from the index (user decision of 2026-11-11). The next index is MI_P (Part > Partsupp > Lineitem) for Q2, Q9, Q14, Q16, Q17, Q19, and Q20; start with [Building a second merged index](docs/design/merged-index/new-merged-index.md).
+The fork maintains SQL views incrementally by reading join partners from a secondary *merged index* instead of DBSP's integrator traces. A merged index stores several tables in one run, sorted by folded keys along a key trie (for COL, also called MI_C: customer > order > line). The first prototype is TPC-H Q3 over COL, with Q12 and Q4 as further views in the same program. Each view (`V3 = Customer ⋈ Orders ⋈ Lineitem`, `V12 = Orders ⋈ σ(Lineitem)`) is compared in two modes. **Native** is ordinary Feldera state. **Reconstructed** uses the same DBSP operators, but their partner reads come from the index (user decision of 2026-11-11). The next index is MI_P (Part > Partsupp > Lineitem) for Q2, Q9, Q14, Q16, Q17, Q19, and Q20; start with [Building a second merged index](docs/design/merged-index/new-merged-index.md).
 
 ### Where to read
 
-Each code directory has a short `CLAUDE.md` that Claude loads when it works there. Rules that bind any index or harness are kept one level up, here or in `experiments/CLAUDE.md`, so a new sibling directory inherits them.
+Each code directory has a short `CLAUDE.md` that Claude loads when it works there. Rules that bind any index or experiment are kept one level up, here or in `experiments/CLAUDE.md`, so a new sibling directory inherits them.
 
 | Directory | Its `CLAUDE.md` covers |
 | --- | --- |
@@ -73,12 +73,13 @@ Each code directory has a short `CLAUDE.md` that Claude loads when it works ther
 | [`crates/dbsp/`](crates/dbsp/CLAUDE.md) | Fork additions to DBSP: several circuits in one runtime, the supplied-snapshot join, run counters and read owners |
 | [`crates/dbsp/src/trace/merged_index/`](crates/dbsp/src/trace/merged_index/CLAUDE.md) | The generic index machinery: key trie, encoders, folded keys, `RunMerge`, `ScanSession`, readers |
 | [`sql-to-dbsp-compiler/SQL-compiler/`](sql-to-dbsp-compiler/SQL-compiler/CLAUDE.md) | `.mi` spec parser and validator, Rust emitter, `SqlCircuit::build`, generated names |
-| [`sql-to-dbsp-compiler/experiments/`](sql-to-dbsp-compiler/experiments/CLAUDE.md) | Rules for any merged index and IVM harness: one runtime, accounting, transactions, general deltas, placement, images |
-| [`.../experiments/merged-index-col/`](sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | COL's definition and the Q3 readers |
+| [`sql-to-dbsp-compiler/experiments/`](sql-to-dbsp-compiler/experiments/CLAUDE.md) | Rules for any merged index and IVM experiment: one runtime, accounting, transactions, general deltas, placement, images |
+| [`.../experiments/merged-index-col/`](sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) | COL's definition, its own `schema.sql` (the union of eleven queries' columns), the shared owner derivation, the one COL scan (`col_transaction`), the state of every COL view (`col_views`), and the Q3, Q12, Q4, Q10 and Q18 readers (V5 is a consumer of the chain: `q3::LINE_CONSUMERS`; Q4 and Q18 share the per-order aggregate, `per_order`) |
 | [`.../experiments/merged-index-p/`](sql-to-dbsp-compiler/experiments/merged-index-p/CLAUDE.md) | MI_P's definition (Part > Partsupp > Lineitem), steps 1 to 3: spec, generated module, encoding and storage tests, the Q14 readers |
-| [`.../experiments/q14-ivm-baseline/`](sql-to-dbsp-compiler/experiments/q14-ivm-baseline/CLAUDE.md) | The Q14 correctness harness (MI_P steps 4 and 5): base and native view circuits from SQL, the hand-written `q14-trie-view-circuit`, `Pipeline`, `ManualIndex`, `verify.sh` |
-| [`.../experiments/q3-ivm-baseline/`](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md) | The Q3 harness: circuits, `ManualIndex`, `verify.sh`, `measure.py`; siblings `MEASUREMENT.md`, `LINUX-HANDOFF.md`, `DECISIONS.md`, `CIRCUIT.md` |
-| [`docs/design/merged-index/slides-oct-8/`](docs/design/merged-index/slides-oct-8/README.md) | The advisor deck; its README holds the editing rules |
+| [`.../experiments/q14-ivm-baseline/`](sql-to-dbsp-compiler/experiments/q14-ivm-baseline/CLAUDE.md) | The Q14 correctness experiment (MI_P steps 4 and 5): base and native view circuits from SQL, the hand-written `q14-trie-view-circuit`, `Pipeline`, `ManualIndex`, `verify.sh` |
+| [`.../experiments/col-ivm/`](sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 experiment, which maintains `V3`, Q12's `V12`, Q4's `V4`, Q10's `V10`, the first view above a sort boundary, and Q5's `V5`, the first with a stored `W`, and Q18's `V18`, the second view over an aggregate (a build-time view set chooses which): circuits, `ManualIndex`, `verify.sh`, `measure.py`; siblings `MEASUREMENT.md`, `NARROW-PAYLOAD-RESULTS.md` (the pilots of versions 14 to 23), `LINUX-HANDOFF.md`, `DECISIONS.md`, `CIRCUIT.md` |
+| [`docs/design/merged-index/slides-oct-8/`](docs/design/merged-index/slides-oct-8/README.md) | The 2026-10-08 advisor deck (DBSP's physical design); its README holds the editing rules |
+| [`docs/design/merged-index/slides-scan-session/`](docs/design/merged-index/slides-scan-session/README.md) | The 2026-12-10 advisor deck on the scan session; its README holds the editing rules |
 
 ### Research-wide rules
 
@@ -92,8 +93,34 @@ Each code directory has a short `CLAUDE.md` that Claude loads when it works ther
   - Code identifiers keep their names.
   - "Residual execution" is an acceptable term.
 
+### Working with the user
+
+Lessons from the 2026-11-17 to 2026-11-21 sessions. The user corrected each of these at least once.
+
+- **Lead with the view circuit.** Report IVM figures and view-side reads first. Base cost, index upkeep included, is amortized over the many views one index serves, so it comes last. A base effect that leaks into the view, such as flooding the shared cache, is something to mitigate in both modes alike, not a result.
+- **Define every term a choice turns on,** kernel and DBSP terms included, the first time it appears. Name the program (the Q3 driver, `measure.py`, the load program, the refresh program), never "harness". Say "memory-resident" (always in RAM) or "storage-resident" (on disk, read through the buffer cache), never a bare "resident"; that ambiguity once nearly flipped a default.
+- **Prefer the simplest separation of phases** over in-process workarounds. Separate load and refresh programs sharing an image replaced a staged-reclaim plan. Question inherited constraints instead of designing around them.
+- **Designs are reuse-first.** Present a design's existing components first: key and value types, the spine, how data becomes a file run. Then present the bridging pieces, and only then what is genuinely new. Ground a new data structure in a paper or an existing crate (RocksDB, LMDB, imbl, ART, Masstree), and offer options after checking `std` and existing crates.
+- **A request to update or reorganize a doc means a full pass** for consistency and tightness: one fact in one place, stale facts fixed, and a note on where future changes go. Settled items read "Decided ‹date›: ‹setting›", never "archived".
+- **Combinations are the user's to drop.** Before a matrix, list the full cross of the active dimensions and say how many combinations will run; leaving one out, or gating breadth behind another question, needs the user's decision (2026-12-04).
+- **Reuse images across versions.** If a new version's image change is orthogonal or adjacent to what the runs test, measure on the existing images from a checkout at their version instead of reloading; rebuild only when the change is under test or the user asks (decided 2026-12-04, [decisions.md](docs/design/merged-index/decisions.md#2026-12-04-reuse-images-when-a-new-versions-change-is-orthogonal-or-adjacent-to-the-test)).
+- **Check facts while planning, and start a view from the workbook.** Compile the native plan and read the operator before the design, not in a later step; mirror the existing reconstruction (a component swap) instead of a new operator. A new view starts from the TPC-H workbook's definition, reviewed with the user before it is adopted (2026-12-08 and 2026-12-09; the workflow is in [new-merged-index.md](docs/design/merged-index/new-merged-index.md#workflow)).
+- **Each mode has its own plan; the technique stops at the trie** (2026-12-09). Native runs the optimizer's plan. The reconstructed plan is ours, provided an optimizer could reach it (the trie's shape, the 100:1 ratio). Tables outside the index join above a sort boundary in stock DBSP; invent nothing there, and interleave no off-trie join into the trie pipeline ([pipeline-boundary.md](docs/design/merged-index/pipeline-boundary.md)).
+- **Settings are the user's to choose.** Measure, report, and stop. Decided 2026-12-03: the prefix filter is on, and the one open A/B is the memory model, `stock` (`rss`, no memtable) against `budgets`, both kept for the paper; `budgets` runs with a 64 MiB memtable (2026-12-04); `rss` with the memtable is dropped ([Q3 decisions](sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first)).
+
+### Collaborating on this fork
+
+Two people push to `main`: the user, and the MI_P contributor (GitHub `HarukiMoriarty`). Decided 2026-12-03 (see `decisions.md`):
+
+- **Owned directories take direct pushes.** The MI_P contributor commits straight to `main` inside `experiments/merged-index-p/` and `experiments/q14-ivm-baseline/`, docs and `CLAUDE.md` files there included.
+- **Shared code takes a pull request.** Open one for any change outside those directories (`crates/dbsp/`, `merged-index-col/`, `col-ivm/`, the SQL compiler, `decisions.md`, this file) and for any change that turns on a user decision, such as a default or a measurement claim.
+- **A decision already given needs no review.** The pull request is for a decision the user has not yet made. Work that carries out a decision the user gave, in planning or in chat, goes straight to `main` once its checks pass (clarified 2026-12-03).
+- **Merge on approval.** Whoever approves, or the author, merges at once. Stack pull requests at most two deep, and keep them current with `main`.
+- **Review after the fact otherwise.** Comment on the commit; fix with a new commit, not a revert war.
+- Before every commit, fetch and merge `origin/main`, since the other person's work lands there too.
+
 ### Trusting the docs
 
 - Prefer code and tests. Docs cite code by symbol name, since line anchors drift.
-- The user's confirmed decisions are dated and split by owner. Generic design and process decisions are in [`docs/design/merged-index/decisions.md`](docs/design/merged-index/decisions.md). Q3 harness and measurement decisions are in [`q3-ivm-baseline/DECISIONS.md`](sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md). A "decision" without an entry in one of them is unconfirmed. Record new decisions in the file that owns them.
+- The user's confirmed decisions are dated and split by owner. Generic design and process decisions are in [`docs/design/merged-index/decisions.md`](docs/design/merged-index/decisions.md). Q3 experiment and measurement decisions are in [`col-ivm/DECISIONS.md`](sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md). A "decision" without an entry in one of them is unconfirmed. Record new decisions in the file that owns them.
 - R1–R5 is the only numbering scheme. `history.md` and `TRASH/` hold superseded material and are not authoritative.
