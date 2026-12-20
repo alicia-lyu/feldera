@@ -76,3 +76,95 @@ sql-to-dbsp-compiler/experiments/q3-ivm-baseline/RESULTS.md - deleted (safe: git
 docs/design/merged-index/measurement.md - deleted (safe: git-tracked) - Split by owner: q3-ivm-baseline MEASUREMENT.md/CLAUDE.md/CIRCUIT.md, dbsp-background.md, history.md
 docs/design/merged-index/native-run-placement.md - deleted (safe: git-tracked) - Split by owner: q3-ivm-baseline MEASUREMENT.md/CLAUDE.md/CIRCUIT.md, dbsp-background.md, history.md
 docs/design/merged-index/native-state-read-contracts.md - deleted (safe: git-tracked) - Split by owner: q3-ivm-baseline MEASUREMENT.md/CLAUDE.md/CIRCUIT.md, dbsp-background.md, history.md
+TRASH/.gitignore - purged - untouched for 14 days
+TRASH/docs/design/merged-index/README.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/direct-reconstruction-documentation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/evidence/source-map.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/evidence/validation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/evidence/weighted-examples.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/folded-key-layer-file-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/generated-circuit-export-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/history/architectural-note-rewrite.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/history/investigation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/history/orchestration.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/native-col-library-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-1-encoding-layer-file-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-1-implementation-note.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-2-implementation-note.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-2-in-memory-batches-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-3-signed-merging-k-uniqueness-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-4-file-backed-storage-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/phase-4-implementation-note.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/placement-lookup-multimap-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/r3-rf1-rf2-reconstruction-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/r4-rf1-rf2-verification-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/r5-maintenance-measurement-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/r5-pressure-and-linux-campaign-documentation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/range-aligned-ivm-native-q3-baseline-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/reports/compiler-control.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/reports/feldera-indexes.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/reports/merged-index-storage.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/reports/paper-contracts.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/reports/query-reconstruction.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/reports/runtime-reconstruction.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/advisor-presentation-implementation-plan.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/advisor-working-style-2026-10-08.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/figures/matching-read.tex - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/figures/nested-file.tex - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/figures/trace-growth.tex - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/immutable-run-traversal-handoff.md - purged - untouched for 14 days
+TRASH/docs/design/merged-index/slides-oct-8/restore-user-pdf-plan.md - purged - untouched for 14 days
+TRASH/git-index.lock-2026-10-20 - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/README.md - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/generation-check.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/manifest.json - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary-circuit-ir.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary-compile.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary-diagram.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/circuit.json - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/circuit.rs - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/circuit.svg - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/dataflow.json - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/operators.tsv - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/relational-optimization.txt - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/relational-plan.json - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/schema.json - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/stubs.rs - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/ordinary/udf.rs - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/rerun.py - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/run.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/20261002T183104Z/summarize.py - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/incremental-test-build.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/incremental-test.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/incremental-tests - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/libq3_ivm_baseline.rlib - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-build.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-snapshot-build.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-snapshot-test.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-snapshot-tests - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-test-build.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-test.log - purged - untouched for 14 days
+TRASH/q3-circuit-exports/ordinary-planning-check/ordinary-tests - purged - untouched for 14 days
+TRASH/q3-ivm-baseline-pre-split/lib.rs - purged - untouched for 14 days
+TRASH/q3-ivm-baseline-pre-split/stubs.rs - purged - untouched for 14 days
+TRASH/q3-ivm-baseline-src-udf.rs - purged - untouched for 14 days
+TRASH/q3-write-counter-investigation-plan-2026-10-12.md - purged - untouched for 14 days
+TRASH/q3-write-storage-investigation.md - purged - untouched for 14 days
+TRASH/r5-typed-values-killed/r5-typed-values.clustered.log - purged - untouched for 14 days
+TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/src/generated_tests.rs - purged - untouched for 14 days
+TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/src/lib.rs - purged - untouched for 14 days
+sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - proptest regression file from the pre-fix test helper (it passed unfiltered DeltaL); not a real regression
+sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions~20261207-200657 - proptest regression file saved by a test-oracle bug (cancelled Dlt entries), fixed in the oracle
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - Leftover of the q3-ivm-baseline -> col-ivm rename: debug build, generated circuit sources, plan.json, __pycache__ (all regenerable); logs moved to col-ivm/target
+TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - restored to /Users/alicialyu/Local/feldera/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - found useful
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - Regenerable build output and bytecode left by the col-ivm rename
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline/__pycache__ - deleted (safe: regenerable) - Regenerable build output and bytecode left by the col-ivm rename
+TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - restored to /Users/alicialyu/Local/feldera/sql-to-dbsp-compiler/experiments/q3-ivm-baseline/target - found useful
+sql-to-dbsp-compiler/experiments/q3-ivm-baseline - moved to TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - Leftover of the col-ivm rename after its debug build was cleaned: generated circuit sources and plan.json (regenerable)
+sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - moved to TRASH/sql-to-dbsp-compiler/experiments/merged-index-col/proptest-regressions - seed written by the first failing run of the q4 proptest (reader width bug, fixed)
+worktree-a73af28bf40fea755.patch - moved to TRASH/worktree-a73af28bf40fea755.patch - uncommitted diffs of agent worktrees whose work landed on main; saved before worktree removal
+worktree-ab7ded9560fe4a5a7.patch - moved to TRASH/worktree-ab7ded9560fe4a5a7.patch - uncommitted diffs of agent worktrees whose work landed on main; saved before worktree removal
+docs/design/merged-index/slides-scan-session/body.tex - moved to TRASH/docs/design/merged-index/slides-scan-session/body.tex - temporary slide body, merged into main.tex
+docs/design/merged-index/slides-scan-session/figures/group-scan.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
+docs/design/merged-index/slides-scan-session/figures/hook-order.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
+docs/design/merged-index/slides-scan-session/figures/sort-boundary.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure

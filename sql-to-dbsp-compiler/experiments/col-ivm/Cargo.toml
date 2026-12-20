@@ -1,0 +1,51 @@
+[package]
+name = "col-ivm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+merged-index = ["dep:merged-index-col", "dep:crossbeam", "dep:q3-trie-view-circuit"]
+# The views the program maintains in both modes, a build-time set (decision of 2026-12-14): `view-vN`
+# is the view `VN` of `q3.sql`. The native circuit must have been generated for the same set
+# (`generate.sh --views`); the reconstructed circuit and scan take the features forwarded here.
+default = ["view-v3", "view-v12", "view-v4", "view-v10", "view-v5", "view-v18"]
+view-v3 = ["q3-trie-view-circuit?/view-v3"]
+view-v12 = ["q3-trie-view-circuit?/view-v12"]
+view-v4 = ["q3-trie-view-circuit?/view-v4"]
+view-v10 = ["q3-trie-view-circuit?/view-v10"]
+view-v5 = ["q3-trie-view-circuit?/view-v5"]
+view-v18 = ["q3-trie-view-circuit?/view-v18"]
+
+[dependencies]
+anyhow = "1"
+arcstr = "1"
+compare = "0.1"
+crossbeam = { version = "0.8", optional = true }
+dbsp = { path = "../../../crates/dbsp", features = ["backend-mode"] }
+dbsp_adapters = { path = "../../../crates/adapters", default-features = false }
+derive_more = { version = "1", features = ["add", "not", "from"] }
+erased-serde = "0.3"
+libc = "0.2"
+feldera-sqllib = { path = "../../../crates/sqllib" }
+feldera-storage = { path = "../../../crates/storage" }
+merged-index-col = { path = "../merged-index-col", optional = true }
+feldera-adapterlib = { path = "../../../crates/adapterlib" }
+feldera-types = { path = "../../../crates/feldera-types" }
+feldera-macros = { path = "../../../crates/feldera-macros" }
+paste = "1"
+q3-base-circuit = { path = "q3-base-circuit" }
+q3-trie-view-circuit = { path = "q3-trie-view-circuit", optional = true, default-features = false }
+q3-view-circuit = { path = "q3-view-circuit" }
+rkyv = { version = "0.7", default-features = false, features = ["std", "size_64"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+size-of = { version = "0.1", package = "feldera-size-of" }
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = { version = "0.6", features = ["profiling", "unprefixed_malloc_on_supported_platforms"] }
+
+[profile.dev]
+debug = "line-tables-only"

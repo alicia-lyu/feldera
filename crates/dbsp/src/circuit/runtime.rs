@@ -5,7 +5,11 @@ use super::CircuitConfig;
 use super::dbsp_handle::{Layout, Mode};
 use crate::SchedulerError;
 use crate::circuit::checkpointer::Checkpointer;
+use crate::circuit::compaction_jobs::{
+    CompactionJobStats, CompactionJobs, DEFAULT_COMPACTION_JOBS,
+};
 use crate::circuit::dbsp_handle::StepSize;
+use crate::circuit::memtable_budget::MemtableBudget;
 use crate::error::Error as DbspError;
 use crate::operator::communication::{Exchange, ExchangeActivity};
 use crate::storage::backend::StorageBackend;
@@ -16,7 +20,7 @@ use crate::{
     DetailedError,
     storage::{
         backend::StorageError,
-        buffer_cache::{BufferCache, build_buffer_caches},
+        buffer_cache::{BufferCache, ReservationStats, build_buffer_caches},
         dirlock::LockedDirectory,
     },
 };
@@ -29,7 +33,8 @@ use feldera_samply::{LongSpanBuilder, Span};
 use feldera_storage::fbuf::FBuf;
 use feldera_storage::fbuf::slab::{FBufSlabs, FBufSlabsStats, set_thread_slab_pool};
 use feldera_types::config::{
-    DevTweaks, FilterResidency, StorageCompression, StorageConfig, StorageOptions,
+    CompactionMemory, DevTweaks, FilterResidency, MemoryModel, StorageCompression, StorageConfig,
+    StorageOptions,
 };
 use feldera_types::memory_pressure::{
     CRITICAL_MEMORY_PRESSURE_THRESHOLD, HIGH_MEMORY_PRESSURE_THRESHOLD,
@@ -86,6 +91,27 @@ pub enum Error {
     /// stepping a bootstrap circuit that does not exist or creating one
     /// while another exists.
     BootstrapCircuit(String),
+    /// `storage.memtable_mib` asks for a budget of half the process's memory
+    /// limit or more.
+    MemtableBudgetTooLarge {
+        budget_bytes: usize,
+        max_rss_bytes: u64,
+    },
+    /// `storage.memory_model` is `budgets`, but `storage.memtable_mib` is unset:
+    /// the model needs the memtable budget for its write side.
+    MemoryModelNeedsMemtableBudget,
+    /// `storage.compaction_memory` is `charge`, but `storage.memory_model` is
+    /// not `budgets`: the charge reserves compaction memory in the cache's budget,
+    /// which only that model has.
+    CompactionChargeNeedsBudgets,
+    /// `storage.compaction_jobs` is set, but `storage.memory_model` is not
+    /// `budgets`: only that model limits the merges open at once.
+    CompactionJobsNeedBudgets,
+    /// `storage.compaction_jobs` is set, but `storage.compaction_memory` is
+    /// `charge`, which has no job limit.
+    CompactionJobsNeedPool,
+    /// `storage.compaction_jobs` is 0, which would let no merge start.
+    CompactionJobsZero,
     Terminated,
 }
 
@@ -98,6 +124,12 @@ impl DetailedError for Error {
             Self::IncompatibleStorage => Cow::from("IncompatibleStorage"),
             Self::CheckpointParseError(_) => Cow::from("CheckpointParseError"),
             Self::BootstrapCircuit(_) => Cow::from("BootstrapCircuit"),
+            Self::MemtableBudgetTooLarge { .. } => Cow::from("MemtableBudgetTooLarge"),
+            Self::MemoryModelNeedsMemtableBudget => Cow::from("MemoryModelNeedsMemtableBudget"),
+            Self::CompactionChargeNeedsBudgets => Cow::from("CompactionChargeNeedsBudgets"),
+            Self::CompactionJobsNeedBudgets => Cow::from("CompactionJobsNeedBudgets"),
+            Self::CompactionJobsNeedPool => Cow::from("CompactionJobsNeedPool"),
+            Self::CompactionJobsZero => Cow::from("CompactionJobsZero"),
         }
     }
 }
@@ -127,11 +159,102 @@ impl Display for Error {
             Self::BootstrapCircuit(error) => {
                 write!(f, "Bootstrap circuit error: {error}")
             }
+            Self::MemtableBudgetTooLarge {
+                budget_bytes,
+                max_rss_bytes,
+            } => write!(
+                f,
+                "storage.memtable_mib is {} MiB, which is half of max_rss_bytes ({} MiB) or more; \
+                 the memtables must stay below half of the memory limit",
+                budget_bytes / MEMTABLE_BYTES_PER_MIB,
+                max_rss_bytes / MEMTABLE_BYTES_PER_MIB as u64,
+            ),
+            Self::MemoryModelNeedsMemtableBudget => f.write_str(
+                "storage.memory_model is budgets, which needs storage.memtable_mib for its write \
+                 budget; set storage.memtable_mib",
+            ),
+            Self::CompactionChargeNeedsBudgets => f.write_str(
+                "storage.compaction_memory charge reserves compaction memory in the cache budget, \
+                 which needs storage.memory_model budgets; set storage.memory_model",
+            ),
+            Self::CompactionJobsNeedBudgets => f.write_str(
+                "storage.compaction_jobs limits the merges open at once, which needs \
+                 storage.memory_model budgets; set storage.memory_model",
+            ),
+            Self::CompactionJobsNeedPool => f.write_str(
+                "storage.compaction_jobs is the limit of storage.compaction_memory pool, but \
+                 storage.compaction_memory is charge; unset storage.compaction_jobs",
+            ),
+            Self::CompactionJobsZero => f.write_str(
+                "storage.compaction_jobs is 0, which would let no merge start; set at least 1",
+            ),
         }
     }
 }
 
 impl StdError for Error {}
+
+const MEMTABLE_BYTES_PER_MIB: usize = 1024 * 1024;
+
+/// Converts `storage.memtable_mib` to bytes, and refuses a budget of half of
+/// `max_rss_bytes` or more.
+///
+/// The memtable counts in RSS, and memory pressure compares RSS with
+/// `max_rss_bytes`, so a budget that large would leave the rest of the process
+/// almost no room.
+fn validate_memtable_budget(
+    memtable_mib: usize,
+    max_rss_bytes: Option<u64>,
+) -> Result<usize, Error> {
+    let budget_bytes = memtable_mib.saturating_mul(MEMTABLE_BYTES_PER_MIB);
+    match max_rss_bytes {
+        Some(max_rss_bytes) if budget_bytes as u64 >= max_rss_bytes / 2 => {
+            Err(Error::MemtableBudgetTooLarge {
+                budget_bytes,
+                max_rss_bytes,
+            })
+        }
+        _ => Ok(budget_bytes),
+    }
+}
+
+/// Refuses `memory_model: budgets` without a memtable budget, since under that
+/// model the memtable budget is the write side of the memory model, and
+/// `compaction_memory: charge` without `budgets`, since the charge draws on the
+/// cache budget that only that model has, and `compaction_jobs` when it limits
+/// nothing (without `budgets`, or under `charge`) or everything (zero).
+///
+/// Under `rss`, `compaction_memory` `pool` is the default and stands for no limit.
+fn validate_memory_model(options: &StorageOptions) -> Result<(), Error> {
+    let budgets = options.memory_model == MemoryModel::Budgets;
+    if budgets && options.memtable_mib.is_none() {
+        Err(Error::MemoryModelNeedsMemtableBudget)
+    } else if options.compaction_memory == CompactionMemory::Charge && !budgets {
+        Err(Error::CompactionChargeNeedsBudgets)
+    } else if options.compaction_jobs.is_some() && !budgets {
+        Err(Error::CompactionJobsNeedBudgets)
+    } else if options.compaction_jobs.is_some()
+        && options.compaction_memory == CompactionMemory::Charge
+    {
+        Err(Error::CompactionJobsNeedPool)
+    } else if options.compaction_jobs == Some(0) {
+        Err(Error::CompactionJobsZero)
+    } else {
+        Ok(())
+    }
+}
+
+/// The limit of the merges open at once: `compaction_jobs` (default
+/// [`DEFAULT_COMPACTION_JOBS`]) under `budgets` with `compaction_memory` `pool`,
+/// and none otherwise. The options are validated.
+fn compaction_job_limit(options: Option<&StorageOptions>) -> Option<usize> {
+    options
+        .filter(|options| {
+            options.memory_model == MemoryModel::Budgets
+                && options.compaction_memory == CompactionMemory::Pool
+        })
+        .map(|options| options.compaction_jobs.unwrap_or(DEFAULT_COMPACTION_JOBS))
+}
 
 // Thread-local variables set for all threads in the DBSP runtime (foreground and background).
 thread_local! {
@@ -306,6 +429,13 @@ struct RuntimeInner {
     memory_pressure_notify: Arc<Notify>,
 
     storage: Option<RuntimeStorage>,
+
+    /// The budget of the integral spines' memtables, when `storage.memtable_mib` is set.
+    memtable_budget: Option<Arc<MemtableBudget>>,
+
+    /// The pool that limits the merges open at once, and the counters of them.
+    compaction_jobs: Arc<CompactionJobs>,
+
     store: LocalStore,
     kill_signal: KillSignal,
     aux_threads: Mutex<Vec<(JoinHandle<()>, Unparker)>>,
@@ -563,6 +693,26 @@ impl RuntimeInner {
             None
         };
 
+        if let Some(storage) = &storage {
+            validate_memory_model(&storage.options)?;
+        }
+
+        // Memtables exist only with storage, which their seal writes to.
+        let memtable_budget = match storage
+            .as_ref()
+            .and_then(|storage| storage.options.memtable_mib)
+        {
+            Some(memtable_mib) => Some(Arc::new(MemtableBudget::new(validate_memtable_budget(
+                memtable_mib,
+                config.max_rss_bytes,
+            )?))),
+            None => None,
+        };
+
+        let compaction_jobs = Arc::new(CompactionJobs::new(compaction_job_limit(
+            storage.as_ref().map(|storage| &storage.options),
+        )));
+
         let total_cache_bytes = if let Some(storage) = &storage {
             match storage.options.cache_mib {
                 Some(cache_mib) => cache_mib.saturating_mul(1024 * 1024),
@@ -628,6 +778,8 @@ impl RuntimeInner {
             memory_pressure_epoch: AtomicU64::new(0),
             memory_pressure_notify: Arc::new(Notify::new()),
             storage,
+            memtable_budget,
+            compaction_jobs,
             store: TypedDashMap::new(),
             kill_signal: KillSignal::default(),
             aux_threads: Mutex::new(Vec::new()),
@@ -677,6 +829,33 @@ impl RuntimeInner {
 
     fn memory_pressure(&self) -> MemoryPressure {
         MemoryPressure::try_from(self.memory_pressure.load(Ordering::Relaxed)).unwrap()
+    }
+
+    /// The pressure level that merge scheduling reads. Under
+    /// [`MemoryModel::Budgets`] it is always `Low`: the budgets, not RSS,
+    /// decide, so pressure forces no merge. `memory_pressure` stays the raw
+    /// level.
+    fn effective_memory_pressure(&self) -> MemoryPressure {
+        if self.memory_model() == MemoryModel::Budgets {
+            MemoryPressure::Low
+        } else {
+            self.memory_pressure()
+        }
+    }
+
+    /// The configured memory model; [`MemoryModel::Rss`] without storage.
+    fn memory_model(&self) -> MemoryModel {
+        self.storage
+            .as_ref()
+            .map_or(MemoryModel::Rss, |storage| storage.options.memory_model)
+    }
+
+    /// Whether merges and seals reserve their buffer memory in the cache;
+    /// always false without storage.
+    fn charge_compaction_memory(&self) -> bool {
+        self.storage
+            .as_ref()
+            .is_some_and(|storage| storage.options.compaction_memory == CompactionMemory::Charge)
     }
 
     /// Compute memory pressure based on the current process RSS.
@@ -902,6 +1081,8 @@ impl Runtime {
                     .store(new_memory_pressure as u8, Ordering::Relaxed);
 
                 // At high and critical levels, wakeup merger threads to push all in-memory batches to disk.
+                // Under the budgets model pressure forces no merge, so the epoch still counts but
+                // nobody is woken.
                 if previous_pressure < MemoryPressure::High
                     && new_memory_pressure >= MemoryPressure::High
                 {
@@ -909,7 +1090,9 @@ impl Runtime {
                         .inner()
                         .memory_pressure_epoch
                         .fetch_add(1, Ordering::Relaxed);
-                    runtime.inner().memory_pressure_notify.notify_waiters();
+                    if runtime.inner().memory_model() == MemoryModel::Rss {
+                        runtime.inner().memory_pressure_notify.notify_waiters();
+                    }
                 }
                 parker.park_timeout(Duration::from_secs(1));
             }
@@ -1175,6 +1358,50 @@ impl Runtime {
         }
     }
 
+    /// Returns the waits and the peak of pinned bytes of the compaction-memory
+    /// reservations (`storage.compaction_memory` `charge`), summed over the
+    /// distinct cache backends; all zero when the charge is off.
+    pub fn compaction_reservation_stats(&self) -> ReservationStats {
+        let mut seen = HashSet::new();
+        self.0
+            .buffer_caches
+            .iter()
+            .flat_map(|map| map.values())
+            .filter(|cache| seen.insert(cache.backend_id()))
+            .map(|cache| cache.reservation_stats())
+            .fold(ReservationStats::default(), |total, stats| total + stats)
+    }
+
+    /// Returns the waits for a compaction permit and the peak of merges open at
+    /// once (`storage.compaction_memory` `pool`). The peak is counted under every
+    /// memory model; the waits are zero without the pool.
+    pub fn compaction_job_stats(&self) -> CompactionJobStats {
+        self.0.compaction_jobs.stats()
+    }
+
+    /// Starts a new peak of open merges, so that
+    /// [`compaction_job_stats`](Self::compaction_job_stats) reports the peak since
+    /// this call.
+    pub fn reset_peak_open_merges(&self) {
+        self.0.compaction_jobs.reset_peak_open_merges();
+    }
+
+    /// Starts a new peak of pinned reservation bytes on every cache backend, so
+    /// that [`compaction_reservation_stats`](Self::compaction_reservation_stats)
+    /// reports the peak since this call.
+    pub fn reset_peak_pinned_bytes(&self) {
+        let mut seen = HashSet::new();
+        for cache in self
+            .0
+            .buffer_caches
+            .iter()
+            .flat_map(|map| map.values())
+            .filter(|cache| seen.insert(cache.backend_id()))
+        {
+            cache.reset_peak_pinned_bytes();
+        }
+    }
+
     /// Returns aggregate statistics for the `FBuf` slab pools used by storage.
     pub fn fbuf_slabs_stats(&self) -> FBufSlabsStats {
         if self.0.storage.is_some() {
@@ -1298,6 +1525,44 @@ impl Runtime {
             .unwrap_or(FilterResidency::Memory)
     }
 
+    /// Returns how this runtime decides where a new batch goes
+    /// (`storage.memory_model`).
+    ///
+    /// Off a runtime thread, or on a runtime without storage, this is
+    /// [`MemoryModel::Rss`], the model of a runtime that sets nothing.
+    pub fn memory_model() -> MemoryModel {
+        RUNTIME
+            .with(|rt| Some(rt.borrow().as_ref()?.inner().memory_model()))
+            .unwrap_or(MemoryModel::Rss)
+    }
+
+    /// Returns whether merges and seals charge their buffer memory to the
+    /// cache (`storage.compaction_memory` `charge`); false off a runtime thread.
+    pub fn charge_compaction_memory() -> bool {
+        RUNTIME
+            .with(|rt| Some(rt.borrow().as_ref()?.inner().charge_compaction_memory()))
+            .unwrap_or(false)
+    }
+
+    /// Returns the memory budget of the integral traces' memtables, in bytes
+    /// (`storage.memtable_mib`), or `None` if memtables are off.
+    ///
+    /// Off a runtime thread, or on a runtime without storage, there is no
+    /// budget: a memtable is sealed to storage, so it needs the runtime.
+    pub fn memtable_budget_bytes() -> Option<usize> {
+        RUNTIME.with(|rt| {
+            let memtable_mib = rt
+                .borrow()
+                .as_ref()?
+                .inner()
+                .storage
+                .as_ref()?
+                .options
+                .memtable_mib?;
+            Some(memtable_mib.saturating_mul(MEMTABLE_BYTES_PER_MIB))
+        })
+    }
+
     pub fn get_mode(&self) -> Mode {
         self.inner().mode
     }
@@ -1342,8 +1607,15 @@ impl Runtime {
         RUNTIME.with(|rt| Some(rt.borrow().as_ref()?.inner().memory_pressure()))
     }
 
+    /// The raw pressure level, computed on RSS whatever the memory model.
     pub fn current_memory_pressure(&self) -> MemoryPressure {
         self.inner().memory_pressure()
+    }
+
+    /// The level that merge scheduling reads: `Low` under
+    /// [`MemoryModel::Budgets`], else the raw level.
+    pub(crate) fn effective_memory_pressure(&self) -> MemoryPressure {
+        self.inner().effective_memory_pressure()
     }
 
     pub fn max_rss_bytes(&self) -> Option<u64> {
@@ -1352,6 +1624,25 @@ impl Runtime {
 
     pub fn memory_pressure_epoch(&self) -> u64 {
         self.inner().memory_pressure_epoch.load(Ordering::Relaxed)
+    }
+
+    /// The budget that this runtime's memtables share, or `None` if memtables are off.
+    pub(crate) fn memtable_budget(&self) -> Option<Arc<MemtableBudget>> {
+        self.inner().memtable_budget.clone()
+    }
+
+    /// The pool that limits this runtime's open merges, and counts them.
+    pub(crate) fn compaction_jobs(&self) -> Arc<CompactionJobs> {
+        self.inner().compaction_jobs.clone()
+    }
+
+    /// The live leaf bytes of every memtable in this runtime, old copies that a
+    /// snapshot still holds included, or `None` if memtables are off.
+    pub fn memtable_live_bytes(&self) -> Option<usize> {
+        self.inner()
+            .memtable_budget
+            .as_ref()
+            .map(|budget| budget.live_bytes())
     }
 
     pub(crate) fn memory_pressure_notify(&self) -> Arc<Notify> {
@@ -1381,7 +1672,10 @@ impl Runtime {
             let inner = rt.as_ref()?.inner();
             let storage = inner.storage.as_ref()?;
 
-            if inner.memory_pressure() >= MemoryPressure::Moderate {
+            // Under the budgets model every merge output is a file, at any pressure.
+            if inner.memory_model() == MemoryModel::Budgets
+                || inner.memory_pressure() >= MemoryPressure::Moderate
+            {
                 Some(0)
             } else {
                 // The default reduces the files stored on disk to a reasonable
@@ -1398,6 +1692,10 @@ impl Runtime {
 
     /// Returns the minimum number of bytes in a batch inserted into a spine by a foreground worker to spill it to storage.
     ///
+    /// Under [`MemoryModel::Budgets`] this is the threshold of an accumulator's
+    /// insert, `usize::MAX`: it stays in memory. The integral spines' rule is
+    /// by role, in `pick_insert_destination`.
+    ///
     /// The output is determined by the current memory pressure level and the user-configured `min_storage_bytes` option.
     /// When memory pressure is low the output is `usize::MAX`, when memory pressure is moderate, the output is `min_storage_bytes`,
     /// when memory pressure is high or critical, the output is `0`, meaning all batches are spilled to storage.
@@ -1413,7 +1711,9 @@ impl Runtime {
             let inner = rt.as_ref()?.inner();
             let storage = inner.storage.as_ref()?;
 
-            if inner.memory_pressure() >= MemoryPressure::High {
+            if inner.memory_model() == MemoryModel::Budgets {
+                Some(usize::MAX)
+            } else if inner.memory_pressure() >= MemoryPressure::High {
                 Some(0)
             } else if inner.memory_pressure() >= MemoryPressure::Moderate {
                 // Moderate pressure: spill large batches to storage in the foreground; the merger will take care of the rest.
@@ -1449,7 +1749,11 @@ impl Runtime {
             let inner = rt.as_ref()?.inner();
             let storage = inner.storage.as_ref()?;
 
-            if inner.memory_pressure() >= MemoryPressure::Critical {
+            // Under the budgets model a step's batches stay in memory, bounded by the
+            // transaction, at any pressure.
+            if inner.memory_model() == MemoryModel::Budgets {
+                Some(usize::MAX)
+            } else if inner.memory_pressure() >= MemoryPressure::Critical {
                 Some(0)
             } else {
                 Some(storage.options.min_step_storage_bytes.unwrap_or(usize::MAX))
@@ -1951,7 +2255,10 @@ impl ExactSizeIterator for WorkerLocations {}
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{BUFFER_CACHE, BufferCache, Parker, Runtime, RuntimeInner};
+    use super::{
+        BUFFER_CACHE, BufferCache, DEFAULT_COMPACTION_JOBS, Error, Parker, Runtime, RuntimeInner,
+        compaction_job_limit, validate_memory_model, validate_memtable_budget,
+    };
     use crate::{
         Circuit, RootCircuit,
         circuit::{
@@ -1960,6 +2267,7 @@ pub(crate) mod tests {
             metadata::{LOOSE_MEMORY_RECORDS_COUNT, MERGING_MEMORY_RECORDS_COUNT},
             schedule::{DynamicScheduler, Scheduler},
         },
+        error::Error as DbspError,
         operator::Generator,
         profile::DbspProfile,
         storage::backend::FileId,
@@ -1968,7 +2276,7 @@ pub(crate) mod tests {
     use feldera_buffer_cache::{CacheEntry, ThreadType};
     use feldera_storage::fbuf::{FBuf, slab::set_thread_slab_pool};
     use feldera_types::config::{
-        StorageCacheConfig, StorageConfig, StorageOptions,
+        CompactionMemory, MemoryModel, StorageCacheConfig, StorageConfig, StorageOptions,
         dev_tweaks::{BufferCacheAllocationStrategy, BufferCacheStrategy},
     };
     use feldera_types::memory_pressure::MemoryPressure;
@@ -2580,6 +2888,315 @@ pub(crate) mod tests {
 
         sleep(Duration::from_millis(100));
         hruntime.kill().unwrap();
+    }
+
+    /// A runtime config with storage under `path` and `memtable_mib`.
+    fn memtable_config(
+        path: &std::path::Path,
+        memtable_mib: Option<usize>,
+        max_rss_bytes: Option<u64>,
+    ) -> CircuitConfig {
+        CircuitConfig::with_workers(1)
+            .with_max_rss_bytes(max_rss_bytes)
+            .with_storage(Some(
+                CircuitStorageConfig::for_config(
+                    StorageConfig {
+                        path: path.to_string_lossy().into_owned(),
+                        cache: StorageCacheConfig::default(),
+                    },
+                    StorageOptions {
+                        memtable_mib,
+                        ..StorageOptions::default()
+                    },
+                )
+                .unwrap(),
+            ))
+    }
+
+    #[test]
+    fn memtable_budget_must_be_below_half_of_max_rss() {
+        const MIB: u64 = 1024 * 1024;
+
+        // No limit, no refusal.
+        assert_eq!(
+            validate_memtable_budget(4096, None).unwrap(),
+            4096 * MIB as usize
+        );
+        // Just below half of 1024 MiB is accepted; half and above are refused.
+        assert_eq!(
+            validate_memtable_budget(511, Some(1024 * MIB)).unwrap(),
+            511 * MIB as usize
+        );
+        for memtable_mib in [512, 513, usize::MAX] {
+            let error = validate_memtable_budget(memtable_mib, Some(1024 * MIB)).unwrap_err();
+            assert!(matches!(error, Error::MemtableBudgetTooLarge { .. }));
+            assert!(error.to_string().contains("storage.memtable_mib"));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn runtime_refuses_a_memtable_budget_of_half_of_max_rss() {
+        const MIB: u64 = 1024 * 1024;
+        let storage_dir = tempfile::tempdir().unwrap();
+
+        let refused = RuntimeInner::new(memtable_config(
+            storage_dir.path(),
+            Some(512),
+            Some(1024 * MIB),
+        ));
+        assert!(matches!(
+            refused,
+            Err(DbspError::Runtime(Error::MemtableBudgetTooLarge { .. }))
+        ));
+
+        // The refusal released the storage directory's lock, so a budget below half starts.
+        RuntimeInner::new(memtable_config(
+            storage_dir.path(),
+            Some(511),
+            Some(1024 * MIB),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn memtable_budget_bytes_follows_the_storage_option() {
+        let storage_dir = tempfile::tempdir().unwrap();
+        for (memtable_mib, expected) in [(None, None), (Some(64), Some(64 * 1024 * 1024))] {
+            let handle = Runtime::run(
+                memtable_config(storage_dir.path(), memtable_mib, None),
+                move |_parker| assert_eq!(Runtime::memtable_budget_bytes(), expected),
+            )
+            .unwrap();
+            handle.join().unwrap();
+        }
+        // Off a runtime thread there is no budget.
+        assert_eq!(Runtime::memtable_budget_bytes(), None);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn memtable_live_bytes_counts_an_integral_insert() {
+        for memtable_mib in [None, Some(64)] {
+            let storage_dir = tempfile::tempdir().unwrap();
+            let (mut circuit, input_handle) = Runtime::init_circuit(
+                memtable_config(storage_dir.path(), memtable_mib, None),
+                move |circuit| {
+                    let (stream, input_handle) = circuit.add_input_zset::<u64>();
+                    stream.accumulate_integrate_trace();
+                    Ok(input_handle)
+                },
+            )
+            .unwrap();
+            let before = circuit.runtime().memtable_live_bytes();
+
+            for key in 0..100u64 {
+                input_handle.push(key, 1);
+            }
+            circuit.transaction().unwrap();
+            let after = circuit.runtime().memtable_live_bytes();
+
+            match memtable_mib {
+                None => assert_eq!((before, after), (None, None)),
+                Some(_) => {
+                    assert_eq!(before, Some(0));
+                    assert!(after.unwrap() > 0, "{after:?}");
+                }
+            }
+            circuit.kill().unwrap();
+        }
+    }
+
+    /// [`memtable_config`] with `memory_model`.
+    fn memory_model_config(
+        path: &std::path::Path,
+        memory_model: MemoryModel,
+        memtable_mib: Option<usize>,
+        max_rss_bytes: Option<u64>,
+    ) -> CircuitConfig {
+        let mut config = memtable_config(path, memtable_mib, max_rss_bytes);
+        config.storage.as_mut().unwrap().options.memory_model = memory_model;
+        config
+    }
+
+    #[test]
+    fn budgets_memory_model_needs_a_memtable_budget() {
+        let mut options = StorageOptions::default();
+        assert!(validate_memory_model(&options).is_ok());
+
+        options.memory_model = MemoryModel::Budgets;
+        let error = validate_memory_model(&options).unwrap_err();
+        assert!(matches!(error, Error::MemoryModelNeedsMemtableBudget));
+        assert!(error.to_string().contains("storage.memtable_mib"));
+
+        options.memtable_mib = Some(64);
+        assert!(validate_memory_model(&options).is_ok());
+    }
+
+    #[test]
+    fn compaction_charge_needs_the_budgets_model() {
+        let mut options = StorageOptions {
+            compaction_memory: CompactionMemory::Charge,
+            ..StorageOptions::default()
+        };
+        let error = validate_memory_model(&options).unwrap_err();
+        assert!(matches!(error, Error::CompactionChargeNeedsBudgets));
+        assert!(error.to_string().contains("storage.memory_model"));
+
+        options.memory_model = MemoryModel::Budgets;
+        options.memtable_mib = Some(64);
+        assert!(validate_memory_model(&options).is_ok());
+    }
+
+    #[test]
+    fn compaction_jobs_need_budgets_the_pool_and_a_positive_limit() {
+        let budgets = StorageOptions {
+            memory_model: MemoryModel::Budgets,
+            memtable_mib: Some(64),
+            ..StorageOptions::default()
+        };
+
+        // Under rss there is no pool to limit.
+        let rss = StorageOptions {
+            compaction_jobs: Some(2),
+            ..StorageOptions::default()
+        };
+        let error = validate_memory_model(&rss).unwrap_err();
+        assert!(matches!(error, Error::CompactionJobsNeedBudgets));
+        assert!(error.to_string().contains("storage.memory_model"));
+
+        // The charge has no job limit.
+        let charge = StorageOptions {
+            compaction_memory: CompactionMemory::Charge,
+            compaction_jobs: Some(2),
+            ..budgets.clone()
+        };
+        let error = validate_memory_model(&charge).unwrap_err();
+        assert!(matches!(error, Error::CompactionJobsNeedPool));
+        assert!(error.to_string().contains("unset storage.compaction_jobs"));
+
+        // A pool of zero permits would start no merge.
+        let zero = StorageOptions {
+            compaction_jobs: Some(0),
+            ..budgets.clone()
+        };
+        assert!(matches!(
+            validate_memory_model(&zero).unwrap_err(),
+            Error::CompactionJobsZero
+        ));
+
+        for jobs in [None, Some(1), Some(8)] {
+            let options = StorageOptions {
+                compaction_jobs: jobs,
+                ..budgets.clone()
+            };
+            assert!(validate_memory_model(&options).is_ok(), "{jobs:?}");
+        }
+    }
+
+    #[test]
+    fn the_job_limit_exists_only_under_budgets_with_the_pool() {
+        let budgets = StorageOptions {
+            memory_model: MemoryModel::Budgets,
+            memtable_mib: Some(64),
+            ..StorageOptions::default()
+        };
+        assert_eq!(compaction_job_limit(None), None);
+        assert_eq!(compaction_job_limit(Some(&StorageOptions::default())), None);
+        assert_eq!(
+            compaction_job_limit(Some(&budgets)),
+            Some(DEFAULT_COMPACTION_JOBS)
+        );
+        let five = StorageOptions {
+            compaction_jobs: Some(5),
+            ..budgets.clone()
+        };
+        assert_eq!(compaction_job_limit(Some(&five)), Some(5));
+        let charge = StorageOptions {
+            compaction_memory: CompactionMemory::Charge,
+            ..budgets
+        };
+        assert_eq!(compaction_job_limit(Some(&charge)), None);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn runtime_refuses_budgets_without_a_memtable_budget() {
+        let storage_dir = tempfile::tempdir().unwrap();
+
+        let refused = RuntimeInner::new(memory_model_config(
+            storage_dir.path(),
+            MemoryModel::Budgets,
+            None,
+            None,
+        ));
+        assert!(matches!(
+            refused,
+            Err(DbspError::Runtime(Error::MemoryModelNeedsMemtableBudget))
+        ));
+
+        // The refusal released the storage directory's lock; each valid pair starts.
+        for (memory_model, memtable_mib) in [
+            (MemoryModel::Rss, None),
+            (MemoryModel::Rss, Some(64)),
+            (MemoryModel::Budgets, Some(64)),
+        ] {
+            RuntimeInner::new(memory_model_config(
+                storage_dir.path(),
+                memory_model,
+                memtable_mib,
+                None,
+            ))
+            .unwrap();
+        }
+    }
+
+    // Under `budgets` the thresholds are fixed and pressure forces no merge, while the raw
+    // pressure level is still reported.
+    #[test]
+    fn budgets_memory_model_ignores_memory_pressure() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
+
+        let _mock_guard = MOCK_RSS_LOCK.lock().unwrap();
+        let _clear_mock_rss = MockRssVarGuard;
+        set_mock_process_rss_bytes(0);
+
+        let storage_dir = tempfile::tempdir().unwrap();
+        let config = memory_model_config(
+            storage_dir.path(),
+            MemoryModel::Budgets,
+            Some(64),
+            Some(10 * GIB),
+        );
+        let (circuit, ()) = Runtime::init_circuit(config, |_| Ok(())).unwrap();
+
+        for (rss_mib, raw_pressure) in [
+            (0, MemoryPressure::Low),
+            (9400, MemoryPressure::High),
+            (9800, MemoryPressure::Critical),
+        ] {
+            set_mock_process_rss_bytes(rss_mib * MIB);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while circuit.runtime().current_memory_pressure() != raw_pressure {
+                assert!(Instant::now() < deadline, "no {raw_pressure:?} pressure");
+                sleep(Duration::from_millis(100));
+            }
+
+            let (pressure, min_merge, min_insert, min_step) =
+                query_runtime_memory_state(circuit.runtime());
+            assert_eq!(pressure, raw_pressure);
+            assert_eq!(min_merge, 0);
+            assert_eq!(min_insert, usize::MAX);
+            assert_eq!(min_step, usize::MAX);
+            assert_eq!(
+                circuit.runtime().effective_memory_pressure(),
+                MemoryPressure::Low
+            );
+        }
+
+        circuit.kill().unwrap();
     }
 
     // Test the memory pressure thresholds and how merger threads behave under different memory pressure levels.

@@ -9,7 +9,10 @@
 use crate::{
     Error, NumEntries, Runtime,
     circuit::{
-        ElapsedTime, max_level0_batch_size_records,
+        ElapsedTime,
+        compaction_jobs::OpenMerge,
+        max_level0_batch_size_records,
+        memtable_budget::{MemtableBudget, MemtableHandle},
         metadata::{
             BLOOM_FILTER_BITS_PER_KEY, BLOOM_FILTER_HIT_RATE_PERCENT, BLOOM_FILTER_HITS_COUNT,
             BLOOM_FILTER_MISSES_COUNT, BLOOM_FILTER_PARTITION_CACHE_HITS_COUNT,
@@ -24,15 +27,18 @@ use crate::{
             ROARING_FILTER_MISSES_COUNT, ROARING_FILTER_SIZE_BYTES, SPINE_BATCHES_COUNT,
             SPINE_STORAGE_SIZE_BYTES,
         },
-        metrics::COMPACTION_STALL_TIME_NANOSECONDS,
+        metrics::{COMPACTION_STALL_TIME_NANOSECONDS, MEMTABLE_FLUSHES},
         min_accumulator_merge_batches, min_integral_merge_batches, negative_weight_multiplier,
         runtime::{TOKIO_BUFFER_CACHE, TOKIO_WORKER_INDEX},
     },
     dynamic::{DynVec, Factory},
     profile::{ParkReason, ParkingFor},
     storage::{
-        attribution::{Component, current_write_owner, scope_write_owner, with_write_owner},
-        buffer_cache::{BufferCache, CacheStats},
+        attribution::{
+            CacheFill, Component, current_write_owner, scope_write_owner, with_cache_fill,
+            with_write_owner,
+        },
+        buffer_cache::{BufferCache, CacheStats, Reservation},
         diagnostics::{
             self, CompactionRecord, RunContents, RunWriteKind, SpineContents, now_micros,
         },
@@ -44,7 +50,10 @@ use crate::{
         TraceRole,
         cursor::{CursorList, Position},
         merge_batches,
-        ord::fallback::{pick_insert_destination, pick_merge_destination},
+        ord::{
+            fallback::{pick_insert_destination, pick_merge_destination},
+            memtable::BatchMemtable,
+        },
         sample_keys_from_batches,
         spine_async::{
             list_merger::ArcListMerger, push_merger::ArcPushMerger, snapshot::FetchList,
@@ -61,6 +70,7 @@ use feldera_storage::{
     FileCommitter, StoragePath,
     fbuf::slab::{FBufSlabs, TOKIO_FBUF_SLABS},
 };
+use feldera_types::config::MemoryModel;
 use feldera_types::memory_pressure::MemoryPressure;
 use feldera_types::{checkpoint::PSpineBatches, config::dev_tweaks::MergerType};
 use ouroboros::self_referencing;
@@ -72,8 +82,8 @@ use std::{
     borrow::Cow,
     future::Future,
     sync::{
-        Arc,
-        atomic::{AtomicIsize, AtomicU32},
+        Arc, OnceLock, Weak,
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize},
     },
 };
 use std::{
@@ -88,10 +98,11 @@ use std::{
 use std::{ops::RangeInclusive, sync::Mutex};
 use textwrap::indent;
 use tokio::{
-    sync::{Notify, futures::OwnedNotified},
+    sync::{Notify, OwnedSemaphorePermit, futures::OwnedNotified},
     task::yield_now,
 };
 use tracing::trace;
+mod compaction_charge;
 mod index_set;
 mod list_merger;
 mod push_merger;
@@ -99,6 +110,7 @@ mod snapshot;
 pub use snapshot::{BatchReaderWithSnapshot, SpineSnapshot, WithSnapshot};
 
 use super::{BatchLocation, cursor::CursorFactory};
+use compaction_charge::{compaction_charge_bytes, reserve_in_merger_cache};
 
 pub use list_merger::ListMerger;
 
@@ -127,6 +139,17 @@ pub(crate) const MAX_LEVEL0_BATCH_SIZE_RECORDS: u16 = 14_999;
 /// A spine holding fewer level-0 batches than this merges nothing until
 /// something else asks it to, such as a compaction request or memory pressure.
 pub(crate) const MIN_LEVEL0_MERGE_BATCHES: usize = 8;
+
+/// Runs one synchronous step of a merger task: a merge step or a seal. Under
+/// the `budgets` memory model the step does not fill the buffer cache, so
+/// compaction does not displace the blocks that queries read; under `rss` it
+/// runs as it always did.
+fn with_merge_cache_fill<R>(f: impl FnOnce() -> R) -> R {
+    match Runtime::memory_model() {
+        MemoryModel::Budgets => with_cache_fill(CacheFill::NoFill, f),
+        MemoryModel::Rss => f(),
+    }
+}
 
 /// Sets up the task-local variables of a tokio merger task.
 ///
@@ -424,6 +447,18 @@ where
     request_exit: bool,
     #[size_of(skip)]
     spine_stats: SpineStats,
+
+    /// The memtable that absorbs inserted batches, on an integral spine when
+    /// `storage.memtable_mib` is set (see `docs/design/merged-index/memtable.md`).
+    #[size_of(skip)]
+    memtable: Option<Box<dyn BatchMemtable<B>>>,
+    /// The memtable being sealed, which readers see until its run replaces it,
+    /// and the counter of its leaf memory.
+    #[size_of(skip)]
+    flushing: Option<(Arc<B>, Arc<AtomicUsize>)>,
+    /// Memtables sealed so far.
+    #[size_of(skip)]
+    memtable_flushes: usize,
 }
 
 impl<B> SharedState<B>
@@ -451,6 +486,9 @@ where
             slots: std::array::from_fn(|_| Slot::default()),
             request_exit: false,
             spine_stats: SpineStats::default(),
+            memtable: None,
+            flushing: None,
+            memtable_flushes: 0,
         }
     }
 
@@ -493,13 +531,39 @@ where
         (self.key_filter.clone(), self.value_filter.clone())
     }
 
-    /// Gets a copy of all of the batches (whether loose or being merged).
+    /// Gets a copy of all of the batches (whether loose or being merged),
+    /// then the memtable being sealed, then a frozen memtable of the active
+    /// one. Freezing here, at snapshot time, costs nothing unless an insert
+    /// follows while the snapshot is held.
     fn get_batches(&self) -> Vec<Arc<B>> {
-        let mut batches = Vec::with_capacity(self.count_all_batches());
+        let mut batches = Vec::with_capacity(self.count_all_batches() + 2);
         for slot in &self.slots {
             batches.extend(slot.all_batches().cloned());
         }
+        if let Some((flushing, _)) = &self.flushing {
+            batches.push(flushing.clone());
+        }
+        if let Some(frozen) = self
+            .memtable
+            .as_ref()
+            .and_then(|memtable| memtable.freeze())
+        {
+            batches.push(Arc::new(frozen));
+        }
         batches
+    }
+
+    /// The leaf bytes of the active and the flushing memtable.
+    fn memtable_live_bytes(&self) -> usize {
+        let active = self
+            .memtable
+            .as_ref()
+            .map_or(0, |memtable| memtable.live_leaf_bytes());
+        let flushing = self
+            .flushing
+            .as_ref()
+            .map_or(0, |(_, memory)| memory.load(Ordering::Relaxed));
+        active + flushing
     }
 
     fn get_snapshot(&self) -> SpineSnapshot<B> {
@@ -522,7 +586,7 @@ where
     /// If this returns false, a new merge might still start without any further
     /// batches being submitted if there are enough loose batches.
     fn is_merging(&self) -> bool {
-        self.slots.iter().any(|slot| slot.merging_batches.is_some())
+        self.slots.iter().any(|slot| slot.merging_batches.is_some()) || self.flushing.is_some()
     }
 
     /// Returns `true` if compaction has fully converged: all compaction
@@ -920,6 +984,14 @@ where
                 counts.merge_real_micros += slot.elapsed.real.as_micros() as u64;
                 counts.merge_cpu_micros += slot.elapsed.cpu.as_micros() as u64;
             }
+            if let Some(memtable) = &state.memtable {
+                counts.memtable_entries = memtable.tuples();
+                counts.memtable_node_copies = memtable.node_copies();
+                counts.memtable_copy_nanos = memtable.copy_nanos();
+            }
+            counts.memtable_bytes = state.memtable_live_bytes();
+            counts.flushing = state.flushing.is_some();
+            counts.memtable_flushes = state.memtable_flushes as u64;
             Some(counts)
         }));
     }
@@ -943,6 +1015,51 @@ where
 
     fn set_frontier(&self, frontier: &B::Time) {
         self.state.lock().unwrap().frontier = frontier.clone();
+    }
+
+    /// Gives the spine a memtable, if it is an integral spine of a batch type
+    /// that has one and the runtime has a memtable budget.
+    fn install_memtable(&self, runtime: &Runtime, factories: &B::Factories, role: TraceRole) {
+        if role != TraceRole::Integral {
+            return;
+        }
+        let (Some(budget), Some(memtable)) =
+            (runtime.memtable_budget(), B::new_memtable(factories))
+        else {
+            return;
+        };
+        self.state.lock().unwrap().memtable = Some(memtable);
+        let handle = Arc::new(SpineMemtableHandle {
+            budget: budget.clone(),
+            merge_workers: Arc::downgrade(&self.merge_workers),
+            reported: AtomicUsize::new(0),
+            sealing: AtomicBool::new(false),
+        });
+        budget.register(Arc::downgrade(&handle) as Weak<dyn MemtableHandle>);
+        let _ = self.merge_workers.memtable.set(handle);
+    }
+
+    /// Inserts `batch` into the memtable and returns true, or returns false if
+    /// the spine has no memtable or `batch` is above a quarter of the budget,
+    /// which then goes in as a normal run.
+    fn insert_into_memtable(&self, batch: &B) -> bool {
+        let Some(handle) = self.merge_workers.memtable.get() else {
+            return false;
+        };
+        if batch.approximate_byte_size() > handle.budget.budget_bytes() / 4 {
+            return false;
+        }
+        match self.state.lock().unwrap().memtable.as_mut() {
+            Some(memtable) => memtable.insert_batch(batch),
+            None => return false,
+        }
+        self.merge_workers.report_memtable_bytes();
+        true
+    }
+
+    /// See [`MergeWorkers::memtable_into_run`].
+    fn memtable_into_run(&self) {
+        self.merge_workers.memtable_into_run();
     }
 
     /// Adds `batch` to the shared merging state and wakes up the merger.
@@ -1389,7 +1506,7 @@ where
     }
 
     fn is_background_merge_idle(&self) -> bool {
-        let pressure = self.merge_workers.runtime.current_memory_pressure();
+        let pressure = self.merge_workers.runtime.effective_memory_pressure();
         self.state
             .lock()
             .unwrap()
@@ -1419,6 +1536,53 @@ where
 ///
 /// All the mergers for a spine share a single copy of this structure through an
 /// `Arc`.
+/// A spine's memtable as the runtime's [`MemtableBudget`] sees it. The budget
+/// reads it from any thread, so it answers from atomics.
+struct SpineMemtableHandle<B>
+where
+    B: Batch,
+{
+    budget: Arc<MemtableBudget>,
+    merge_workers: Weak<MergeWorkers<B>>,
+    /// The bytes last reported to the budget for this spine.
+    reported: AtomicUsize,
+    /// Set from a seal request until the seal finishes.
+    sealing: AtomicBool,
+}
+
+impl<B> MemtableHandle for SpineMemtableHandle<B>
+where
+    B: Batch,
+{
+    fn live_bytes(&self) -> usize {
+        self.reported.load(Ordering::Relaxed)
+    }
+
+    fn is_flushing(&self) -> bool {
+        self.sealing.load(Ordering::Relaxed)
+    }
+
+    fn request_seal(&self) {
+        if self.sealing.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        match self.merge_workers.upgrade() {
+            Some(merge_workers) => merge_workers.spawn_seal(),
+            None => self.sealing.store(false, Ordering::Relaxed),
+        }
+    }
+}
+
+impl<B> Drop for SpineMemtableHandle<B>
+where
+    B: Batch,
+{
+    fn drop(&mut self) {
+        // The spine is gone, and so are its memtable bytes.
+        self.budget.add_bytes(-(*self.reported.get_mut() as isize));
+    }
+}
+
 struct MergeWorkers<B>
 where
     B: Batch,
@@ -1438,6 +1602,9 @@ where
     /// The owner of the spine, fixed when the spine is created. Mergers run
     /// under it, so a compaction's files belong to the spine's owner.
     write_owner: Component,
+
+    /// The spine's memtable as the budget sees it, if the spine has one.
+    memtable: OnceLock<Arc<SpineMemtableHandle<B>>>,
 }
 
 impl<B> MergeWorkers<B>
@@ -1463,6 +1630,178 @@ where
             max_level0_batch_size_records,
             worker_index,
             write_owner,
+            memtable: OnceLock::new(),
+        }
+    }
+
+    /// Reports this spine's memtable bytes to the budget, which may ask the
+    /// largest memtable to seal. Called without the state lock held.
+    fn report_memtable_bytes(&self) {
+        let Some(handle) = self.memtable.get() else {
+            return;
+        };
+        let live = self.state.lock().unwrap().memtable_live_bytes();
+        let reported = handle.reported.swap(live, Ordering::Relaxed);
+        handle.budget.add_bytes(live as isize - reported as isize);
+    }
+
+    /// Moves the active memtable into the spine as an in-memory run, without a
+    /// copy, under one lock so that no snapshot misses or doubles it. Operations
+    /// that reorganize the runs (save, consolidation, compaction) call it first.
+    fn memtable_into_run(self: &Arc<Self>) {
+        let level = {
+            let mut state = self.state.lock().unwrap();
+            let Some((batch, _)) = state.memtable.as_mut().and_then(|memtable| memtable.take())
+            else {
+                return;
+            };
+            let level =
+                Spine::<B>::size_to_level(&batch, self.max_level0_batch_size_records, false);
+            state.add_batch(Arc::new(batch), level);
+            level
+        };
+        self.start(level);
+        self.report_memtable_bytes();
+    }
+
+    /// Seals the memtable on the merger runtime.
+    fn spawn_seal(self: &Arc<Self>) {
+        let Some(handle) = self.runtime.tokio_merger_runtime() else {
+            if let Some(memtable) = self.memtable.get() {
+                memtable.sealing.store(false, Ordering::Relaxed);
+            }
+            return;
+        };
+        let local_worker_offset = self.worker_index - self.runtime.layout().local_workers().start;
+        let this = self.clone();
+        handle.spawn(async move {
+            let buffer_cache = this
+                .runtime
+                .get_buffer_cache(local_worker_offset, ThreadType::Background);
+            let slab_allocator = this
+                .runtime
+                .get_fbuf_slab_allocator(local_worker_offset, ThreadType::Background);
+            let (worker_index, write_owner) = (this.worker_index, this.write_owner);
+            scope_tokio_merger_locals(
+                worker_index,
+                write_owner,
+                buffer_cache,
+                slab_allocator,
+                async move {
+                    // Under the compaction-memory charge, the seal reserves its
+                    // buffers before it opens its cursor and builder, and holds
+                    // them until it ends.
+                    let reservation = match this.seal_charge_bytes() {
+                        Some(bytes) => Some(reserve_in_merger_cache(bytes).await),
+                        None => None,
+                    };
+                    with_merge_cache_fill(|| this.seal_memtable());
+                    drop(reservation);
+                },
+            )
+            .await;
+        });
+    }
+
+    /// The bytes that a seal of the memtable reserves under the compaction-memory
+    /// charge; `None` when the charge is off or the memtable is empty, which
+    /// seals nothing. The memtable's tuples bound the keys of the filter.
+    fn seal_charge_bytes(&self) -> Option<usize> {
+        let tuples = self
+            .state
+            .lock()
+            .unwrap()
+            .memtable
+            .as_ref()
+            .map_or(0, |memtable| memtable.tuples());
+        if tuples == 0 {
+            return None;
+        }
+        compaction_charge_bytes(1, tuples)
+    }
+
+    /// Seals the memtable: copies it, in key order, into a file run, or keeps it
+    /// as an in-memory run where the merge placement rule says memory.
+    fn seal_memtable(self: &Arc<Self>) {
+        let started_micros = now_micros();
+        // Take the memtable and show it as flushing, under one lock.
+        let taken = {
+            let mut state = self.state.lock().unwrap();
+            match state.memtable.as_mut().and_then(|memtable| memtable.take()) {
+                Some((batch, memory)) => {
+                    let batch = Arc::new(batch);
+                    state.flushing = Some((batch.clone(), memory));
+                    Some((
+                        batch,
+                        state.factories.clone(),
+                        state.get_filters(),
+                        state.name.clone(),
+                    ))
+                }
+                None => None,
+            }
+        };
+        let sealed = taken.is_some();
+        if let Some((flushing, factories, (key_filter, value_filter), name)) = taken {
+            self.report_memtable_bytes();
+            // Under the budgets model a seal is always a file, whatever the thresholds say.
+            let destination_hint =
+                (Runtime::memory_model() == MemoryModel::Budgets).then_some(BatchLocation::Storage);
+            let output = match pick_merge_destination([&*flushing], destination_hint) {
+                BatchLocation::Storage => {
+                    let builder = B::Builder::for_merge(
+                        &factories,
+                        [&*flushing],
+                        Some(BatchLocation::Storage),
+                    );
+                    Arc::new(ListMerger::merge(
+                        &factories,
+                        builder,
+                        vec![flushing.merge_cursor(key_filter, value_filter)],
+                    ))
+                }
+                BatchLocation::Memory => flushing.clone(),
+            };
+
+            // Replace the flushing memtable by its run, under one lock.
+            let level =
+                Spine::<B>::size_to_level(&output, self.max_level0_batch_size_records, false);
+            {
+                let mut state = self.state.lock().unwrap();
+                state.flushing = None;
+                state.memtable_flushes += 1;
+                if !output.is_empty() {
+                    state.add_batch(output.clone(), level);
+                }
+            }
+            self.start(level);
+            self.idle.notify_all();
+            MEMTABLE_FLUSHES.fetch_add(1, Ordering::Relaxed);
+            diagnostics::log_compaction(|| {
+                let (output_file, output_file_bytes) = file_of(&*output);
+                CompactionRecord {
+                    kind: RunWriteKind::MemtableFlush,
+                    owner: self.write_owner,
+                    spine: name.to_string(),
+                    level,
+                    started_micros,
+                    finished_micros: now_micros(),
+                    input_runs: 1,
+                    input_records: flushing.len() as u64,
+                    output_records: output.len() as u64,
+                    output_location: location_name(output.location()),
+                    output_file,
+                    output_file_bytes,
+                }
+            });
+        }
+        if let Some(memtable) = self.memtable.get() {
+            memtable.sealing.store(false, Ordering::Relaxed);
+        }
+        if sealed {
+            // Not after an empty seal: the bytes left are copies a snapshot
+            // holds, and reporting them would only ask for another empty seal.
+            self.report_memtable_bytes();
         }
     }
 
@@ -1500,11 +1839,26 @@ where
                 slab_allocator,
                 async move {
                     let mut merger = None;
+                    // Inputs taken from the spine that wait for a compaction permit or
+                    // a reservation, and what has been granted for them.
+                    let mut pending: Option<MergeStart<B>> = None;
+                    let mut granted_permit: Option<OwnedSemaphorePermit> = None;
+                    let mut granted: Option<Reservation> = None;
                     let merger_type = Runtime::with_dev_tweaks(|tweaks| tweaks.merger());
                     let notify = self.state.lock().unwrap().slots[level].notify.clone();
 
                     loop {
-                        let work = self.merge_step(&mut merger, merger_type, level);
+                        let step = with_merge_cache_fill(|| {
+                            self.merge_step(
+                                &mut merger,
+                                &mut pending,
+                                &mut granted_permit,
+                                &mut granted,
+                                merger_type,
+                                level,
+                            )
+                        });
+                        let work = !matches!(step, MergeStep::Idle);
 
                         {
                             let state = self.state.lock().unwrap();
@@ -1515,6 +1869,20 @@ where
                             if state.count_loose_batches().should_relieve_backpressure() {
                                 self.no_backpressure.notify_waiters();
                             }
+                        }
+
+                        // Under the compaction pool, wait for a permit; under the
+                        // compaction-memory charge, wait for room in the cache. Either
+                        // is before the merge opens its cursors and builder, and the
+                        // wait is an `await`, so it does not hold this merger thread.
+                        match step {
+                            MergeStep::NeedsPermit => {
+                                granted_permit = self.runtime.compaction_jobs().acquire().await;
+                            }
+                            MergeStep::NeedsReservation(bytes) => {
+                                granted = Some(reserve_in_merger_cache(bytes).await);
+                            }
+                            MergeStep::Worked | MergeStep::Idle => {}
                         }
 
                         if !work {
@@ -1540,54 +1908,45 @@ where
     /// Tries to do some merging at the given `level`, using `opt_merger` to
     /// maintain state.  Creates mergers of type `merger_type`.
     ///
-    /// Returns true if some merging work was done, false if there was no work
-    /// to do.
+    /// A new merge first takes its inputs from the spine into `pending`. Under
+    /// the compaction pool it then needs a permit, and under the
+    /// compaction-memory charge a reservation, before it opens its cursors and
+    /// builder: the step returns [`MergeStep::NeedsPermit`] or
+    /// [`MergeStep::NeedsReservation`], the caller waits for it, hands it back in
+    /// `granted_permit` or `granted`, and calls again. The merge holds the permit
+    /// and the reservation until its output is closed, which spans many steps at
+    /// the higher levels.
     fn merge_step(
         self: &Arc<Self>,
         opt_merger: &mut Option<Merge<B>>,
+        pending: &mut Option<MergeStart<B>>,
+        granted_permit: &mut Option<OwnedSemaphorePermit>,
+        granted: &mut Option<Reservation>,
         merger_type: MergerType,
         level: usize,
-    ) -> bool {
+    ) -> MergeStep {
         let merger = if let Some(merger) = opt_merger {
             merger
         } else {
-            // Get all the state we need to create the merger, then drop the
-            // lock.
-            let mut state = self.state.lock().unwrap();
-            let min_merge_batches = state.min_merge_batches;
-            let memory_pressure = self.runtime.current_memory_pressure();
-            let batches = if let Some(batches) =
-                state.slots[level].try_start_merge(level, min_merge_batches, memory_pressure)
-            {
-                batches
-            } else {
-                // There is nothing to merge at the current level - initiate compaction at the next level.
-                if state.slots[level].compaction_status == CompactionStatus::Requested {
-                    state.slots[level].compaction_status = CompactionStatus::None;
-
-                    if let Some(last_level) = state.last_non_empty_slot()
-                        && last_level > level
-                    {
-                        // There can still be 1 batch in the current slot - move this batch to the next level.
-                        let batches = state.slots[level].loose_batches.drain(..).collect();
-
-                        state.initiate_compaction_at_level(level + 1, batches);
-                    }
+            if pending.is_none() {
+                match self.take_merge_inputs(level) {
+                    Some(start) => *pending = Some(start),
+                    None => return MergeStep::Idle,
                 }
-                return false;
-            };
-
-            // `try_start_merge` marks the slot in progress when this merge is
-            // part of a requested full compaction.
-            let requested = state.slots[level].compaction_status == CompactionStatus::InProgress;
-            let key_filter = state.key_filter.clone();
-            let value_filter = state.value_filter.clone();
-            let frontier = state.frontier.clone();
-            let snapshot = value_filter
-                .as_ref()
-                .is_some_and(|value_filter| value_filter.requires_snapshot())
-                .then(|| Arc::new(state.get_snapshot()));
-            drop(state);
+            }
+            let start = pending.as_ref().unwrap();
+            let compaction_jobs = self.runtime.compaction_jobs();
+            if granted_permit.is_none() && compaction_jobs.limit().is_some() {
+                return MergeStep::NeedsPermit;
+            }
+            if granted.is_none()
+                && let Some(bytes) = compaction_charge_bytes(
+                    start.batches.len(),
+                    start.batches.iter().map(|batch| batch.key_count()).sum(),
+                )
+            {
+                return MergeStep::NeedsReservation(bytes);
+            }
 
             // Create the merger.
             //
@@ -1595,12 +1954,10 @@ where
             // not to hold the lock.
             opt_merger.insert(Merge::new(
                 merger_type,
-                batches,
-                &key_filter,
-                &value_filter,
-                snapshot,
-                frontier,
-                MergeOrigin { level, requested },
+                pending.take().unwrap(),
+                granted.take(),
+                granted_permit.take(),
+                compaction_jobs.open_merge(),
             ))
         };
 
@@ -1622,6 +1979,10 @@ where
             }
             let mut merger = opt_merger.take().unwrap();
             let new_batch = merger.elapsed.record(|| Arc::new(merger.builder.done()));
+            // The output is closed: its buffers are gone, and the job is over.
+            drop(merger.reservation.take());
+            drop(merger.permit.take());
+            drop(merger.open.take());
             let new_level =
                 Spine::<B>::size_to_level(&new_batch, self.max_level0_batch_size_records, true);
             let mut state = self.state.lock().unwrap();
@@ -1641,8 +2002,87 @@ where
             drop(state);
             self.start(new_level);
         }
-        true
+        MergeStep::Worked
     }
+
+    /// Takes the inputs of the next merge at `level` from the spine, or
+    /// initiates compaction at the next level and returns `None` if there is
+    /// nothing to merge at this level.
+    fn take_merge_inputs(self: &Arc<Self>, level: usize) -> Option<MergeStart<B>> {
+        // Get all the state we need to create the merger, then drop the
+        // lock.
+        let mut state = self.state.lock().unwrap();
+        let min_merge_batches = state.min_merge_batches;
+        let memory_pressure = self.runtime.effective_memory_pressure();
+        let Some(batches) =
+            state.slots[level].try_start_merge(level, min_merge_batches, memory_pressure)
+        else {
+            // There is nothing to merge at the current level - initiate compaction at the next level.
+            if state.slots[level].compaction_status == CompactionStatus::Requested {
+                state.slots[level].compaction_status = CompactionStatus::None;
+
+                if let Some(last_level) = state.last_non_empty_slot()
+                    && last_level > level
+                {
+                    // There can still be 1 batch in the current slot - move this batch to the next level.
+                    let batches = state.slots[level].loose_batches.drain(..).collect();
+
+                    state.initiate_compaction_at_level(level + 1, batches);
+                }
+            }
+            return None;
+        };
+
+        // `try_start_merge` marks the slot in progress when this merge is
+        // part of a requested full compaction.
+        let requested = state.slots[level].compaction_status == CompactionStatus::InProgress;
+        let key_filter = state.key_filter.clone();
+        let value_filter = state.value_filter.clone();
+        let frontier = state.frontier.clone();
+        let snapshot = value_filter
+            .as_ref()
+            .is_some_and(|value_filter| value_filter.requires_snapshot())
+            .then(|| Arc::new(state.get_snapshot()));
+        Some(MergeStart {
+            batches,
+            key_filter,
+            value_filter,
+            snapshot,
+            frontier,
+            origin: MergeOrigin { level, requested },
+        })
+    }
+}
+
+/// What one call of [`AsyncMerger::merge_step`] did.
+enum MergeStep {
+    /// Merged some of the inputs.
+    Worked,
+
+    /// There was no merge work at this level.
+    Idle,
+
+    /// A merge has taken its inputs and needs a permit of the compaction pool
+    /// before it starts.
+    NeedsPermit,
+
+    /// A merge has taken its inputs and needs a reservation of this many bytes
+    /// of the buffer cache before it starts.
+    NeedsReservation(usize),
+}
+
+/// The inputs of a merge that has not started: taken from the spine, with the
+/// filters and frontier it merges under.
+struct MergeStart<B>
+where
+    B: Batch,
+{
+    batches: Vec<Arc<B>>,
+    key_filter: Option<Filter<B::Key>>,
+    value_filter: Option<GroupFilter<B::Val>>,
+    snapshot: Option<Arc<SpineSnapshot<B>>>,
+    frontier: B::Time,
+    origin: MergeOrigin,
 }
 
 /// State shared among all of the workers in a background thread.
@@ -1706,6 +2146,19 @@ where
 
     /// What the compaction log says about this merge's inputs.
     log: MergeLogInfo,
+
+    /// The cache bytes reserved for this merge's buffers, under the
+    /// compaction-memory charge. Released when the output is closed, or when
+    /// the merge is dropped.
+    reservation: Option<Reservation>,
+
+    /// The permit of the compaction pool, under `compaction_memory` `pool`.
+    /// Released when the output is closed, or when the merge is dropped.
+    permit: Option<OwnedSemaphorePermit>,
+
+    /// Counts this merge as open, under every memory model. Released with the
+    /// permit.
+    open: Option<OpenMerge>,
 }
 
 /// Which slot a merge works on, and why it started.
@@ -1752,13 +2205,20 @@ where
 {
     fn new(
         merger_type: MergerType,
-        batches: Vec<Arc<B>>,
-        key_filter: &Option<Filter<B::Key>>,
-        value_filter: &Option<GroupFilter<B::Val>>,
-        snapshot: Option<Arc<SpineSnapshot<B>>>,
-        frontier: B::Time,
-        origin: MergeOrigin,
+        start: MergeStart<B>,
+        reservation: Option<Reservation>,
+        permit: Option<OwnedSemaphorePermit>,
+        open: OpenMerge,
     ) -> Self {
+        let MergeStart {
+            batches,
+            key_filter,
+            value_filter,
+            snapshot,
+            frontier,
+            origin,
+        } = start;
+        let (key_filter, value_filter) = (&key_filter, &value_filter);
         let factories = batches[0].factories();
         let batch_refs: Vec<&B> = batches.iter().map(|b| b.as_ref()).collect();
         let start_micros = now_micros();
@@ -1774,6 +2234,9 @@ where
                 input_records,
             },
             builder,
+            reservation,
+            permit,
+            open: Some(open),
             fuel: 0,
             start: Instant::now(),
             elapsed: ElapsedTime::default(),
@@ -2441,6 +2904,7 @@ where
         // A batch `Arc` can be shared outside this spine, e.g., with a
         // [`SpineSnapshot`] or a [`Trace::fork`] of this spine, in which case
         // `Arc::unwrap_or_clone` copies the batch instead of taking ownership.
+        self.merger.memtable_into_run();
         let batches = self.merger.pause().into_iter().map(Arc::unwrap_or_clone);
         let result = with_write_owner(self.merger.write_owner(), || {
             merge_batches(
@@ -2458,7 +2922,16 @@ where
     }
 
     async fn insert(&mut self, batch: impl Into<Arc<Self::Batch>>) {
-        let batch = self.spill_if_due(batch.into());
+        let batch = batch.into();
+        if batch.is_empty() {
+            return;
+        }
+        // A memtable absorbs the batch with no run, no spill and no backpressure.
+        if self.merger.insert_into_memtable(&batch) {
+            self.dirty = true;
+            return;
+        }
+        let batch = self.spill_if_due(batch);
         if !batch.is_empty() {
             self.dirty = true;
             if self
@@ -2553,6 +3026,8 @@ where
         // that we don't have to persist them again for the next checkpoint,
         // saving time then. On the other hand, we do have to read them back
         // from disk to use them: no free lunch.)
+        // The memtable is saved as a run, which `persist_batches` writes.
+        self.merger.memtable_into_run();
         let (not_merging, merging) = self.merger.pause_new_merges();
         let owner = self.merger.write_owner();
         let not_merging = with_write_owner(owner, || persist_batches(not_merging));
@@ -2638,6 +3113,7 @@ where
     }
 
     fn initiate_compaction(&self) {
+        self.merger.memtable_into_run();
         self.merger.initiate_compaction();
     }
 
@@ -2706,7 +3182,8 @@ where
         name: Arc<String>,
         role: TraceRole,
     ) -> Self {
-        let merger = AsyncMerger::new(runtime, worker_index, factories, name, role);
+        let merger = AsyncMerger::new(runtime.clone(), worker_index, factories, name, role);
+        merger.install_memtable(&runtime, factories, role);
         merger.register_run_counter();
         if diagnostics::enabled() {
             merger.register_for_diagnostics();
@@ -2728,7 +3205,7 @@ where
             let started_micros = now_micros();
             let was_in_memory = batch.location() == BatchLocation::Memory;
             let input_records = batch.len() as u64;
-            let batch = Self::maybe_flush_batch(batch, &self.factories, || {
+            let batch = Self::maybe_flush_batch(batch, self.role(), &self.factories, || {
                 self.merger.state.lock().unwrap().get_filters()
             });
             if was_in_memory && batch.location() == BatchLocation::Storage {
@@ -2760,6 +3237,7 @@ where
     }
 
     pub fn complete_merges(&mut self) {
+        self.merger.memtable_into_run();
         let batches = self.merger.pause();
         let batch = with_write_owner(self.merger.write_owner(), || {
             merge_batches(
@@ -2774,9 +3252,11 @@ where
 
     /// Returns `batch`, first pushing it to storage if it exceeds the
     /// user-configured `min_storage_bytes` or if we're under high memory
-    /// pressure.
+    /// pressure. Under the `budgets` memory model, `role` decides instead (see
+    /// [pick_insert_destination]).
     pub fn maybe_flush_batch<F>(
         batch: impl Into<Arc<B>>,
+        role: TraceRole,
         factories: &B::Factories,
         filters: F,
     ) -> Arc<B>
@@ -2785,7 +3265,7 @@ where
     {
         let batch = batch.into();
         if batch.location() == BatchLocation::Memory
-            && pick_insert_destination(&batch) == BatchLocation::Storage
+            && pick_insert_destination(&batch, role) == BatchLocation::Storage
         {
             let _span = Span::new("eager spill")
                 .with_category("Spine")
@@ -3259,5 +3739,777 @@ mod single_batch_compaction_test {
         assert_eq!(before, vec![BatchLocation::Memory]);
         assert!(complete, "compaction did not finish within five seconds");
         assert_eq!(after, vec![BatchLocation::Memory]);
+    }
+}
+
+#[cfg(test)]
+mod memtable_test {
+    use crate::{
+        DynZWeight, OrdIndexedZSet as TypedOrdIndexedZSet, Runtime, ZWeight,
+        algebra::OrdIndexedZSet,
+        circuit::{
+            CircuitConfig, compaction_jobs::CompactionJobStats, mkconfig,
+            runtime::tests::with_mock_process_rss,
+        },
+        dynamic::{DowncastTrait, DynData},
+        storage::buffer_cache::{BufferCache, ReservationStats},
+        trace::{
+            BatchLocation, BatchReader, BatchReaderFactories, Cursor, Spine, Trace, TraceRole,
+            WithSnapshot, test::run_in_circuit_with_storage_config,
+        },
+        utils::Tup2,
+    };
+    use feldera_buffer_cache::ThreadType;
+    use feldera_storage::tokio::TOKIO;
+    use feldera_types::{
+        config::{CompactionMemory, MemoryModel},
+        memory_pressure::MemoryPressure,
+    };
+    use std::{
+        collections::BTreeMap,
+        path::Path,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    use tempfile::tempdir;
+
+    type B = OrdIndexedZSet<DynData, DynData>;
+    type Model = BTreeMap<(i32, i32), ZWeight>;
+
+    /// A one-worker runtime with storage, `memtable_mib`, and merge outputs
+    /// placed in storage at or above `min_storage_bytes`.
+    fn config(path: &Path, memtable_mib: Option<usize>, min_storage_bytes: usize) -> CircuitConfig {
+        let mut config = mkconfig(path);
+        let options = &mut config.storage.as_mut().unwrap().options;
+        options.memtable_mib = memtable_mib;
+        options.min_storage_bytes = Some(min_storage_bytes);
+        config
+    }
+
+    /// [`config`] with a 1 MiB memtable and `memory_model`. It sets no memory limit, so the
+    /// pressure stays low whatever the mock RSS that other tests pin.
+    fn model_config(
+        path: &Path,
+        memory_model: MemoryModel,
+        min_storage_bytes: usize,
+    ) -> CircuitConfig {
+        let mut config = config(path, Some(1), min_storage_bytes);
+        config.storage.as_mut().unwrap().options.memory_model = memory_model;
+        config
+    }
+
+    fn spine(role: TraceRole) -> Spine<B> {
+        Spine::new(
+            &BatchReaderFactories::new::<i32, i32, ZWeight>(),
+            Arc::new("memtable_test".to_owned()),
+            role,
+        )
+    }
+
+    fn batch(tuples: &[(i32, i32, ZWeight)]) -> B {
+        TypedOrdIndexedZSet::<i32, i32>::from_tuples(
+            (),
+            tuples
+                .iter()
+                .map(|&(k, v, w)| Tup2(Tup2(k, v), w))
+                .collect(),
+        )
+        .into_inner()
+    }
+
+    fn apply(model: &mut Model, tuples: &[(i32, i32, ZWeight)]) {
+        for &(k, v, w) in tuples {
+            let weight = model.entry((k, v)).or_default();
+            *weight += w;
+            if *weight == 0 {
+                model.remove(&(k, v));
+            }
+        }
+    }
+
+    fn contents<C>(mut cursor: C) -> Model
+    where
+        C: Cursor<DynData, DynData, (), DynZWeight>,
+    {
+        let mut model = Model::new();
+        while cursor.key_valid() {
+            let key = *cursor.key().downcast_checked::<i32>();
+            while cursor.val_valid() {
+                let val = *cursor.val().downcast_checked::<i32>();
+                let weight = *cursor.weight().downcast_checked::<ZWeight>();
+                *model.entry((key, val)).or_default() += weight;
+                cursor.step_val();
+            }
+            cursor.step_key();
+        }
+        model.retain(|_, weight| *weight != 0);
+        model
+    }
+
+    fn insert(spine: &mut Spine<B>, model: &mut Model, tuples: &[(i32, i32, ZWeight)]) {
+        TOKIO.block_on(spine.insert(batch(tuples)));
+        apply(model, tuples);
+    }
+
+    /// The memtable's tuple count and the number of runs, from the locked state.
+    fn memtable_and_runs(spine: &Spine<B>) -> (Option<usize>, usize) {
+        let state = spine.merger.state.lock().unwrap();
+        (
+            state.memtable.as_ref().map(|memtable| memtable.tuples()),
+            state.count_all_batches(),
+        )
+    }
+
+    /// Waits until every reservation on `cache` is released: a seal releases its
+    /// reservation just after it publishes its run.
+    fn wait_for_no_reservation(cache: &BufferCache) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.pinned_bytes() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "a reservation was never released"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Waits until `n` seals have finished.
+    fn wait_for_flushes(spine: &Spine<B>, n: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            {
+                let state = spine.merger.state.lock().unwrap();
+                if state.memtable_flushes >= n && state.flushing.is_none() {
+                    return;
+                }
+            }
+            assert!(Instant::now() < deadline, "no seal within ten seconds");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Three transactions whose keys interleave, with a cancellation.
+    const TRANSACTIONS: [&[(i32, i32, ZWeight)]; 3] = [
+        &[(1, 10, 1), (5, 50, 1), (9, 90, 1)],
+        &[(2, 20, 1), (5, 51, 1), (8, 80, -1)],
+        &[(1, 10, -1), (3, 30, 2), (9, 91, 1)],
+    ];
+
+    #[test]
+    fn without_the_knob_a_spine_has_no_memtable() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), None, 0), || {
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            insert(&mut spine, &mut model, TRANSACTIONS[0]);
+            assert_eq!(memtable_and_runs(&spine), (None, 1));
+        });
+    }
+
+    #[test]
+    fn an_accumulator_spine_has_no_memtable() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), Some(64), 0), || {
+            let spine = spine(TraceRole::Accumulator);
+            assert_eq!(memtable_and_runs(&spine).0, None);
+        });
+    }
+
+    #[test]
+    fn transactions_interleave_in_the_memtable_without_runs() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), Some(64), 0), || {
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            for tuples in TRANSACTIONS {
+                insert(&mut spine, &mut model, tuples);
+            }
+            assert_eq!(memtable_and_runs(&spine), (Some(model.len()), 0));
+            assert_eq!(contents(spine.cursor()), model);
+            let batches = spine.get_batches();
+            assert_eq!(batches.len(), 1, "one frozen memtable");
+            assert_eq!(batches[0].location(), BatchLocation::Memory);
+        });
+    }
+
+    #[test]
+    fn a_held_snapshot_is_unchanged_by_later_inserts() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), Some(64), 0), || {
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            insert(&mut spine, &mut model, TRANSACTIONS[0]);
+            let snapshot = spine.ro_snapshot();
+            let before = model.clone();
+            insert(&mut spine, &mut model, TRANSACTIONS[1]);
+            assert_eq!(contents(snapshot.cursor()), before);
+            assert_eq!(contents(spine.cursor()), model);
+            let state = spine.merger.state.lock().unwrap();
+            assert!(state.memtable.as_ref().unwrap().node_copies() > 0);
+        });
+    }
+
+    #[test]
+    fn a_batch_above_a_quarter_of_the_budget_goes_in_as_a_run() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), Some(1), 0), || {
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            let large: Vec<_> = (0..40_000).map(|i| (i, i, 1)).collect();
+            assert!(batch(&large).approximate_byte_size() > 256 * 1024);
+            insert(&mut spine, &mut model, &large);
+            assert_eq!(memtable_and_runs(&spine), (Some(0), 1));
+            assert_eq!(contents(spine.cursor()), model);
+        });
+    }
+
+    /// Fills a 1 MiB memtable with batches below the bypass size until the
+    /// budget seals it, and returns the locations of the runs.
+    fn fill_until_sealed(min_storage_bytes: usize) -> Vec<BatchLocation> {
+        fill_until_sealed_under(MemoryModel::Rss, min_storage_bytes).0
+    }
+
+    /// [`fill_until_sealed`] under `memory_model`; it also returns the bytes that the seal added
+    /// to the merger's buffer cache.
+    fn fill_until_sealed_under(
+        memory_model: MemoryModel,
+        min_storage_bytes: usize,
+    ) -> (Vec<BatchLocation>, usize) {
+        let directory = tempdir().unwrap();
+        let config = model_config(directory.path(), memory_model, min_storage_bytes);
+        let (locations, cache_growth, _) = fill_until_sealed_with(config);
+        (locations, cache_growth)
+    }
+
+    /// Inserts batches into an integral spine until the memtable budget starts a seal.
+    fn insert_until_sealed(spine: &mut Spine<B>, model: &mut Model) {
+        let mut next = 0;
+        while spine.merger.state.lock().unwrap().memtable_flushes == 0
+            && spine.merger.state.lock().unwrap().flushing.is_none()
+        {
+            let tuples: Vec<_> = (next..next + 2_000).map(|i| (i, -i, 1)).collect();
+            next += 2_000;
+            insert(spine, model, &tuples);
+            assert!(next < 2_000_000, "the budget never sealed the memtable");
+        }
+    }
+
+    /// [`fill_until_sealed_under`] under `config`; it also returns the merger cache's
+    /// reservation counters, read once the seal has released its reservation.
+    fn fill_until_sealed_with(
+        config: CircuitConfig,
+    ) -> (Vec<BatchLocation>, usize, ReservationStats) {
+        let result = Arc::new(std::sync::Mutex::new((
+            Vec::new(),
+            0,
+            ReservationStats::default(),
+        )));
+        let report = result.clone();
+        run_in_circuit_with_storage_config(config, move || {
+            let cache = Runtime::runtime()
+                .unwrap()
+                .get_buffer_cache(0, ThreadType::Background);
+            let occupancy_before = cache.occupancy().0;
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            insert_until_sealed(&mut spine, &mut model);
+            wait_for_flushes(&spine, 1);
+            wait_for_no_reservation(&cache);
+            let cache_growth = cache.occupancy().0 - occupancy_before;
+            assert_eq!(contents(spine.cursor()), model);
+            let state = spine.merger.state.lock().unwrap();
+            let locations = state
+                .slots
+                .iter()
+                .flat_map(|slot| slot.all_batches())
+                .map(|batch| batch.location())
+                .collect();
+            *report.lock().unwrap() = (locations, cache_growth, cache.reservation_stats());
+        });
+        Arc::try_unwrap(result).unwrap().into_inner().unwrap()
+    }
+
+    #[test]
+    fn the_budget_seals_the_memtable_into_a_file_run() {
+        assert!(fill_until_sealed(0).contains(&BatchLocation::Storage));
+    }
+
+    #[test]
+    fn a_seal_keeps_the_memtable_in_memory_where_merges_stay_in_memory() {
+        let locations = fill_until_sealed(usize::MAX);
+        assert!(!locations.is_empty());
+        assert!(
+            locations
+                .iter()
+                .all(|location| *location == BatchLocation::Memory)
+        );
+    }
+
+    #[test]
+    fn complete_merges_and_consolidate_include_the_memtable() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), Some(64), 0), || {
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            for tuples in TRANSACTIONS {
+                insert(&mut spine, &mut model, tuples);
+            }
+            spine.complete_merges();
+            assert_eq!(memtable_and_runs(&spine), (Some(0), 1));
+            assert_eq!(contents(spine.cursor()), model);
+
+            insert(&mut spine, &mut model, &[(4, 40, 1)]);
+            let consolidated = spine.consolidate().unwrap();
+            assert_eq!(contents(consolidated.cursor()), model);
+        });
+    }
+
+    #[test]
+    fn a_fork_sees_the_memtable() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(config(directory.path(), Some(64), 0), || {
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            for tuples in TRANSACTIONS {
+                insert(&mut spine, &mut model, tuples);
+            }
+            let fork = spine.fork();
+            assert_eq!(contents(fork.cursor()), model);
+            insert(&mut spine, &mut model, &[(4, 40, 1)]);
+            assert_ne!(contents(fork.cursor()), model, "the fork is independent");
+        });
+    }
+
+    #[test]
+    fn under_budgets_a_seal_is_a_file_whatever_the_threshold() {
+        // The merge threshold alone would keep the seal in memory.
+        assert!(
+            fill_until_sealed_under(MemoryModel::Rss, usize::MAX)
+                .0
+                .iter()
+                .all(|location| *location == BatchLocation::Memory)
+        );
+        let (locations, _) = fill_until_sealed_under(MemoryModel::Budgets, usize::MAX);
+        assert!(!locations.is_empty());
+        assert!(
+            locations
+                .iter()
+                .all(|location| *location == BatchLocation::Storage)
+        );
+    }
+
+    #[test]
+    fn under_budgets_a_batch_past_the_memtable_is_a_file() {
+        for (memory_model, expected) in [
+            (MemoryModel::Rss, BatchLocation::Memory),
+            (MemoryModel::Budgets, BatchLocation::Storage),
+        ] {
+            let directory = tempdir().unwrap();
+            let config = model_config(directory.path(), memory_model, usize::MAX);
+            run_in_circuit_with_storage_config(config, move || {
+                let mut spine = spine(TraceRole::Integral);
+                let mut model = Model::new();
+                let large: Vec<_> = (0..40_000).map(|i| (i, i, 1)).collect();
+                insert(&mut spine, &mut model, &large);
+                assert_eq!(memtable_and_runs(&spine), (Some(0), 1), "{memory_model:?}");
+                assert_eq!(
+                    spine.get_batches()[0].location(),
+                    expected,
+                    "{memory_model:?}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn under_budgets_a_seal_does_not_fill_the_cache() {
+        // Under rss the seal's blocks enter the cache as the writer finishes them.
+        let (_, rss_growth) = fill_until_sealed_under(MemoryModel::Rss, 0);
+        assert!(rss_growth > 100_000, "{rss_growth} bytes");
+        // Under budgets only the trailer does.
+        let (locations, budgets_growth) = fill_until_sealed_under(MemoryModel::Budgets, 0);
+        assert!(locations.contains(&BatchLocation::Storage));
+        assert!(
+            budgets_growth * 10 < rss_growth,
+            "budgets {budgets_growth} bytes, rss {rss_growth}"
+        );
+    }
+
+    /// Inserts `n` small batches into an accumulator spine and returns the
+    /// locations of the runs once the merger has settled.
+    fn accumulator_runs_after(n: i32, settle: Duration) -> Vec<BatchLocation> {
+        let mut spine = spine(TraceRole::Accumulator);
+        let mut model = Model::new();
+        for i in 0..n {
+            insert(&mut spine, &mut model, &[(i, i, 1)]);
+        }
+        std::thread::sleep(settle);
+        assert_eq!(contents(spine.cursor()), model);
+        let state = spine.merger.state.lock().unwrap();
+        state
+            .slots
+            .iter()
+            .flat_map(|slot| slot.all_batches())
+            .map(|batch| batch.location())
+            .collect()
+    }
+
+    #[test]
+    fn under_budgets_a_merge_output_is_a_file_at_low_pressure() {
+        for (memory_model, expected) in [
+            (MemoryModel::Rss, BatchLocation::Memory),
+            (MemoryModel::Budgets, BatchLocation::Storage),
+        ] {
+            let directory = tempdir().unwrap();
+            let config = model_config(directory.path(), memory_model, usize::MAX);
+            run_in_circuit_with_storage_config(config, move || {
+                // Eight level-0 runs start a merge; its output replaces them.
+                let locations = accumulator_runs_after(8, Duration::from_secs(2));
+                assert_eq!(locations, vec![expected], "{memory_model:?}");
+            });
+        }
+    }
+
+    /// At mock critical pressure, inserts three small batches into an
+    /// accumulator spine and one into an integral spine, and returns the
+    /// locations of the accumulator's runs and the integral spine's
+    /// memtable and run counts.
+    fn at_critical_pressure(
+        memory_model: MemoryModel,
+    ) -> (Vec<BatchLocation>, (Option<usize>, usize)) {
+        const MIB: u64 = 1 << 20;
+        let outcome = Arc::new(std::sync::Mutex::new(None));
+        let report = outcome.clone();
+        // 9.8 GiB of the 10 GiB limit is past the 95% where Critical starts.
+        with_mock_process_rss(9800 * MIB, || {
+            let directory = tempdir().unwrap();
+            let config =
+                model_config(directory.path(), memory_model, 0).with_max_rss_bytes(Some(10 << 30));
+            run_in_circuit_with_storage_config(config, move || {
+                // The runtime samples the process size once a second.
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while Runtime::memory_pressure() != Some(MemoryPressure::Critical) {
+                    assert!(Instant::now() < deadline, "no critical pressure");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let accumulator = accumulator_runs_after(3, Duration::from_secs(1));
+                let mut integral = spine(TraceRole::Integral);
+                let mut model = Model::new();
+                insert(&mut integral, &mut model, TRANSACTIONS[0]);
+                *report.lock().unwrap() = Some((accumulator, memtable_and_runs(&integral)));
+            });
+        });
+        Arc::try_unwrap(outcome)
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn under_budgets_critical_pressure_places_and_merges_nothing() {
+        // Control: under rss, critical pressure writes each insert as a file.
+        let (accumulator, _) = at_critical_pressure(MemoryModel::Rss);
+        assert!(!accumulator.is_empty());
+        assert!(
+            accumulator
+                .iter()
+                .all(|location| *location == BatchLocation::Storage)
+        );
+
+        // Under budgets, the accumulator's runs stay in memory, all three of them:
+        // pressure forces no merge. The integral insert goes into the memtable.
+        let (accumulator, integral) = at_critical_pressure(MemoryModel::Budgets);
+        assert_eq!(accumulator, vec![BatchLocation::Memory; 3]);
+        assert_eq!(integral, (Some(TRANSACTIONS[0].len()), 0));
+    }
+
+    /// [`model_config`] under `budgets` with `compaction_memory`, and a storage
+    /// cache of `cache_mib` if given.
+    fn charge_config(
+        path: &Path,
+        compaction_memory: CompactionMemory,
+        cache_mib: Option<usize>,
+    ) -> CircuitConfig {
+        let mut config = model_config(path, MemoryModel::Budgets, 0);
+        let options = &mut config.storage.as_mut().unwrap().options;
+        options.compaction_memory = compaction_memory;
+        options.cache_mib = cache_mib;
+        config
+    }
+
+    #[test]
+    fn a_charged_seal_reserves_its_buffers_and_releases_them() {
+        let directory = tempdir().unwrap();
+        let (locations, _, charged) = fill_until_sealed_with(charge_config(
+            directory.path(),
+            CompactionMemory::Charge,
+            None,
+        ));
+        assert!(locations.contains(&BatchLocation::Storage));
+        assert!(charged.peak_pinned_bytes > 0, "{charged:?}");
+        assert_eq!(charged.waits, 0);
+
+        // Control: the same seal under the pool reserves nothing.
+        let directory = tempdir().unwrap();
+        let (_, _, uncharged) = fill_until_sealed_with(charge_config(
+            directory.path(),
+            CompactionMemory::Pool,
+            None,
+        ));
+        assert_eq!(uncharged, ReservationStats::default());
+    }
+
+    /// Runs the merge of eight level-0 runs of an accumulator under `config` and
+    /// returns the locations of the resulting runs and the merger cache's counters
+    /// once the merge has released its reservation.
+    fn merge_under(config: CircuitConfig) -> (Vec<BatchLocation>, usize, ReservationStats) {
+        let outcome = Arc::new(std::sync::Mutex::new(None));
+        let report = outcome.clone();
+        run_in_circuit_with_storage_config(config, move || {
+            let cache = Runtime::runtime()
+                .unwrap()
+                .get_buffer_cache(0, ThreadType::Background);
+            let locations = accumulator_runs_after(8, Duration::from_secs(2));
+            wait_for_no_reservation(&cache);
+            *report.lock().unwrap() = Some((
+                locations,
+                cache.reservation_cap_bytes(),
+                cache.reservation_stats(),
+            ));
+        });
+        Arc::try_unwrap(outcome)
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_charged_merge_reserves_its_buffers_and_releases_them() {
+        let directory = tempdir().unwrap();
+        let (locations, cap, stats) = merge_under(charge_config(
+            directory.path(),
+            CompactionMemory::Charge,
+            None,
+        ));
+        assert_eq!(locations, vec![BatchLocation::Storage]);
+        assert!(stats.peak_pinned_bytes > 0, "{stats:?}");
+        assert!(
+            stats.peak_pinned_bytes <= cap,
+            "{stats:?} under a cap of {cap}"
+        );
+        assert_eq!(stats.waits, 0);
+    }
+
+    #[test]
+    fn a_charged_merge_that_does_not_fit_waits_for_a_release() {
+        let directory = tempdir().unwrap();
+        let config = charge_config(directory.path(), CompactionMemory::Charge, None);
+        run_in_circuit_with_storage_config(config, || {
+            let cache = Runtime::runtime()
+                .unwrap()
+                .get_buffer_cache(0, ThreadType::Background);
+            // Another job holds the whole cap.
+            let held = cache.try_reserve(cache.reservation_cap_bytes()).unwrap();
+            let mut spine = spine(TraceRole::Accumulator);
+            let mut model = Model::new();
+            for i in 0..8 {
+                insert(&mut spine, &mut model, &[(i, i, 1)]);
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while cache.reservation_stats().waits == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the merge never asked to reserve"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The merge has taken its inputs, and has not opened its builder.
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(
+                spine
+                    .get_batches()
+                    .iter()
+                    .all(|batch| batch.location() == BatchLocation::Memory)
+            );
+            assert_eq!(contents(spine.cursor()), model);
+
+            drop(held);
+            while spine
+                .get_batches()
+                .iter()
+                .map(|batch| batch.location())
+                .collect::<Vec<_>>()
+                != [BatchLocation::Storage]
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "the merge never ran after the release"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(contents(spine.cursor()), model);
+            wait_for_no_reservation(&cache);
+            let stats = cache.reservation_stats();
+            assert_eq!(stats.waits, 1);
+            assert!(stats.wait >= Duration::from_millis(200), "{stats:?}");
+        });
+    }
+
+    /// [`model_config`] under `budgets` with the compaction pool of `jobs` permits.
+    fn pool_config(path: &Path, jobs: usize) -> CircuitConfig {
+        let mut config = model_config(path, MemoryModel::Budgets, 0);
+        let options = &mut config.storage.as_mut().unwrap().options;
+        options.compaction_jobs = Some(jobs);
+        config
+    }
+
+    /// The job pool of the runtime that the test's circuit runs in.
+    fn compaction_jobs() -> Arc<crate::circuit::compaction_jobs::CompactionJobs> {
+        Runtime::runtime().unwrap().compaction_jobs()
+    }
+
+    /// Waits until `condition` holds, or fails with `what` after ten seconds.
+    fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_full_compaction_pool_makes_a_merge_wait_for_a_permit() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(pool_config(directory.path(), 1), || {
+            let jobs = compaction_jobs();
+            assert_eq!(jobs.limit(), Some(1));
+            // Another merge holds the only permit.
+            let held = TOKIO.block_on(jobs.acquire()).expect("a pool of one");
+            let mut spine = spine(TraceRole::Accumulator);
+            let mut model = Model::new();
+            for i in 0..8 {
+                insert(&mut spine, &mut model, &[(i, i, 1)]);
+            }
+            wait_until("the merge never asked for a permit", || {
+                jobs.stats().waits == 1
+            });
+
+            // The merge has taken its inputs, and has not started.
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(
+                spine
+                    .get_batches()
+                    .iter()
+                    .all(|batch| batch.location() == BatchLocation::Memory)
+            );
+            assert_eq!(contents(spine.cursor()), model);
+            assert_eq!(jobs.stats().peak_open_merges, 0);
+
+            drop(held);
+            wait_until("the merge never ran after the release", || {
+                spine
+                    .get_batches()
+                    .iter()
+                    .map(|batch| batch.location())
+                    .collect::<Vec<_>>()
+                    == [BatchLocation::Storage]
+            });
+            assert_eq!(contents(spine.cursor()), model);
+
+            // The merge returned its permit when its output closed.
+            wait_until("the merge never released its permit", || {
+                jobs.available_permits() == Some(1)
+            });
+            let stats = jobs.stats();
+            assert_eq!(stats.waits, 1);
+            assert!(stats.wait >= Duration::from_millis(200), "{stats:?}");
+            assert_eq!(stats.peak_open_merges, 1);
+        });
+    }
+
+    /// Merges eight level-0 runs of an accumulator under `config`; returns the
+    /// pool's limit, the locations of the resulting runs, and the job counters.
+    fn merge_jobs_under(
+        config: CircuitConfig,
+    ) -> (Option<usize>, Vec<BatchLocation>, CompactionJobStats) {
+        let outcome = Arc::new(std::sync::Mutex::new(None));
+        let report = outcome.clone();
+        run_in_circuit_with_storage_config(config, move || {
+            let locations = accumulator_runs_after(8, Duration::from_secs(2));
+            let jobs = compaction_jobs();
+            *report.lock().unwrap() = Some((jobs.limit(), locations, jobs.stats()));
+        });
+        Arc::try_unwrap(outcome)
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_merge_takes_no_permit_under_the_charge_or_rss() {
+        let directory = tempdir().unwrap();
+        let charge = charge_config(directory.path(), CompactionMemory::Charge, None);
+        let directory = tempdir().unwrap();
+        let rss = model_config(directory.path(), MemoryModel::Rss, usize::MAX);
+        for (name, config) in [("charge", charge), ("rss", rss)] {
+            let (limit, locations, stats) = merge_jobs_under(config);
+            assert_eq!(limit, None, "{name}");
+            assert_eq!(locations.len(), 1, "{name}");
+            // No wait, yet the one merge is counted, under every model.
+            assert_eq!(stats.waits, 0, "{name}");
+            assert_eq!(stats.peak_open_merges, 1, "{name}");
+        }
+
+        // Control: the pool, which the default `budgets` model has.
+        let directory = tempdir().unwrap();
+        let config = model_config(directory.path(), MemoryModel::Budgets, 0);
+        let (limit, _, stats) = merge_jobs_under(config);
+        assert_eq!(limit, Some(2));
+        assert_eq!((stats.waits, stats.peak_open_merges), (0, 1));
+    }
+
+    #[test]
+    fn a_seal_takes_no_permit_while_the_pool_is_full() {
+        let directory = tempdir().unwrap();
+        run_in_circuit_with_storage_config(pool_config(directory.path(), 1), || {
+            let jobs = compaction_jobs();
+            let held = TOKIO.block_on(jobs.acquire()).expect("a pool of one");
+            let mut spine = spine(TraceRole::Integral);
+            let mut model = Model::new();
+            insert_until_sealed(&mut spine, &mut model);
+            wait_for_flushes(&spine, 1);
+            assert_eq!(contents(spine.cursor()), model);
+            assert_eq!(jobs.stats().waits, 0);
+            drop(held);
+        });
+    }
+
+    #[test]
+    fn without_a_pool_merges_at_two_levels_are_open_together() {
+        let directory = tempdir().unwrap();
+        let rss = model_config(directory.path(), MemoryModel::Rss, usize::MAX);
+        run_in_circuit_with_storage_config(rss, || {
+            let jobs = compaction_jobs();
+            assert_eq!(jobs.limit(), None);
+            let mut spine = spine(TraceRole::Accumulator);
+            let mut model = Model::new();
+            // A level-1 merge takes several steps, so level-0 merges that
+            // later batches start overlap it. Keep inserting until they do.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut next = 0;
+            while jobs.stats().peak_open_merges < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "no two merges were ever open together"
+                );
+                let tuples: Vec<_> = (next..next + 200).map(|i| (i, i, 1)).collect();
+                next += 200;
+                insert(&mut spine, &mut model, &tuples);
+            }
+            assert_eq!(contents(spine.cursor()), model);
+        });
     }
 }

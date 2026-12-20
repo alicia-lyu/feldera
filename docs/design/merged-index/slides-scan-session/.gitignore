@@ -1,0 +1,16 @@
+/build/
+__pycache__/
+
+# Source-directory TeX side files, including Beamer verbatim frames.
+/*.aux
+/*.fdb_latexmk
+/*.fls
+/*.log
+/*.nav
+/*.out
+/*.pdf
+/*.snm
+/*.synctex.gz
+/*.toc
+/*.vrb
+/*.synctex(busy)

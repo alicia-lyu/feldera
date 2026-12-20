@@ -42,6 +42,33 @@ not sample the partner. Its calls on the partner batch, and its reader callback,
 the `RequestedSlice` read owner. Tests: filter `supplied_snapshot_join` (also covers a delta that a
 source emits at the flush).
 
+## Aggregate with supplied snapshot readers
+
+`dyn_aggregate_linear_with_snapshot_readers` (`src/operator/dynamic/aggregate.rs`, typed wrapper
+`aggregate_linear_postprocess_with_snapshot_readers` in `mono.rs`) is the same kind of component
+swap for `aggregate_linear`, which is `weigh` followed by `aggregate`, that is `AggregateIncremental`
+followed by `Upsert`. It builds DBSP's own three operators and replaces the two traces they read:
+
+- `AggregateIncremental::with_snapshot_reader` supplies the aggregate's input integral (the total
+  weight per key, after the step). The reader gets the complete delta of the weighed input.
+- `Upsert::with_snapshot_reader` supplies the output integral before the step. The reader gets the
+  step's upserts (`UpsertedKeys` in the typed wrapper). `Upsert` no longer needs a `Trace`, only a
+  batch reader with a snapshot.
+- Both trace streams become empty placeholders, so the operators keep their scheduling and the
+  circuit holds no state. The reads of each snapshot, and the reader callback, count under the
+  `RequestedSlice` read owner (`ReadOwnerCursor`).
+- The weighed input is native's own batch, an `OrdWSet<K, A, DynWeight>` (key-only records weighed
+  by the accumulator `A`), and the typed swap is generic over `A: DBWeight + MulByRef<ZWeight>`, as
+  `aggregate_linear_postprocess_persistent` is (decided 2026-12-18). The factories are native's
+  `IncAggregateLinearFactories`. A merged-index reader of class `AggregateInput<A>` builds that
+  batch ([reader-classes.md](../../docs/design/merged-index/reader-classes.md)). An in-memory
+  key-only batch counts no run reads, so the input integral adds none to the `RequestedSlice`
+  owner, as native's input trace adds none; the output integral's `OrdIndexedZSet` counts as before.
+
+`TransactionViews::partner_for_keys` is `partner` for keys that are not a delta snapshot (the
+upserts). Tests: filter `supplied_snapshot_aggregate` (proptests against the native operator with
+the true integrals, for a `ZWeight` and a `Tup3` accumulator, and the read owner).
+
 ## Run counters
 
 - `RunReads` (`src/trace/cursor/run_reads.rs`): per-thread seeks, filtered probes (exact probes that
@@ -121,6 +148,110 @@ decision of 2026-11-19 in `docs/design/merged-index/decisions.md`):
   `a_partitioned_prefix_filter_reloads_and_refuses_another_prefix`), and `prefix_tests`
   (native tuple keys with both filters).
 
+## Spine memtable (phase 1)
+
+A memtable on integral spines when `StorageOptions::memtable_mib` is set (design and phases:
+[memtable.md](../../docs/design/merged-index/memtable.md)):
+
+- **The tree.** `trace/ord/memtable/`: a B+-tree of general height with `Arc` nodes, copied on
+  write (Rodeh 2008) only while a frozen memtable shares them. Leaves are `VecIndexedWSet`-layout
+  columns (`IndexedLeaf`) or keys and weights (`WSetLeaf`), split at `TreeShape::leaf_bytes`
+  (8 KiB); a split may repeat a key in the next leaf. `Vector::insert_val`, `insert_ref` and
+  `remove_at` (`dynamic/vec.rs`) do the in-leaf shifts. Leaf memory is counted at allocation and
+  released in `Drop`, so copies a snapshot still holds count.
+- **As a batch.** `Inner::Memtable` in the fallback W-set and indexed W-set reads a
+  `FrozenMemtable` in place; `Batch::new_memtable` returns a `BatchMemtable` only for those two.
+  The memtable cursor counts reads as the Vec cursor of its kind does (indexed: yes; W-set: none).
+- **In the spine.** `SharedState` holds the active memtable and the flushing one, under the one
+  state lock. `get_batches` appends the flushing memtable and a frozen memtable of the active one
+  (lazy freeze). `Trace::insert` puts a batch into the memtable unless it exceeds a quarter of
+  the budget; save, `consolidate`, `complete_merges` and `initiate_compaction` first move the
+  memtable in as an in-memory run (`memtable_into_run`).
+- **The budget.** `circuit/memtable_budget.rs`: one `MemtableBudget` per runtime
+  (`Runtime::memtable_budget`), a soft cap. Over it, the largest memtable that is not flushing is
+  asked to seal; the seal runs on the merger runtime (`MergeWorkers::seal_memtable`), copies the
+  memtable through `ListMerger` into a file where `pick_merge_destination` says storage, and logs
+  `RunWriteKind::MemtableFlush`. Memtable bytes count in RSS; memory pressure is unchanged.
+  `Runtime::memtable_live_bytes` reports the live total (test
+  `memtable_live_bytes_counts_an_integral_insert`).
+- **Counters.** `SpineRunCounts::memtable_*` and `flushing`; metrics `MEMTABLE_FLUSHES` and
+  `MEMTABLE_STALL_NANOSECONDS` (inserts never stall, by decision of 2026-11-20, so the latter stays zero).
+- Tests: filter `memtable` (tree, leaves, cursor conformance, budget, and
+  `trace::spine_async::memtable_test`).
+
+## Memory model
+
+`StorageOptions::memory_model` (`feldera-types`), `rss` (default) or `budgets`, read through
+`Runtime::memory_model` (`rss` off a runtime thread). Design:
+[memory-model.md](../../docs/design/merged-index/memory-model.md). `budgets` needs `memtable_mib`;
+startup refuses it otherwise (`Error::MemoryModelNeedsMemtableBudget`). Under `budgets` the
+cache (reads) and the memtable (writes) are the budgets, and RSS places nothing:
+
+- **Placement.** `Runtime::min_merge_storage_bytes` is `Some(0)` (every merge output and seal is a
+  file), `min_step_storage_bytes` and `min_insert_storage_bytes` are `Some(usize::MAX)`. An
+  insert goes by the spine's role (`pick_insert_destination(batch, role)`, passed through
+  `Spine::maybe_flush_batch`): an accumulator's stays in memory, an integral batch that the
+  memtable did not absorb is written to storage. `MergeWorkers::seal_memtable` passes
+  `Some(BatchLocation::Storage)`.
+- **Scheduling.** Merge eligibility and `is_background_merge_idle` read
+  `Runtime::effective_memory_pressure`, always `Low`, so pressure forces no merge; the monitor
+  still counts the epoch but no longer wakes the mergers. `current_memory_pressure` stays the raw
+  level.
+- **Cache fill.** `CacheFill { Fill, NoFill }` and `with_cache_fill(policy, f)`
+  (`storage/attribution.rs`, a thread-local like the write owner; `f` must not await). Under
+  `NoFill` the file reader still looks the cache up and uses a hit, but a miss builds its data or
+  index block without inserting it (`DataBlock`/`IndexBlock::from_raw_with_cache`, which every
+  reader path calls), and the writer skips its data and index block inserts. Trailers and filter
+  partitions keep today's path. The merger loop runs each merge step and each seal under `NoFill`
+  (`with_merge_cache_fill`, `spine_async.rs`).
+- **Compaction on its own axis.** `run_counts` already gives it: per spine `merge_real_ms` and
+  `merge_cpu_ms` (merger threads), and `device_reads` by the `background` thread. Seals are
+  outside `merge_real_ms`; device writes are by owner only, not by thread.
+- **Compaction memory** (`StorageOptions::compaction_memory`, `pool` by default, or `charge`; decided
+  2026-11-23). Under `rss` neither applies: `compaction_jobs` or `charge` is refused there
+  (`Error::CompactionJobsNeedBudgets`, `CompactionChargeNeedsBudgets`). Design:
+  [memory-model.md](../../docs/design/merged-index/memory-model.md).
+  - *The pool* (`circuit/compaction_jobs.rs`, `CompactionJobs`): one tokio semaphore per runtime of
+    `compaction_jobs` permits (default 2, `DEFAULT_COMPACTION_JOBS`; 0 refused: `CompactionJobsZero`;
+    set under `charge`: `CompactionJobsNeedPool`), read through `Runtime::compaction_jobs`. A merge
+    takes a permit before it opens cursors and a builder and keeps it until `builder.done()`.
+    `merge_step` returns `MergeStep::NeedsPermit` once it holds the inputs; the merger loop in `run`
+    awaits the permit (first-come, first-served, so no merge starves) and passes it back in
+    `granted_permit`; `Merge::permit` holds it. Seals take no permit.
+    Counters: `Runtime::compaction_job_stats` (`waits`, wait time, `peak_open_merges`) and
+    `reset_peak_open_merges`. `peak_open_merges` counts under every model (`Merge::open`, an
+    `OpenMerge` guard), so a run without the pool reports its concurrency.
+  - *The charge* (`compaction_memory: charge`, read through `Runtime::charge_compaction_memory`). A
+    merge and a seal reserve their estimated buffer bytes in the merger's cache before they open
+    cursors and a builder, and release them when the output is closed.
+    - *Pin.* `CacheEntry::is_pinned` (`buffer-cache`): S3-FIFO tells `quick_cache` through
+      `PinnedEntryLifecycle`, the LRU `evict_to` skips pinned entries. Pinned bytes count in
+      `occupancy`.
+    - *Reservation.* `BufferCache::try_reserve` / `reserve(bytes).await` return a `Reservation`
+      (`storage/buffer_cache/cache/reservation.rs`) whose `Drop` removes its pinned entries and wakes
+      the waiters. Its entries are chunks of at most a sixteenth of a shard, keyed by a fresh
+      `FileId`. One `ReservationLedger` per cache backend. The cap is a quarter of the cache
+      (`RESERVATION_CAP_DIVISOR`, decided 2026-11-23); a request over it waits, except when nothing is
+      reserved. Counters: `BufferCache::reservation_stats` and `Runtime::compaction_reservation_stats`
+      (waits, wait time, peak pinned bytes since `reset_peak_pinned_bytes`).
+    - *Where.* `merge_step` returns `MergeStep::NeedsReservation(bytes)`; the loop awaits the
+      reservation and passes it back, and the `Merge` keeps it until `builder.done()`. `spawn_seal`
+      reserves before `seal_memtable`. The estimate is `compaction_buffer_bytes`
+      (`trace/spine_async/compaction_charge.rs`).
+- Tests (filters `budgets`, `no_fill`, `reservation`, `charged`, `compaction_buffer`, `compaction_jobs`):
+  `runtime::tests::budgets_memory_model_*`, `compaction_charge_needs_the_budgets_model`,
+  `compaction_jobs_need_budgets_the_pool_and_a_positive_limit` and
+  `runtime_refuses_budgets_without_a_memtable_budget`; `circuit::compaction_jobs::tests`;
+  `spine_async::memtable_test::a_full_compaction_pool_*`, `a_merge_takes_no_permit_*`,
+  `a_seal_takes_no_permit_*`, `without_a_pool_merges_at_two_levels_*`; `storage::buffer_cache::cache::reservation::tests`
+  (survives pressure, cap and run-alone rule, an awaited wait, shared ledger); the `buffer-cache`
+  crate's `pinned_*` tests (both backends); `spine_async::memtable_test::a_charged_*` (a seal and a
+  merge reserve and release; a merge waits while the cap is held); `compaction_charge::tests`; `spine_async::memtable_test::under_budgets_*`
+  (seal, merge output, integral and accumulator inserts, no forced merge at mock critical
+  pressure, a seal leaves the cache unfilled); `storage::file::test::no_fill_inserts_no_block_yet_hits_a_cached_one`.
+  A test that pins the mock RSS must hold `MOCK_RSS_LOCK` (`with_mock_process_rss`), and a test
+  that does not must set no `max_rss_bytes`, or it reads the mock value.
+
 ## Evicting a set of files from the buffer cache
 
 `BufferCache::evict_files(&HashSet<FileId>)` removes every entry of those files (blocks, trailers,
@@ -142,5 +273,7 @@ file.
 From the repository root, `cargo +1.96.1 test --offline -p dbsp --lib <filter>`:
 
 - `merged_index` and its sub-filters (see the merged-index CLAUDE.md);
-- `supplied_snapshot_join`, `run_reads`, `read_owner_cursor`;
+- `memtable` (the spine memtable);
+- `budgets`, `no_fill`, `memory_pressure`, `reservation`, `charged`, `compaction_jobs` (the memory model and its compaction memory);
+- `supplied_snapshot_join`, `supplied_snapshot_aggregate`, `run_reads`, `read_owner_cursor`;
 - `init_circuits`, `separate_runtimes_miss_each_others_blocks`.

@@ -21,12 +21,18 @@ pub mod trie;
 pub use batch::MergedIndexBatch;
 pub use ordered::OrderedKey;
 pub use packed::{PackedField, PayloadDecoder, PayloadEncoder};
-pub use reader::{
-    Capture, Captured, Delta, DeltaCursor, DeltaReader, DrivingDelta, Position, Reader,
-    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, capture, route,
+pub use reader::shared::{
+    PartnerDefinition, RequestSource, SealedPartner, SealedSharedReader, SharedReader,
+    SourceCounts, SourceId, SourceRequests,
 };
-pub use run_merge::RunMerge;
-pub use session::{Pass, ScanSession, SessionCounts};
+pub use reader::{
+    AggregateInput, Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, JoinPartner,
+    PartnerBatch, PartnerState, PartnerWeight, Position, Reader, ReaderClass, ReaderCounts,
+    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas, capture,
+    route,
+};
+pub use run_merge::{DecodedEntry, RunMerge, Taken};
+pub use session::{Decoded, Pass, ScanSession, SessionCounts};
 pub use transaction::{
     OwnerExpansions, OwnerReads, Published, SessionReads, SourceSnapshot, TransactionViews,
     Weighted, consolidate, measure_collection, multiply_weights, require_requested,

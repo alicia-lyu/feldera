@@ -27,17 +27,17 @@ use std::{
 };
 
 use crate::{
-    DBData, ZWeight,
-    dynamic::DowncastTrait,
+    DBData, DBWeight, ZWeight,
+    dynamic::{DowncastTrait, Erase},
     storage::attribution::Component,
     trace::{
-        BatchReader as DynBatchReader, BlockExpansions, Cursor, RunReads,
+        Batch as DynBatch, BatchReader as DynBatchReader, BlockExpansions, Cursor, RunReads,
         SpineSnapshot as DynamicSnapshot, with_read_owner,
     },
-    typed_batch::{BatchReader, OrdIndexedZSet, SpineSnapshot},
+    typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
 };
 
-use super::{MergedIndexBatch, ReaderDefinition, SealedReader, SessionCounts};
+use super::{MergedIndexBatch, SealedPartner, SessionCounts};
 
 /// A snapshot of the index: `Old`, the index before the transaction.
 pub type SourceSnapshot = DynamicSnapshot<MergedIndexBatch>;
@@ -56,9 +56,10 @@ pub struct SessionReads {
     /// The reads of the index, under the merged index's read owner (`Dlt`'s,
     /// the capture's, included).
     pub run_reads: RunReads,
-    /// Every read the collecting thread made, per owner. Besides the index's,
-    /// they are the routing's reads of the driving deltas it merges alongside
-    /// the scan, under the requested-slice owner. No other owner reads here.
+    /// Every read the collecting thread made, per owner. Only the index's
+    /// reads are here since measurement version 26: the routing reads no
+    /// driving delta (before, its merge of them was under the requested-slice
+    /// owner), and no other owner reads.
     pub driver_reads: OwnerReads,
     /// The blocks the collecting thread expanded from their disk encoding on
     /// cache misses, per owner (measurement version 12). They are a
@@ -104,7 +105,7 @@ impl AddAssign for SessionReads {
 /// Runs `collect` on this thread under the merged index's read owner, and
 /// returns its result with every read the thread made meanwhile and every
 /// block it expanded, per owner. Reads that `collect` charges to another
-/// owner (the routing's reads of the driving deltas) count under that owner.
+/// owner count under that owner (none today: the routing reads no driving delta).
 pub fn measure_collection<T>(collect: impl FnOnce() -> T) -> (T, OwnerReads, OwnerExpansions) {
     let reads_before = Component::ALL.map(RunReads::current_for);
     let expansions_before = Component::ALL.map(BlockExpansions::current_for);
@@ -290,45 +291,65 @@ impl<C> TransactionViews<C> {
     /// The partner batch of the reader that `reader` selects from the
     /// collected readers, for a join whose delta is `delta`. With the
     /// contract check on, each key of `delta` must be a request of the
-    /// reader: `prefix` gives the key's request prefix and a description for
-    /// the error, and `reader_name` names the reader.
-    pub fn partner<R, K, V>(
+    /// reader, of any of its sources if it is shared: `prefix` gives the key's
+    /// request prefix and a description for the error, and `reader_name` names
+    /// the reader.
+    pub fn partner<S, K, V, W, B>(
         &self,
-        reader: impl Fn(&C) -> &SealedReader<R>,
-        delta: &SpineSnapshot<OrdIndexedZSet<K, V>>,
+        reader: impl Fn(&C) -> &S,
+        delta: &TypedBatch<K, V, W, DynamicSnapshot<B>>,
         prefix: impl Fn(&K) -> (Vec<u8>, String),
         reader_name: &str,
-    ) -> Result<SpineSnapshot<OrdIndexedZSet<R::Key, R::Val>>, String>
+    ) -> Result<SpineSnapshot<S::Batch>, String>
     where
-        R: ReaderDefinition,
+        S: SealedPartner,
+        B: DynBatch<Time = ()>,
+        K: DBData + Erase<B::Key>,
+        V: DBData + Erase<B::Val>,
+        W: DBWeight + Erase<B::R>,
+    {
+        self.partner_for_keys(reader, || requested_keys(delta), prefix, reader_name)
+    }
+
+    /// Like [`partner`](Self::partner), for an operator whose keys are not a delta snapshot, such
+    /// as the upserts of an aggregate. `keys` is called only with the contract check on.
+    pub fn partner_for_keys<S, K>(
+        &self,
+        reader: impl Fn(&C) -> &S,
+        keys: impl FnOnce() -> Vec<K>,
+        prefix: impl Fn(&K) -> (Vec<u8>, String),
+        reader_name: &str,
+    ) -> Result<SpineSnapshot<S::Batch>, String>
+    where
+        S: SealedPartner,
         K: DBData,
-        V: DBData,
     {
         let published = self.published()?;
         let reader = reader(published.collected()?);
         if self.check_contract.load(Ordering::Relaxed) {
-            for key in requested_keys(delta) {
+            for key in keys() {
                 let (prefix, what) = prefix(&key);
                 require_requested(reader, &prefix, &what, reader_name)?;
             }
         }
-        Ok(reader.partner())
+        Ok(reader.partner_snapshot())
     }
 }
 
-/// Checks that a delta key's request prefix is one of `reader`'s requests.
-pub fn require_requested<R: ReaderDefinition>(
-    reader: &SealedReader<R>,
+/// Checks that a delta key's request prefix is one of `reader`'s requests, or of one of its
+/// sources' if it is shared.
+pub fn require_requested<S: SealedPartner>(
+    reader: &S,
     prefix: &[u8],
     what: &str,
     reader_name: &str,
 ) -> Result<(), String> {
-    if reader.requests().contains(prefix) {
+    if reader.is_requested(prefix) {
         Ok(())
     } else {
         Err(format!(
             "{what} is outside the requests of {reader_name} ({} requests): its driving delta has no row for it",
-            reader.requests().len()
+            reader.request_count()
         ))
     }
 }
@@ -337,7 +358,13 @@ pub fn require_requested<R: ReaderDefinition>(
 /// delta, like the join's own delta side, so its reads are the operators'
 /// (`Query`), not the requested slice's, though the join runs the reader
 /// callback under that owner.
-fn requested_keys<K: DBData, V: DBData>(delta: &SpineSnapshot<OrdIndexedZSet<K, V>>) -> Vec<K> {
+fn requested_keys<K, V, W, B>(delta: &TypedBatch<K, V, W, DynamicSnapshot<B>>) -> Vec<K>
+where
+    B: DynBatch<Time = ()>,
+    K: DBData + Erase<B::Key>,
+    V: DBData + Erase<B::Val>,
+    W: DBWeight + Erase<B::R>,
+{
     with_read_owner(Component::Query, || {
         let mut cursor = delta.inner().cursor();
         let mut keys = Vec::new();

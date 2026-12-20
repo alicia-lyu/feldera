@@ -24,7 +24,7 @@ storage design.
 
 ## 2026-10-06: R4 verification run
 
-Moved from the former `RESULTS.md` ("R4 shared RF1/RF2 verification"). The current description of the transcript tests is in [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/CLAUDE.md).
+Moved from the former `RESULTS.md` ("R4 shared RF1/RF2 verification"). The current description of the transcript tests is in [q3-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md).
 
 Three transactions use explicit start/step/commit, submitting Orders and two Lineitem chunks in separate steps; one of these transactions is empty. Other transactions use the normal transaction call. Each run's JSON result file records the transaction names, actual emitted rows and materialized rows, sorted with their weights. It contains no timings or mode-specific fields.
 
@@ -522,7 +522,7 @@ The steps are ordered. Each has an exit check and updates its docs. They are not
 6. **Measurement, new version.** *macOS part done 2026-11-11; Linux pending.* The version stayed 10 (decision of 2026-11-11). Step 5b bumps it to 11 (read owners `requested_slice` and `partner_trace`; `delta_ms`; measurement.md); the macOS smoke at version 11 ran on 2026-11-12 (measurement.md); Linux pending.
    - Done: the driver's `--session-pass seek|step` selects `Pass` (`configuration.session_pass`); `measure.py` forwards it and checks `index_session_counts`, `index_upkeep_run_reads`, and `profiled_cpu_ms`; `summarize.py` reports them. Every run reads one set of inputs in place and starts cold (decision of 2026-11-11).
    - Done: the macOS smoke run, both modes, both passes, three repetitions (measurement.md). All state stayed in memory. The passes collected the same entries; Step reached about 400,000 more positions than Seek and took about 30 ms more `ivm_ms` over six refreshes.
-   - Pending: the Linux pilot and campaign, four arms (prefix truncation × pass; [WORKFLOW.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md#campaign)). Counts: the eight pilots are 16 runs on the SSD, the campaign is 48 runs on the SSD, and the hard disk gets the eight pilots again as a probe (16 runs; decision of 2026-11-16). Measurement version 12 adds `block_expansions` and `storage_device`.
+   - Pending: the Linux pilot and campaign, four arms (prefix truncation × pass; [WORKFLOW.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md#campaign)). Counts: the eight pilots are 16 runs on the SSD, the campaign is 48 runs on the SSD, and the hard disk gets the eight pilots again as a probe (16 runs; decision of 2026-11-16). Measurement version 12 adds `block_expansions` and `storage_device`.
    - *Exit:* raw artifacts under `target/`; measurement.md reports base and IVM side by side.
 7. **Beyond RF1/RF2.** *Done 2026-11-10, as part of step 4.* `prepare` supports customer updates, line items added to existing orders, orders that change customer, and orphan line items. *Exit:* `general_transcript` passes in both modes.
 8. **Deferred:**
@@ -675,7 +675,7 @@ The view worker's run reads, summed over the sequence and the owners, with the p
 
 - **What the remaining reads depend on.** The cache is nearly full at the start of the window: 31.9 MB of 33.6 MB (95 percent) in both modes and both workloads, and its occupancy hardly moves across the window. In the diagnostic run (clustered, `--cache-bytes 268435456`) the cache held 99.0 MB (native) and 96.8 MB (reconstructed), about 37 percent of capacity, and both modes made **0 backend reads** in every refresh, with run reads identical to the table above. So the remaining reads at 32 MiB depend on the cache's capacity; they are not the placement effect of version 5. The counters do not separate a first read of an uncached block from a re-read after an eviction, so which of the two the remaining reads are is not measured. The diagnostic ran for clustered only.
 
-The per-phase timings, summed over the six refreshes, in milliseconds (`ivm_ms` equals `q3_ms`; `index_ms` is inside `base_ms`; `profiled_cpu_ms` is the CPU profiler's step CPU time of each circuit, definitions under [Report fields](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md#report-fields)):
+The per-phase timings, summed over the six refreshes, in milliseconds (`ivm_ms` equals `q3_ms`; `index_ms` is inside `base_ms`; `profiled_cpu_ms` is the CPU profiler's step CPU time of each circuit, definitions under [Report fields](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields)):
 
 | Workload | Mode | `base_ms` | `index_ms` | `ivm_ms` | Profiled base | Profiled q3 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -954,4 +954,35 @@ Each cell is the median of three repetitions, with the minimum and maximum in br
 
 The earlier macOS smoke tables (version 1 and version 2) are in [history.md](../../../docs/design/merged-index/history.md). They were measured before POSIX flush fix `f7fec2391`, with byte-string values, no setup compaction, and no prefix truncation. They are not results for the current configuration.
 
-The Linux campaign is a separate pending milestone. Its plan is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md), and its commands are in the [Linux handoff](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/LINUX-HANDOFF.md).
+The Linux campaign is a separate pending milestone. Its plan is in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md), and its commands are in the [Linux handoff](../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md).
+
+## 2026-11-20: Memtable design history and alternatives
+
+What [memtable.md](memtable.md) no longer carries: its earlier versions, and the options considered and not chosen. The live doc describes only the design as built.
+
+**The first version (2026-11-19).** Each memtable leaf was a slotted layer-file data block (a key leaf or value leaf in Appendix E's format), made insertable, so that a seal would hand the leaves to the writer as finished blocks with no copy. It needed three bridges: a writer entry point for finished blocks, a `DataBlock` over memory leaves, and a shared rkyv serializer. The user revised it the same day: assembly without a copy gives part-empty leaves, keeps garbage, and cannot be prefix-truncated, so the seal copies instead. The user's first reason (that an insert-efficient structure cannot make large blocks) was corrected the same day: a file leaf is only about 8 KiB; the reasons that hold are packing, encodings, and garbage.
+
+**Where the copy happens.** The other option was the first compaction: the seal would write an unpacked file without encodings, seeks would read it until a merge rewrote it, and every sealed memtable would have to be forced into L1, since `size_to_level` places runs by size. That costs a second write and worse reads, for the seal's CPU, which is in the background anyway. It stays an open question in memtable.md.
+
+**RocksDB's memtable**, as the precedent for copying at flush: an arena-allocated, insert-only skiplist (`InlineSkipList`) whose writes are entries tagged with sequence numbers (a delete is a tombstone); readers see a snapshot by sequence number, with no copies or locks; a flush iterates the skiplist through `CompactionIterator`, which drops versions no snapshot needs, into the table builder, which packs blocks, prefix-compresses keys with restart points, compresses, and builds filters and the index. RocksDB accepts a pointer-chasing scan at flush, so scan cost did not decide the structure. Its write stall (an insert waits while the previous memtable flushes) was planned and then dropped by the user on 2026-11-20: inserts never wait.
+
+**Structures considered.**
+
+- *Skiplist*, as in RocksDB: seeks chase pointers, and weights cannot change in place without breaking a reader's snapshot, so a weight change would append a versioned entry for readers to sum.
+- *`imbl::OrdMap`*: a persistent B-tree (an O(1) copy that shares every node; each later insert copies the path from the root), which is the copy-on-write chosen; but it is generic over concrete Rust types, while DBSP's rows are type-erased, so each key would need its own heap allocation.
+- *ART*: byte keys only, so merged indexes only, and no snapshots of its own.
+- *A byte leaf* for merged indexes: one contiguous byte area plus offsets, compared with `memcmp`, to save the per-key and per-payload heap allocations. It is valid only where byte order equals the spine's order (folded keys), and its cursor would copy a `FoldedKey` per read to return `&K`. Not planned.
+- The word "typed" for the leaves was dropped (user, 2026-11-19): it meant "in the spine's in-memory form, not rkyv bytes", and merged-index rows are bytes anyway.
+
+**Snapshots.** Key-value locking was raised and set aside: it orders concurrent writers, and the problem is old versions for readers. A *deferred fold* was proposed on 2026-11-19 (keep inserts pending while a snapshot holds the tree, and apply them in place once it is released) and dropped by the user the same day, in favor of plain copy-on-write measured by counters. A per-leaf reference from the snapshot was also considered: it would save only the inner-node copies, and taking a snapshot would cost one increment per leaf.
+
+**Budget.** An exemption from memory pressure (pressure computed on `rss − memtable` against `max_rss − budget`) was the first rule; the user replaced it on 2026-11-19 with a soft cap counted in RSS, since the exemption changes the pressure mechanism for one side of the comparison. A per-spine cap (the budget / 4, clamped to [1, 256] MiB) was planned and dropped: the budget seals the largest memtable in the background, so a spine that stops inserting is still sealed. The budget / 4 survives only as the bypass size.
+
+## 2026-11-20: The memtable's dropped phase of cheaper inserts
+
+The [memtable](memtable.md) was planned on 2026-11-19 in three phases. The user dropped the second, cheaper inserts, entirely on 2026-11-20; the measurement on Linux became phase 2. None of these changed what the tree can do, only what an insert costs:
+
+- **`Spine::insert_tuples`**, for unsorted input: skip the per-transaction sort and batch build where the trace is the sole consumer of its input. Q3's join traces are not sole consumers, since each delta also drives a join, so it would save nothing there.
+- **A per-leaf merge** of each sorted batch, in place of the tuple-by-tuple insert: merge the batch's slice for a leaf with the leaf's items in one pass, so the leaf shifts once per batch. It pays only when several tuples of one batch land in one leaf.
+- **A byte leaf** for merged indexes: one contiguous byte area plus offsets, compared with `memcmp`, to save the heap allocation of each `FoldedKey` and payload. It applies only where byte order equals the spine's order.
+

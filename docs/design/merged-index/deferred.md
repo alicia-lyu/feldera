@@ -12,12 +12,12 @@ The designs and work items here are not implemented. None is a prerequisite for 
 
 ## What R3 does instead
 
-The R3 implementation (see [reconstruction.md](reconstruction.md)) uses no single owner and no atomic append-and-publish step in the circuit. The harness-side `ManualIndex` appends to the Customer–Orders–Lineitem (COL) merged index on a DBSP auxiliary thread, outside the circuit. For each transaction it:
+The R3 implementation (see [reconstruction.md](reconstruction.md)) uses no single owner and no atomic append-and-publish step in the circuit. The driver-side `ManualIndex` appends to the Customer–Orders–Lineitem (COL) merged index on a DBSP auxiliary thread, outside the circuit. For each transaction it:
 
 1. appends the transaction delta, which yields `Old` and `Dlt`;
-2. publishes both through `Q3State::publish` and fills the typed readers with `Q3State::collect`;
+2. publishes both through `ColViews::publish` and fills the typed readers with `ColViews::collect`;
 3. runs the DBSP transaction, whose supplied-snapshot join calls its readers once, at the commit flush;
-4. calls `Q3State::finish`.
+4. calls `ColViews::finish`.
 
 `publish` refuses a second publish before `finish`, so one publish covers exactly one transaction. The protocol below is a stronger design: it makes publication, completion, and failure recovery part of a single owner's contract. R3 does not implement it. Where the two disagree, the code and [reconstruction.md](reconstruction.md) govern.
 
@@ -300,7 +300,7 @@ What remains deferred: `Visit` within a group, (A3) in general, and ready pairs 
 
 Deferred on 2026-11-12. The scan session visits every position of each touched customer's group, while the joins' partner reads need only a slice of it: an inserted line item needs its order and customer, not the customer's other orders and their lines.
 
-- **Evidence.** In the version 10 smoke run (`target/r5-v10-smoke/`, [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/MEASUREMENT.md)), the session buffered 34 to 94 `Old` entries per touched group per refresh, against native's 73 to 134 DBSP operator key reads for the whole refresh. Each refresh touched 8 to 10 groups.
+- **Evidence.** In the version 10 smoke run (`target/r5-v10-smoke/`, [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md)), the session buffered 34 to 94 `Old` entries per touched group per refresh, against native's 73 to 134 DBSP operator key reads for the whole refresh. Each refresh touched 8 to 10 groups.
 - **The workloads do not test clustering.** At scale factor 0.01, clustered RF1 puts its 10 Orders on 8 to 10 Customers, so almost every touched customer receives one order. Reading a group once pays off only when one group serves many requests. A fair test needs many Orders per Customer.
 - **First mitigation (2026-11-12).** Each reader keeps only the rows its driving delta requests, and only those entries are decoded ([decisions.md](decisions.md)). The joins and their counters no longer see the over-read. The key read per position remains.
 - **Next step.** The routing cursor seeks past a subtree that no reader requests, such as an order with no change and no changed customer, together with its lines. This is the `Visit` of [selective execution](#status-on-2026-11-12-requests-apply-at-routing-skipping-stays-deferred), restricted to one group; the requests it needs already exist at routing.
@@ -323,7 +323,6 @@ Deferred on 2026-11-12. The scan session visits every position of each touched c
 These items lie outside the roadmap in [general-definition.md](general-definition.md).
 
 - **Variable-width keys,** such as VARCHAR. They need an escaped, terminated encoding, and the unique-parsing argument has to change to match.
-- **Declared readers and joins,** replacing Q3's hook with definitions; the circuits stay hand-written (user, 2026-11-16; the exact-shape matching of `Q3MergedIndexBinding` was removed on 2026-11-13). See [Generic readers](#generic-readers-before-and-after-state-and-declared-join-readers).
 - **Inferring the trie** from foreign-key and primary-key metadata.
 - **Nullable key columns.** There are two candidate encodings: a marker byte before the value (one extra byte per field), or two consecutive tags per nullable domain, the lower meaning NULL (no extra bytes).
 - **Placements on views.** The validator rejects them because views have no primary key (decision of 2026-10-20). Allowing them needs a way to declare or infer a view's unique key, for example in the spec or from the view's query.
@@ -332,31 +331,26 @@ These items lie outside the roadmap in [general-definition.md](general-definitio
 
 ## Generic readers: before and after state, and declared join readers
 
-Next work, on Mac, in parallel with the Linux campaign (user, 2026-11-16). The campaign runs with Q3's hook.
+Next work, on Mac, in parallel with the Linux campaign (user, 2026-11-16). The campaign runs with Q3's reduced hook (`Q3Query` in `merged-index-col/src/q3.rs`), which since measurement version 26 builds `J⁺` and the requests of `L⁻` and nothing else; Q12 needs none. The work had two parts.
 
-- **Today.** `reader::route` offers each `Old` position to the stored readers, which keep it when its stream is their `PARTNER_STREAM` and its prefix is among their requests. It copies entries; it cannot combine them, and it has no notion of a state before or after the transaction. Q3's hook (`Routing::hook` in `merged-index-col/src/q3.rs`) adds the rest, reader by reader:
-  - `O⁻` needs nothing.
-  - `C⁺` gets `ΔC`'s rows, because an after read is `Old` plus `Dlt`.
-  - `J⁺` gets all its rows: the customer after times the order after, where `ΔL` has lines (`PARTNER_STREAM = None`).
-  - `L⁻` gets all its requests, from `ΔJ`.
-  - The hook also steps the orders that only `ΔO` has, which have no `Old` position.
-- **Initial thought.** The partner's state (before or after) belongs in `ReaderDefinition`, since DBSP's join fixes which input it reads before and which after. Join readers (`J⁺`, `ΔJ`) could then be declared rather than hand-written, and `q3.rs` would hold only definitions. The view circuit stays hand-written, and so do the definitions: they state which partner each join reads and in which state, which the `.mi` spec does not hold. A test pairs each definition with its join, so a definition whose state disagrees with the circuit fails directly.
+- **Before and after state: done on 2026-12-04** ([decisions.md](decisions.md), measurement version 26). `ReaderDefinition::STATE` is `Before` (`Old`'s values) or `After` (`Old`'s and `Dlt`'s, unconsolidated). `Dlt` is a source of the scan's `RunMerge`, and the generic `route` gives each keeper its state's values, so `C⁺` needs no `ΔC` pushes, no hand-closed entry, and no walk of `ΔO`. Q3's hook lost `begin`'s delta loading, `orders_before`, `take_delta_orders`, `customer_if_absent`, and `end`, and fires only where its steps have something to do.
+- **Declared join readers: decided 2026-12-07.** The terms over intermediate results (`J⁺`'s rows, `ΔJ` for `L⁻`'s requests) stay hand-written in the query's hook ([decisions.md](decisions.md#2026-12-07-terms-over-intermediate-results-stay-hand-written-in-the-querys-hook)). Nothing is pending.
 
 ## `ERROR_VIEW` in the hand-written circuit (open)
 
 Deferred and left open on 2026-11-16. The compiler adds `ERROR_VIEW` to every program (`DBSPCompiler.start`); it reads `FELDERA_ERROR_TABLE`, whose rows name a table or view and carry a message and metadata. Rows reach it when the runtime drops or rejects a record, for example a row that arrives too late.
 
 - **`LATENESS`.** A column annotation (`LATENESS INTERVAL 1 HOUR`, for example) that bounds how far out of order a column's values may arrive. It lets Feldera discard state older than the bound, and a row that arrives later than the bound is dropped and reported in `ERROR_VIEW`.
-- **Why it is absent.** Q3 declares no `LATENESS`, so native's `ERROR_VIEW` is always empty, and the hand-written circuit leaves it out. It would not help debug the harness, which compares `V` and the counters.
+- **Why it is absent.** Q3 declares no `LATENESS`, so native's `ERROR_VIEW` is always empty, and the hand-written circuit leaves it out. It would not help debug the Q3 driver, which compares `V3`, `V12`, and the counters.
 - **When to revisit.** If a reconstructed query declares `LATENESS`, or the circuit runs as a Feldera pipeline, which exposes `ERROR_VIEW` among its outputs.
 
 ## Single circuit with merged indexes (open question, 2026-10-26)
 
-Can one circuit maintain the base relations, the intermediate views, and the final view when merged indexes are included? The harness keeps two circuits and the JSON hop for now; this entry records what a study must settle.
+Can one circuit maintain the base relations, the intermediate views, and the final view when merged indexes are included? The Q3 driver keeps two circuits and the JSON hop for now; this entry records what a study must settle.
 
 ### Why the prototype cannot
 
-`ManualIndex` is maintained outside the circuit and read through snapshots published before each transaction (`Q3State::publish`). Its update must therefore be computed before the step starts, from data the driver already has.
+`ManualIndex` is maintained outside the circuit and read through snapshots published before each transaction (`ColViews::publish`). Its update must therefore be computed before the step starts, from data the driver already has.
 
 ### Why stacking needs more
 
@@ -385,7 +379,11 @@ The Catalog has no batch insert, and its input handles hide the typed `ZSetHandl
 - **Option 2: no JSON.** Return the view circuit's existing typed input handles (`handle_s0` to `handle_s2`, already created in Catalog-mode generated code) beside its Catalog. Generation needs either a post-process step in `generate.sh` or a "Catalog plus input handles" mode in `ToRustVisitor.preorder(DBSPCircuit)` with a `CompilerOptions` flag and a test. The driver gets a typed view feeder (`ZSetHandle::push(tuple, ±1)`), and `DeleteStyle::WholeRow` goes away. The base circuit stays in Catalog mode, and the view keeps its Catalog for V verification, `storage_evidence`, `finish_loading` and the checkpoint test.
 - **Not recommended: plain `--handles`.** It drops the Catalog, which breaks V verification, storage evidence, loading and the checkpoint test, and it drops the base circuit's tables-as-outputs.
 
-Unaffected under both options: `reconstruction::prepare`, `merged-index-col` `q3.rs`, `Q3State`, the `verify.sh` transcript comparison, `measure.py`, `summarize.py` (which keeps `forward_ms`), and the COL `generated.rs`. The "as JSON" wording in q3-ivm-baseline's MEASUREMENT.md and CIRCUIT.md (formerly RESULTS.md, measurement.md, and WORKFLOW.md) would need updating.
+Unaffected under both options: `reconstruction::prepare`, `merged-index-col` `q3.rs`, `ColViews`, the `verify.sh` transcript comparison, `measure.py`, `summarize.py` (which keeps `forward_ms`), and the COL `generated.rs`. The "as JSON" wording in col-ivm's MEASUREMENT.md and CIRCUIT.md (formerly RESULTS.md, measurement.md, and WORKFLOW.md) would need updating.
+
+## Decode only the requested columns
+
+Deferred by the user on 2026-12-07: a kept entry of `Old` is decoded once per position, into the whole payload, and shared by every keeper. Decoding only the union of the columns the keepers request would change the compiler's emitter and every generated module; the saving is the construction of unrequested columns, not byte reads, and is unmeasured. The design is in [shared-traversal.md](shared-traversal.md#decoding-once-for-several-readers).
 
 ## Native packing
 
@@ -398,7 +396,11 @@ Neither barrier is a decoding cost. No native packing number has been measured.
 
 ## Order-key assignment as a dimension
 
-Deferred by the user on 2026-11-17; an arm since 2026-11-19 (`prepare_inputs.py --order-keys`, [decision](../../../sql-to-dbsp-compiler/experiments/q3-ivm-baseline/DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid)), with dbgen, sequence and uuid keys; timestamp IDs were dropped, since one writer orders them as a sequence does. The `sequence` arm was stopped on 2026-11-19: its key space is close enough to dbgen's for this work, and its deletions of the lowest keys leave cancelled rows at the front of the key range that every new cursor walks, a watch item in [compaction.md](compaction.md#watch-for-cancelled-rows-at-the-front-of-the-key-range). The original note follows. TPC-H's dbgen gives each update set the next 15,000 base row numbers, in slots 8 to 15 of each block of 32 keys (`mk_sparse`), so RF1 inserts land in the gaps of the very key range that RF2 deletes from, near the low end; at SF 10 pair 1 inserts keys 9 to 60,008 and deletes 1 to 60,000. That gives native's `orderkey`-keyed traces (`J`, Lineitem) strong locality, while the merged index, clustered by Customer, sees each Order only within its Customer's group. Real systems assign keys otherwise: a sequence appends above the largest key; a random ID (UUIDv4, unique with overwhelming probability, with a unique index rejecting the rare collision) scatters inserts; a time-ordered ID (UUIDv7, ULID, Snowflake: timestamp, node, counter) is unique by construction and nearly monotonic. Ageing out the oldest Orders then deletes the lowest keys only when keys follow time. The prediction to test: random keys slow native's `orderkey` side and barely change the reconstructed mode. `prepare_inputs.py` would rewrite `o_orderkey` and `l_orderkey` together and keep the new keys absent from the base Orders.
+Deferred by the user on 2026-11-17; an arm since 2026-11-19 (`prepare_inputs.py --order-keys`, [decision](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid)), with dbgen, sequence and uuid keys; timestamp IDs were dropped, since one writer orders them as a sequence does. The `sequence` arm was stopped on 2026-11-19: its key space is close enough to dbgen's for this work, and its deletions of the lowest keys leave cancelled rows at the front of the key range that every new cursor walks, a watch item in [compaction.md](compaction.md#watch-for-cancelled-rows-at-the-front-of-the-key-range). The original note follows. TPC-H's dbgen gives each update set the next 15,000 base row numbers, in slots 8 to 15 of each block of 32 keys (`mk_sparse`), so RF1 inserts land in the gaps of the very key range that RF2 deletes from, near the low end; at SF 10 pair 1 inserts keys 9 to 60,008 and deletes 1 to 60,000. That gives native's `orderkey`-keyed traces (`J`, Lineitem) strong locality, while the merged index, clustered by Customer, sees each Order only within its Customer's group. Real systems assign keys otherwise: a sequence appends above the largest key; a random ID (UUIDv4, unique with overwhelming probability, with a unique index rejecting the rare collision) scatters inserts; a time-ordered ID (UUIDv7, ULID, Snowflake: timestamp, node, counter) is unique by construction and nearly monotonic. Ageing out the oldest Orders then deletes the lowest keys only when keys follow time. The prediction to test: random keys slow native's `orderkey` side and barely change the reconstructed mode. `prepare_inputs.py` would rewrite `o_orderkey` and `l_orderkey` together and keep the new keys absent from the base Orders.
+
+## Compact touched groups during the scan (idea, 2026-12-10)
+
+An idea of the user's, not decided. Since measurement version 26 the scan session merges `Old`'s runs and `Dlt` in key order (`RunMerge::with_delta`), and summing weights at a taken position is a compaction's work. The scan could write the touched groups compacted while it reads them. A whole-group read would then cost nothing extra, which turns the [whole-group over-read](#whole-group-over-read-for-narrow-requests) into an advantage. Nothing is built or measured; [compaction for small transactions](#compaction-for-small-transactions) lists the other options.
 
 ## Compaction for small transactions
 

@@ -70,7 +70,14 @@ pub const TRIE: merged_index::KeyTrie = merged_index::KeyTrie {
             placements: &[merged_index::Placement {
                 relation: "Orders",
                 via: &[],
-                payload: merged_index::Payload::Columns(&["o_orderdate", "o_shippriority"]),
+                payload: merged_index::Payload::Columns(&[
+                    "o_orderstatus",
+                    "o_totalprice",
+                    "o_orderdate",
+                    "o_orderpriority",
+                    "o_shippriority",
+                    "o_comment",
+                ]),
             }],
             children: &[merged_index::Node {
                 domain: "linenumber",
@@ -81,9 +88,16 @@ pub const TRIE: merged_index::KeyTrie = merged_index::KeyTrie {
                         relation: "Orders",
                     }],
                     payload: merged_index::Payload::Columns(&[
-                        "l_shipdate",
+                        "l_partkey",
+                        "l_suppkey",
+                        "l_quantity",
                         "l_extendedprice",
                         "l_discount",
+                        "l_returnflag",
+                        "l_shipdate",
+                        "l_commitdate",
+                        "l_receiptdate",
+                        "l_shipmode",
                     ]),
                 }],
                 children: &[],
@@ -101,14 +115,26 @@ pub struct CustomerByCustkeyKey {
 /// The payload of `CustomerByCustkey`, in payload order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CustomerByCustkeyPayload {
+    pub c_name: SqlString,
+    pub c_address: SqlString,
+    pub c_nationkey: i64,
+    pub c_phone: SqlString,
+    pub c_acctbal: SqlDecimal<15, 2>,
     pub c_mktsegment: SqlString,
+    pub c_comment: SqlString,
 }
 
 impl CustomerByCustkeyPayload {
     /// Packs the fields back to back, in order.
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
+            .field(&self.c_name)
+            .field(&self.c_address)
+            .field(&self.c_nationkey)
+            .field(&self.c_phone)
+            .field(&self.c_acctbal)
             .field(&self.c_mktsegment)
+            .field(&self.c_comment)
             .finish()
     }
 
@@ -116,7 +142,13 @@ impl CustomerByCustkeyPayload {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
+            c_name: fields.field()?,
+            c_address: fields.field()?,
+            c_nationkey: fields.field()?,
+            c_phone: fields.field()?,
+            c_acctbal: fields.field()?,
             c_mktsegment: fields.field()?,
+            c_comment: fields.field()?,
         };
         fields.finish()?;
         Ok(payload)
@@ -133,16 +165,24 @@ pub struct OrdersByCustkeyOrderkeyKey {
 /// The payload of `OrdersByCustkeyOrderkey`, in payload order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct OrdersByCustkeyOrderkeyPayload {
+    pub o_orderstatus: SqlString,
+    pub o_totalprice: SqlDecimal<15, 2>,
     pub o_orderdate: Date,
+    pub o_orderpriority: SqlString,
     pub o_shippriority: i32,
+    pub o_comment: SqlString,
 }
 
 impl OrdersByCustkeyOrderkeyPayload {
     /// Packs the fields back to back, in order.
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
+            .field(&self.o_orderstatus)
+            .field(&self.o_totalprice)
             .field(&self.o_orderdate)
+            .field(&self.o_orderpriority)
             .field(&self.o_shippriority)
+            .field(&self.o_comment)
             .finish()
     }
 
@@ -150,8 +190,12 @@ impl OrdersByCustkeyOrderkeyPayload {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
+            o_orderstatus: fields.field()?,
+            o_totalprice: fields.field()?,
             o_orderdate: fields.field()?,
+            o_orderpriority: fields.field()?,
             o_shippriority: fields.field()?,
+            o_comment: fields.field()?,
         };
         fields.finish()?;
         Ok(payload)
@@ -169,18 +213,32 @@ pub struct LineitemByCustkeyOrderkeyLinenumberKey {
 /// The payload of `LineitemByCustkeyOrderkeyLinenumber`, in payload order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct LineitemByCustkeyOrderkeyLinenumberPayload {
-    pub l_shipdate: Date,
+    pub l_partkey: i64,
+    pub l_suppkey: i64,
+    pub l_quantity: SqlDecimal<15, 2>,
     pub l_extendedprice: SqlDecimal<15, 2>,
     pub l_discount: SqlDecimal<4, 2>,
+    pub l_returnflag: SqlString,
+    pub l_shipdate: Date,
+    pub l_commitdate: Date,
+    pub l_receiptdate: Date,
+    pub l_shipmode: SqlString,
 }
 
 impl LineitemByCustkeyOrderkeyLinenumberPayload {
     /// Packs the fields back to back, in order.
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
-            .field(&self.l_shipdate)
+            .field(&self.l_partkey)
+            .field(&self.l_suppkey)
+            .field(&self.l_quantity)
             .field(&self.l_extendedprice)
             .field(&self.l_discount)
+            .field(&self.l_returnflag)
+            .field(&self.l_shipdate)
+            .field(&self.l_commitdate)
+            .field(&self.l_receiptdate)
+            .field(&self.l_shipmode)
             .finish()
     }
 
@@ -188,9 +246,16 @@ impl LineitemByCustkeyOrderkeyLinenumberPayload {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
-            l_shipdate: fields.field()?,
+            l_partkey: fields.field()?,
+            l_suppkey: fields.field()?,
+            l_quantity: fields.field()?,
             l_extendedprice: fields.field()?,
             l_discount: fields.field()?,
+            l_returnflag: fields.field()?,
+            l_shipdate: fields.field()?,
+            l_commitdate: fields.field()?,
+            l_receiptdate: fields.field()?,
+            l_shipmode: fields.field()?,
         };
         fields.finish()?;
         Ok(payload)
