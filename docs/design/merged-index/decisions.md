@@ -674,7 +674,7 @@ The user decided on 2026-12-18 that size checks stay at SF 0.01 and that their s
 
 The user decided on 2026-12-15, planning V5 (TPC-H Q5), that sharing across a merged index's views must not be blocked by a difference in needed columns. Views that compute the same thing share it, carrying the union of their columns, as native's index sharing already does. The rule, the reader match, an example, and the counters are in [view-sharing.md](view-sharing.md).
 
-It replaces the 2026-12-14 decision that each view runs its own pipeline (V10 now shares V3's chain) and extends [the native structure stays](#2026-12-08-the-native-structure-stays) (2026-12-08) across views. Also decided: a shared reader's counters are reported once under its views, and only `requests_by_view` is split, by consumer source (the chain's is `V3+V10`, later `V3+V10+V5`).
+It replaces the 2026-12-14 decision that each view runs its own pipeline (V10 now shares V3's chain) and extends [the native structure stays](#2026-12-08-the-native-structure-stays) (2026-12-08) across views. Also decided: a shared reader's counters are reported once under its views, and only `requests_by_view` is split, by consumer source (the chain's is `V3+V10`, later `V3+V10+V5`). Since 2026-12-19 the split is `sources`, which also gives each source's own `entries_filtered` ([col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-19-the-report-gives-each-sources-counts-the-manifest-checks-coverage)).
 
 ### 2026-12-18: Readers come in classes
 
