@@ -11,7 +11,7 @@ This experiment maintains Q14's view `V14 = Part ⋈ Lineitem` on `partkey`, Q19
 | Reconstructed view circuit, hand-written: one join per view; three `add_input_stream` handles (`TrieInputs`) take `ΔP`, `ΔPS` and `ΔL` from `MipViews::collect`; `build` registers each view in a catalog as the generated circuit does; no `ERROR_VIEW` | `q14-trie-view-circuit/` |
 | `Pipeline`: both circuits in one runtime, base first; `transact` runs a change and returns the net delta; `view_output` reads the views' changes and the views | `src/pipeline.rs` |
 | `ManualIndex` (the index's owner thread on the runtime's buffer cache: snapshot, append, background-merge state, and save and restore into a checkpoint) and `index_rows` (the net delta folded row by row) | `src/index.rs` |
-| Rows, `Change`, `ViewRows`, and `Reference` (the tests' oracle by primary key, with its own copy of V19's predicates) | `src/data.rs` |
+| Rows, `Change`, `ViewRows`, and `Reference` (the tests' oracle by primary key, with its own copy of V19's predicate) | `src/data.rs` |
 | The build's views (`View`, `built`) | `src/views.rs` |
 | Tests and the transcript | `src/verification.rs` |
 | Driver: the command line (`Config`), loading, and the refreshes, each timed and checked against `Reference` unless `--no-verify`; the load program (`--write-image`) and the refresh program (`--from-image`); the JSON report (`--report`), and beside it both circuits' profile graphs (`<report>.base.graph.json`, `<report>.view.graph.json`); `main.rs` only adds the allocator | `src/driver.rs`, `src/main.rs` |
