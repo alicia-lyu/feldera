@@ -8,8 +8,8 @@ use crate::{
         consolidated, delta, difference, evaluate, evaluate_v17, evaluate_v20, join, join_supplies,
         line, line_by, line_of, line_row, lines_of, part, part_in, part_row, parts_of, partsupp,
         run, small_line, source, summed, supplies_of, supply_row, supply_view_row, tuples,
-        v14_keeps, v19_keeps, v19_keeps_line, view_row, SmallLineRow, SourceRow,
-        SupplyViewRow, ViewRow,
+        v14_keeps, v19_keeps, v19_keeps_line, view_row, SmallLineRow, SourceRow, SupplyViewRow,
+        ViewRow,
     },
 };
 use dbsp::{

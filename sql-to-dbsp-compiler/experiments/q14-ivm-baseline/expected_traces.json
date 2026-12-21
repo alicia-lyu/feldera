@@ -111,7 +111,7 @@
           "role": "V14, V17, V19 and V20 P: Part by p_partkey with the four views' columns, read by the line delta (P+ from dL and from sigma(dL)) and the supply delta (P+ from dPS); V19 filters no part, so the compiler shares one trace",
           "found_by": {
             "circuit": 1,
-            "descriptor": "part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name]"
+            "descriptor": "part[key=p_partkey; value=p_type,p_brand,p_container,p_size,p_name]"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part",
@@ -202,7 +202,7 @@
           "role": "V17 LP = L join P, by partkey, read by the average's delta (LP+ from dAvg)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Plus@join(map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_type,p_brand,p_container,p_name])"
+            "descriptor": "Plus@join(map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_type,p_brand,p_container,p_size,p_name])"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem JOIN part ON p_partkey = l_partkey",
