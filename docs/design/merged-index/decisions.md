@@ -755,7 +755,7 @@ Asked for with Q16 and Q2, as a change of its own. Q9 is the last of the queries
 
 ### 2026-12-21: MI_P's views agree with SQLite on dbgen's data
 
-dbgen was installed on the author's machine on 2026-12-21, so the correctness part of the small-scale check (the rule of 2026-12-14) ran on dbgen's files for all seven views, at commit `ec546874b`. It is tpch-kit's dbgen, built at `~/Local/tpch-kit/dbgen`, the default `DBGEN_DIR` of `col-ivm/view_check.sh`.
+dbgen was installed on the author's machine on 2026-12-21, so the correctness part of the small-scale check (the rule of 2026-12-14) ran on dbgen's files for all seven views, at commit `ec546874b`. It ran again the same day at `9d602e5d1`, once V19, V9 and V17 followed the workbook, with the same result. It is tpch-kit's dbgen, built at `~/Local/tpch-kit/dbgen`, the default `DBGEN_DIR` of `col-ivm/view_check.sh`.
 
 - **The data.** Scale factor 0.01: 2,000 parts, 8,000 supplies, 100 suppliers, 15,000 orders, and 60,175 line items. Two refresh lists, each with two pairs of RF1 and RF2. One is the clustered list of `prepare_inputs.py --pairs 2`, with 10 orders in each refresh. The other is heavier, made from dbgen's update sets 2 to 41: each RF1 inserts 200 orders with about 800 line items, and each RF2 deletes 200 base orders spread over the key range.
 - **The runs.** In each mode and with each list: a verified run, which checks the load and every refresh transaction against the Rust reference, and a refresh run from an image. Every view's row count after the load and after each refresh equals SQLite's over the same files.

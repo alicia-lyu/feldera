@@ -153,6 +153,34 @@ fn a_worked_transaction_reads_each_join_at_its_own_node() {
     }
 }
 
+/// `J₁⁻` weighs each line by its own weight times its supply's, as a join of
+/// Z-sets does: `Old` may hold any weight (general deltas, 2026-11-10). Here
+/// two runs each insert part 1's supply, and one inserts its line three times;
+/// `ΔP` renames the part, so `J₁⁻` reads it.
+#[test]
+fn a_costed_line_before_carries_the_product_of_the_weights() {
+    let state = MipViews::new(V9_ONLY);
+    let old = vec![
+        vec![
+            part(1, "A", 1),
+            partsupp_at(1, 10, 100, 1),
+            line((1, 10, 100, 1), 1_000, 3),
+        ],
+        vec![partsupp_at(1, 10, 100, 1)],
+    ];
+    let dlt = vec![part(1, "A", -1), part(1, "AA", 1)];
+    state.publish(source(old), run(dlt)).unwrap();
+    state.collect(Pass::Seek).unwrap();
+    let published = state.published().unwrap();
+    let readers = published.collected().unwrap().q9();
+    let costed: Vec<_> = tuples(&readers.costed_before.partner())
+        .into_iter()
+        .map(|(part, line, weight)| ((part.0, line.0, line.1, line.6), weight))
+        .collect();
+    assert_eq!(costed, [((1, 10, 100, Cost::new(100, 2).unwrap()), 6)]);
+    state.finish().unwrap();
+}
+
 #[test]
 fn a_key_outside_the_requests_is_a_broken_contract() {
     let state = MipViews::new(V9_ONLY);
