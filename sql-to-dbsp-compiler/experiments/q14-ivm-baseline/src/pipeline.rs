@@ -341,6 +341,15 @@ impl Pipeline {
         self.evict_base = evict;
     }
 
+    /// The profile graphs of the base circuit and the view circuit, as JSON
+    /// (the one worker's): every operator and trace, with its persistent id
+    /// and its region, as Q3's driver writes them for the trace inventory.
+    pub fn profile_graphs(&mut self) -> Result<(String, String)> {
+        let base = self.base.graph_profile()?.worker_graphs[0].to_json();
+        let view = self.view.graph_profile()?.worker_graphs[0].to_json();
+        Ok((base, view))
+    }
+
     /// DBSP's memory pressure level now.
     pub fn memory_pressure(&self) -> MemoryPressure {
         self.base.runtime().current_memory_pressure()

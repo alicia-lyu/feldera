@@ -16,11 +16,14 @@ Two steps, each its own command:
   The window starts with an empty buffer cache. The copy is deleted after the run.
 
 The runner must sit in a cgroup that shares a user-writable ancestor with the run cgroups (see
-``CLAUDE.md``, "Measuring from images"). Linux only.
+``CLAUDE.md``, "Measuring from images"). Linux only, except ``run --smoke``: no cgroup, no
+page-cache eviction and no ``/usr/bin/time``, so that the small-scale check can run a pilot on a
+Mac. A smoke run never qualifies, and its timings mean nothing.
 """
 import argparse
 import json
 import os
+import platform
 import shutil
 import statistics
 import subprocess
@@ -155,48 +158,58 @@ def run_one(args, images: dict, mode: str, name: str, out: Path) -> dict:
     copy = args.storage / "runs" / out.name / name
     copy.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["cp", "-a", str(args.storage / "images" / mode), str(copy)], check=True)
-    inputs = [Path(path) for path in images["inputs"].values()] + [args.refresh_list.parent]
-    evicted = evict_from_page_cache(inputs + [copy])
-
-    cgroup = Cgroup(args.cgroup_root, f"{out.name}-{name}", args.memory_max)
-    command = ["/usr/bin/time", "-f", "peak_rss_kb=%M wall_s=%e", "-o", str(run_dir / "time.txt"),
-               images["drivers"][mode], "--from-image", str(copy),
-               "--refresh-list", str(args.refresh_list), "--report", str(run_dir / "report.json"),
-               "--memory-target-bytes", str(args.memory_target_bytes), "--no-verify",
-               "--session-pass", "seek", *storage_flags(args)]
-    sampler = Sampler(cgroup)
-    sampler.start()
-    with open(run_dir / "stdout.txt", "w") as log:
-        status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
-                                preexec_fn=cgroup.enter).returncode
-    sampler.done.set()
-    sampler.join()
-    record = {
-        "name": name, "mode": mode, "status": status,
-        "cgroup": {"path": str(cgroup.path), "memory_max": args.memory_max, "swap_max": 0,
-                   "sampled_peak_memory_current": sampler.peak,
-                   "events": cgroup.read("memory.events"),
-                   "stat": {key: int(value) for key, value in cgroup.read("memory.stat").items()
-                            if key in ("anon", "file", "pgscan", "pgsteal", "pgmajfault",
-                                       "workingset_refault_file")}},
-        "inputs_evicted": evicted,
-        "image_bytes": images["images"][mode]["size_bytes"],
-    }
-    record["qualifying"] = (status == 0 and evicted["evicted"]
-                            and record["image_bytes"] > args.memory_max)
-    cgroup.remove()
+    driver = [images["drivers"][mode], "--from-image", str(copy),
+              "--refresh-list", str(args.refresh_list), "--report", str(run_dir / "report.json"),
+              "--memory-target-bytes", str(args.memory_target_bytes), "--no-verify",
+              "--session-pass", "seek", *storage_flags(args)]
+    record = {"name": name, "mode": mode, "image_bytes": images["images"][mode]["size_bytes"]}
+    if args.smoke:
+        with open(run_dir / "stdout.txt", "w") as log:
+            status = subprocess.run(driver, stdout=log, stderr=subprocess.STDOUT).returncode
+        record.update(status=status, smoke=True, cgroup=None,
+                      inputs_evicted={"evicted": False, "reason": "a smoke run evicts nothing"},
+                      qualifying=False)
+        evidence = "smoke: no cgroup, no eviction"
+    else:
+        inputs = [Path(path) for path in images["inputs"].values()] + [args.refresh_list.parent]
+        evicted = evict_from_page_cache(inputs + [copy])
+        cgroup = Cgroup(args.cgroup_root, f"{out.name}-{name}", args.memory_max)
+        command = ["/usr/bin/time", "-f", "peak_rss_kb=%M wall_s=%e", "-o",
+                   str(run_dir / "time.txt"), *driver]
+        sampler = Sampler(cgroup)
+        sampler.start()
+        with open(run_dir / "stdout.txt", "w") as log:
+            status = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
+                                    preexec_fn=cgroup.enter).returncode
+        sampler.done.set()
+        sampler.join()
+        record.update(
+            status=status,
+            cgroup={"path": str(cgroup.path), "memory_max": args.memory_max, "swap_max": 0,
+                    "sampled_peak_memory_current": sampler.peak,
+                    "events": cgroup.read("memory.events"),
+                    "stat": {key: int(value) for key, value in cgroup.read("memory.stat").items()
+                             if key in ("anon", "file", "pgscan", "pgsteal", "pgmajfault",
+                                        "workingset_refault_file")}},
+            inputs_evicted=evicted)
+        record["qualifying"] = (status == 0 and evicted["evicted"]
+                                and record["image_bytes"] > args.memory_max)
+        cgroup.remove()
+        evidence = (f"cgroup_peak={sampler.peak / MIB:.0f}MiB "
+                    f"oom={record['cgroup']['events'].get('oom_kill')} "
+                    f"{(run_dir / 'time.txt').read_text().strip()}")
     if status == 0:
         shutil.rmtree(copy)
     (run_dir / "run.json").write_text(json.dumps(record, indent=2))
-    print(f"{name}: status={status} qualifying={record['qualifying']} "
-          f"cgroup_peak={sampler.peak / MIB:.0f}MiB oom={record['cgroup']['events'].get('oom_kill')} "
-          f"{(run_dir / 'time.txt').read_text().strip()}", flush=True)
+    print(f"{name}: status={status} qualifying={record['qualifying']} {evidence}", flush=True)
     if status != 0:
         sys.exit(f"{name} failed; its copy is kept at {copy}")
     return record
 
 
 def run(args) -> None:
+    if not args.smoke and platform.system() != "Linux":
+        sys.exit("a measured run needs Linux's cgroups; pass --smoke for a pilot that measures nothing")
     images = json.loads((args.storage / "images" / "images.json").read_text())
     out = args.out / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out.mkdir(parents=True)
@@ -222,12 +235,13 @@ def summarize(out: Path) -> None:
     for mode, runs in by_mode.items():
         print(f"== {mode}: {len(runs)} runs")
         for record, report in runs:
+            cgroup = (f"cgroup_peak={record['cgroup']['sampled_peak_memory_current'] / MIB:.0f}MiB "
+                      f"pgmajfault={record['cgroup']['stat'].get('pgmajfault')} "
+                      if record["cgroup"] else "smoke ")
             print(f"  {record['name']}: qualifying={record['qualifying']} "
                   f"restore={report['image']['restore_ms']:.0f}ms "
                   f"window_peak_rss={(report['window_peak_rss_bytes'] or 0) / MIB:.0f}MiB "
-                  f"cgroup_peak={record['cgroup']['sampled_peak_memory_current'] / MIB:.0f}MiB "
-                  f"pgmajfault={record['cgroup']['stat'].get('pgmajfault')} "
-                  f"pressure_end={report['refreshes'][-1]['memory_pressure']['after']}")
+                  f"{cgroup}pressure_end={report['refreshes'][-1]['memory_pressure']['after']}")
         for index, refresh in enumerate(runs[0][1]["refreshes"]):
             def median(field):
                 return statistics.median(r["refreshes"][index][field] for _, r in runs)
@@ -266,6 +280,9 @@ def main() -> None:
     run_command.add_argument("--cgroup-root", type=Path, default=Path("/sys/fs/cgroup/q14"))
     run_command.add_argument("--memory-max", type=int, default=GIB)
     run_command.add_argument("--memory-target-bytes", type=int, default=512 * MIB)
+    run_command.add_argument("--smoke", action="store_true",
+                             help="no cgroup, eviction or /usr/bin/time (any platform); the runs "
+                                  "never qualify, and the small-scale check's pilot uses it")
     summary = commands.add_parser("summarize")
     summary.add_argument("out", type=Path)
     summary.set_defaults(func=lambda args: summarize(args.out))
