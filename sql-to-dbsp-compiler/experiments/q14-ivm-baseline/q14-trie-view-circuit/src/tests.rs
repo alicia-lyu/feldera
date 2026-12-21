@@ -14,7 +14,7 @@ use dbsp::{
         SpineSnapshot,
     },
     typed_batch::BatchReader,
-    utils::{Tup4, Tup7, Tup8},
+    utils::{Tup4, Tup7, Tup9},
     DBData, DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
 use feldera_sqllib::{Date, SqlDecimal};
@@ -131,8 +131,8 @@ fn brute_force_v20(state: &State) -> BTreeMap<V20Tuple, i64> {
     v20
 }
 
-/// Every view of `state` by nested loops. The tests' rows fail V19's predicates
-/// only by their size (a `MED BAG` above 10) or their ship mode.
+/// Every view of `state` by nested loops. The tests' rows fail V19's predicate
+/// only by their ship mode; a part's size and container are columns of V19.
 fn brute_force_views(state: &State) -> Views {
     let (mut v14, mut v19, v20) = (BTreeMap::new(), BTreeMap::new(), brute_force_v20(state));
     for ((line_key, line_payload), line_weight) in state {
@@ -162,11 +162,12 @@ fn brute_force_views(state: &State) -> Views {
                 lp.l_shipdate,
             );
             *v14.entry(row).or_default() += weight;
-            if pp.p_size <= 10 && lp.l_shipmode.str() == "AIR" {
-                let row = Tup8::new(
+            if lp.l_shipinstruct.str() == "DELIVER IN PERSON" && lp.l_shipmode.str() == "AIR" {
+                let row = Tup9::new(
                     p.partkey,
                     pp.p_brand.clone(),
                     pp.p_container.clone(),
+                    pp.p_size,
                     l.orderkey,
                     l.linenumber,
                     lp.l_quantity,
@@ -296,7 +297,7 @@ fn check_every_set_and_pass(states: &[State]) {
 /// with its line; part 6 changes only in Partsupp. Part 1's suppliers carry
 /// orderkeys out of order. Then an empty transaction, a part deleted while its
 /// line stays, and its return with a new type. Then a transaction that only
-/// V19's predicates see: part 1 grows past the largest size, and a line of part
+/// V19 sees: part 1 changes its size, a column of V19 alone, and a line of part
 /// 3 changes its ship mode. Last, one for V20: part 1 is renamed while one of its
 /// supplies goes and the other changes, and part 3 gets its first supply.
 #[test]
@@ -364,8 +365,8 @@ fn general_deltas_match_the_brute_force_join() {
     ]);
 }
 
-/// One random state of small tables: 4 parts (each absent or of 2 types, and
-/// within or past V19's largest size), their Partsupp rows over 2 suppliers, and
+/// One random state of small tables: 4 parts (each absent or of 2 types and 2
+/// sizes, a column of V19), their Partsupp rows over 2 suppliers, and
 /// 6 line items over them, by air or by truck. A line's
 /// primary key is not its index key, so moving it to another part or supplier
 /// deletes it at one key and inserts it at another.

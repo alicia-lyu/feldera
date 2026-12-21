@@ -12,7 +12,7 @@
 //! | Shared reader | Keeps | Sources (views: driving delta) |
 //! | --- | --- | --- |
 //! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V20: every row of `ΔPS` ([`SuppliesDriving`]) |
-//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14: every row of `ΔP` ([`PartsDriving`]); V19: the parts that pass σ ([`PassingParts`]) |
+//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14 and V19: every row of `ΔP` ([`PartsDriving`]) |
 //! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V20: every row of `ΔP` |
 //!
 //! Every request is a part group, so `P⁺` is a path read, and `L⁻` and `PS⁻` are
@@ -62,7 +62,7 @@ use crate::{
         PartsuppByPartkeyVector, SuppliesDriving, SupplyRow,
     },
     prefix_partkey,
-    q19::{PassingLines, PassingParts},
+    q19::PassingLines,
     Key, PartPartsuppLineitemDefinition as Definition, Payload,
     INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY,
     INDEX_ID_PART_BY_PARTKEY,
@@ -249,7 +249,7 @@ impl SharedReaders {
             supplies_before: Shared::new()?.add::<PartsDriving>(views, MipView::V20)?,
             lines_before: Shared::new()?
                 .add::<PartsDriving>(views, MipView::V14)?
-                .add::<PassingParts>(views, MipView::V19)?,
+                .add::<PartsDriving>(views, MipView::V19)?,
         })
     }
 
