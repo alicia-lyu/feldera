@@ -16,7 +16,10 @@ Usage: python3 trace_inventory.py --mode native|reconstructed --expected expecte
   loaded from (`--tables`): counts only, no view rows are computed by hand;
 - in reconstructed mode, any trace cluster inside the `trie_pipeline` region of the pilot's
   graph, or state outside it that the file does not list (Nation's and Region's integrals,
-  Supplier's trace, and `V5`'s stored `W`, the class `stored_w`).
+  Supplier's trace, and `V5`'s stored `W`, the class `stored_w`). A circuit built before its
+  experiment had a region (MI_P's, until Q16's view) says so with `"trie_pipeline_region": false`
+  in its mode's section; the graph must then have no such region, and every trace of the image is
+  still matched to the file.
 
 How an entry finds its trace in the pilot's graph (`--runs`, the `runs/` directory of
 `measure.py --images`): by what writes it, never by its size. When two traces of the graph are
@@ -191,11 +194,37 @@ class GeneratedCircuit:
             arguments.append(current.strip())
         return arguments
 
-    def _columns_of(self, table: str, arguments: list[str]) -> str:
+    @staticmethod
+    def _field(argument: str) -> int | None:
+        """The index of a closure argument that is a bare field of its row, `(*p0).3`."""
+        match = re.fullmatch(r"\(\*p0\)\.(\d+)(?:\.clone\(\))?", argument)
+        return int(match.group(1)) if match else None
+
+    def stream_columns(self, stream: str) -> dict[int, str] | None:
+        """The column of each field of `stream`'s rows: an input's table columns, or, through a
+        `map` that only picks fields (MI_P's native circuit projects Lineitem to the columns of
+        the views that read it before indexing it), the picked columns. None for anything else."""
+        if stream in self.table_of:
+            return self.columns[self.table_of[stream]]
+        text = self._text(stream)
+        mapped = re.search(r"=\s*(s\d+)\s*\.\s*map\s*\(", text)
+        if mapped is None:
+            return None
+        source = self.stream_columns(mapped.group(1))
+        body = text[mapped.end():]
+        row = re.search(r"Tup\d+::new\(", body)
+        if source is None or row is None:
+            return None
+        fields = [self._field(argument) for argument in self._arguments(body, row.end() - 1)]
+        if any(field is None for field in fields):
+            return None
+        return {number: source.get(field, "?") for number, field in enumerate(fields)}
+
+    def _columns_of(self, columns: dict[int, str], arguments: list[str]) -> str:
         names = []
         for argument in arguments:
-            match = re.fullmatch(r"\(\*p0\)\.(\d+)(?:\.clone\(\))?", argument)
-            names.append(self.columns[table].get(int(match.group(1)), "?") if match else "?")
+            field = self._field(argument)
+            names.append(columns.get(field, "?") if field is not None else "?")
         return ",".join(names)
 
     def describe(self, stream: str) -> str:
@@ -205,11 +234,11 @@ class GeneratedCircuit:
         index = re.search(r"=\s*(s\d+)\s*\.\s*(map_index|flat_map_index)\s*\(", text)
         if index:
             source = self.describe(index.group(1))
-            table = self.table_of.get(index.group(1))
+            columns = self.stream_columns(index.group(1))
             body = text[index.end():]
             key = re.search(r"Tup\d+::new\(", body)
             value = re.search(r"Tup\d+::new\(", body[key.end():]) if key else None
-            if table is None or key is None:
+            if columns is None or key is None:
                 raise ValueError(f"cannot read the closure of {stream}: {text[:200]}")
             key_arguments = self._arguments(body, key.end() - 1)
             if value is not None:
@@ -219,8 +248,8 @@ class GeneratedCircuit:
             else:
                 raise ValueError(f"cannot read the value of {stream}: {text[:200]}")
             where = "where; " if index.group(2) == "flat_map_index" else ""
-            return (f"{source}[{where}key={self._columns_of(table, key_arguments)}; "
-                    f"value={self._columns_of(table, value_arguments)}]")
+            return (f"{source}[{where}key={self._columns_of(columns, key_arguments)}; "
+                    f"value={self._columns_of(columns, value_arguments)}]")
         joined = re.search(r"=\s*(s\d+)\s*\.\s*(join_index_balanced|join_balanced)\s*\(\s*&(s\d+)",
                            text)
         if joined:
@@ -514,7 +543,12 @@ def describe_found_by(trace_id: str, graphs: dict[int, image_space.Graph],
 def check_region(mode: str, expected: dict[str, Any], graph: image_space.Graph,
                  result: Result) -> None:
     """Reconstructed mode: nothing inside the region, and outside it only the state the file
-    lists, by cluster name and count."""
+    lists, by cluster name and count; or, where the file says the circuit has no region, no
+    region at all."""
+    if not expected["modes"][mode].get("trie_pipeline_region", True):
+        if any(cluster_name(label) == REGION for label in graph.labels.values()):
+            result.problems.append(f"the graph has a {REGION} region, but the file says it has none")
+        return
     inside, outside = state_by_region(graph)
     if inside:
         result.problems.append(f"state inside {REGION}: {inside}")
