@@ -1,5 +1,5 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V14, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
+  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V14, V17, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
   "tables": {
     "part": [
       "p_partkey",
@@ -101,15 +101,16 @@
           }
         },
         {
-          "name": "v14_v20_part_by_partkey",
+          "name": "v14_v17_v20_part_by_partkey",
           "views": [
             "V14",
+            "V17",
             "V20"
           ],
-          "role": "V14 and V20 P: Part by p_partkey with both views' columns (p_type, p_name), read by the line delta (P+ from dL) and the supply delta (P+ from dPS)",
+          "role": "V14, V17 and V20 P: Part by p_partkey with the three views' columns, read by the line delta (P+ from dL) and the supply delta (P+ from dPS)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "part[key=p_partkey; value=p_type,p_name]"
+            "descriptor": "part[key=p_partkey; value=p_type,p_brand,p_container,p_name]"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part",
@@ -117,14 +118,15 @@
           }
         },
         {
-          "name": "v14_lineitem_by_partkey",
+          "name": "v14_v17_lineitem_by_partkey",
           "views": [
-            "V14"
+            "V14",
+            "V17"
           ],
-          "role": "V14 L: Lineitem projected to the columns of V14 and V19, by l_partkey with V14's columns, read by the part delta (L- from dP)",
+          "role": "V14 and V17 L: Lineitem projected to the columns of V14, V17 and V19, by l_partkey with the two views' columns, read by the part delta (L- from dP)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate]"
+            "descriptor": "map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity]"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
@@ -177,6 +179,51 @@
           }
         },
         {
+          "name": "v17_aggregate_input",
+          "views": [
+            "V17"
+          ],
+          "role": "V17 aggregate's input integral: each part's sum and count of l_quantity, as the weight of a key-only row",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Weigh(map(lineitem)[key=l_partkey; value=l_quantity])"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
+            "values": null
+          }
+        },
+        {
+          "name": "v17_average",
+          "views": [
+            "V17"
+          ],
+          "role": "V17 the upsert's output: each part's average quantity, which the join with L join P reads",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Upsert(AggregateIncremental(Weigh(map(lineitem)[key=l_partkey; value=l_quantity])))"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
+            "values": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem"
+          }
+        },
+        {
+          "name": "v17_lp",
+          "views": [
+            "V17"
+          ],
+          "role": "V17 LP = L join P, by partkey, read by the average's delta (LP+ from dAvg)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_type,p_brand,p_container,p_name])"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem JOIN part ON p_partkey = l_partkey",
+            "values": "SELECT COUNT(*) FROM lineitem JOIN part ON p_partkey = l_partkey"
+          }
+        },
+        {
           "name": "view_v14",
           "views": [
             "V14"
@@ -218,6 +265,21 @@
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v17",
+          "views": [
+            "V17"
+          ],
+          "role": "the materialized view V17's integral (SQLite counts it with the average taken per part first and both sides times five, since its decimals are floats and 0.2 * 15 is above 3)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v17"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey JOIN (SELECT l_partkey AS a_partkey, AVG(CAST(l_quantity AS REAL)) AS a_average FROM lineitem GROUP BY l_partkey) ON a_partkey = l_partkey WHERE 5 * CAST(l_quantity AS REAL) < a_average",
             "values": null
           }
         }
@@ -280,6 +342,7 @@
           "name": "merged_index",
           "views": [
             "V14",
+            "V17",
             "V19",
             "V20"
           ],
@@ -334,6 +397,21 @@
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v17",
+          "views": [
+            "V17"
+          ],
+          "role": "the materialized view V17's integral (SQLite counts it with the average taken per part first and both sides times five, since its decimals are floats and 0.2 * 15 is above 3)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v17"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey JOIN (SELECT l_partkey AS a_partkey, AVG(CAST(l_quantity AS REAL)) AS a_average FROM lineitem GROUP BY l_partkey) ON a_partkey = l_partkey WHERE 5 * CAST(l_quantity AS REAL) < a_average",
             "values": null
           }
         }
