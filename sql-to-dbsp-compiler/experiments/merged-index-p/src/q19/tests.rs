@@ -4,36 +4,10 @@ use super::*;
 use crate::{
     mip_views::{MipView, ViewSet},
     test_support::{
-        line, line_by, line_row, part, part_in, part_row, partsupp, run, source, tuples,
-        v19_keeps_line, v19_keeps_part, SourceRow,
+        line, line_by, line_row, part, part_in, partsupp, run, source, tuples, v19_keeps_line,
+        SourceRow,
     },
 };
-
-const CONTAINERS: [&str; 5] = ["SM", "MED", "LG", "JUMBO", "WRAP"];
-const KINDS: [&str; 8] = ["CASE", "BOX", "BAG", "JAR", "PKG", "PACK", "CAN", "DRUM"];
-
-/// Every container that dbgen writes, at every size it writes and just outside,
-/// against the predicate written a second way.
-#[test]
-fn the_part_predicate_is_the_union_of_the_arms() {
-    let mut passing = 0;
-    for container in CONTAINERS {
-        for kind in KINDS {
-            let name: &'static str = format!("{container} {kind}").leak();
-            for size in 0..=51 {
-                let (_, columns, _) = part_row(part_in(1, "T", (name, size), 1));
-                assert_eq!(
-                    passes_part_predicate(&columns),
-                    v19_keeps_part(&columns),
-                    "{name} of size {size}"
-                );
-                passing += usize::from(passes_part_predicate(&columns));
-            }
-        }
-    }
-    // Four containers in each arm, of 5, 10 and 15 sizes.
-    assert_eq!(passing, 4 * (5 + 10 + 15));
-}
 
 #[test]
 fn the_line_predicate_needs_the_instruction_and_an_air_mode() {
@@ -69,8 +43,9 @@ const JUMBO: (&str, i32) = ("JUMBO PKG", 3);
 const BY_TRUCK: (&str, &str) = ("DELIVER IN PERSON", "TRUCK");
 const BY_REGULAR_AIR: (&str, &str) = ("DELIVER IN PERSON", "AIR REG");
 
-/// Parts 1 (passes) with a passing and a failing line, 2 and 3 (fail), 4
-/// (passes), each with a passing line.
+/// Parts 1 (of the first arm) with a passing and a failing line, 2 and 3 (of
+/// no arm), and 4 (of the third arm), each with a passing line. V19 keeps every
+/// part's passing lines: the arms are the residual query's.
 fn old() -> Vec<SourceRow> {
     vec![
         part(1, "A", 1),
@@ -85,9 +60,9 @@ fn old() -> Vec<SourceRow> {
     ]
 }
 
-/// Part 2 enters the view, part 4 leaves it, and part 3 changes outside it.
-/// Part 1 gains a line outside the view, and its line 101 enters. Part 5's
-/// supply changes alone.
+/// Part 2 moves into an arm, part 4 out of its arm, and part 3 changes its
+/// type. Part 1 gains a line outside the view, and its line 101 enters. Part
+/// 5's supply changes alone.
 fn dlt() -> Vec<SourceRow> {
     vec![
         line_by((1, 10, 101, 1), 1_100, BY_TRUCK, -1),
@@ -104,22 +79,23 @@ fn dlt() -> Vec<SourceRow> {
     ]
 }
 
-/// V19 alone requests only for the driving rows that pass: a part whose old or
-/// new row passes, and a line likewise. Beside V14, the readers keep the union,
-/// and each view's source counts stay its own.
+/// V19 requests `P⁺` only for the lines of `ΔL` that pass, and `L⁻` for every
+/// part of `ΔP`, as V14 does, since the part's columns are the residual query's
+/// to test. Beside V14, the readers keep the union, and each view's source
+/// counts stay its own.
 #[test]
-fn the_sources_request_only_for_rows_that_pass() {
+fn v19_requests_the_parts_of_passing_lines_and_every_changed_part() {
     let requests = |requests, entries_filtered| SourceCounts {
         requests,
         entries_filtered,
     };
-    // Lines 105 and 106 fail, so part 3 is not requested of `P⁺`; part 3 fails
-    // before and after, so it is not requested of `L⁻`.
-    let v19 = [requests(1, 2), requests(2, 1)];
+    // Lines 105 and 106 fail, so part 3 is not requested of `P⁺`; every
+    // changed part is requested of `L⁻`.
+    let v19 = [requests(1, 2), requests(3, 0)];
     let v14 = [requests(2, 0), requests(3, 0)];
     let v19_only = ViewSet::NONE.with(MipView::V19, true);
     for (views, sources, kept_parts, kept_lines) in [
-        (v19_only, vec![("V19", v19)], vec![1], vec![2, 4]),
+        (v19_only, vec![("V19", v19)], vec![1], vec![2, 3, 4]),
         (
             ViewSet::ALL,
             vec![("V14", v14), ("V19", v19)],

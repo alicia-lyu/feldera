@@ -908,8 +908,11 @@ mod tests {
         Ok(())
     }
 
+    /// A line item of `part`, delivered in person. Only part 1's are shipped by
+    /// air, so only they pass V19's predicate.
     fn line(order: i64, number: i32, part: i64) -> String {
-        format!("{order}|{part}|10|{number}|1|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|AIR|c|\n")
+        let mode = if part == 1 { "AIR" } else { "TRUCK" };
+        format!("{order}|{part}|10|{number}|1|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|{mode}|c|\n")
     }
 
     fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
@@ -918,8 +921,8 @@ mod tests {
         path
     }
 
-    /// Three parts (part 12 has no line items; only part 1 passes V19's
-    /// predicate) and four orders; RF1 adds order 5, with a line item each of
+    /// Three parts (part 12 has no line items; only part 1's line items pass
+    /// V19's predicate) and four orders; RF1 adds order 5, with a line item each of
     /// parts 1 and 2 and of absent part 9; RF2 deletes orders 1 and 5 and absent
     /// order 7. Loading takes three transactions. The run is verified,
     /// file-backed, and writes its report into `directory`.

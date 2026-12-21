@@ -7,7 +7,7 @@ use crate::{
     test_support::{
         consolidated, delta, difference, evaluate, join, line, line_by, line_row, lines_of, part,
         part_in, part_row, parts_of, partsupp, run, source, summed, tuples, v14_keeps, v19_keeps,
-        v19_keeps_line, v19_keeps_part, view_row, SourceRow, ViewRow,
+        v19_keeps_line, view_row, SourceRow, ViewRow,
     },
 };
 use dbsp::{
@@ -339,7 +339,7 @@ fn check_readers(
                 ),
                 MipView::V19 => (
                     partkeys(&delta_lines, v19_keeps_line),
-                    partkeys(&delta_parts, v19_keeps_part),
+                    partkeys(&delta_parts, |_| true),
                 ),
             };
             prop_assert_eq!(
@@ -567,9 +567,10 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
 
 /// The load, then the worked transaction, then one that deletes part 1 while
 /// its line items stay (they join nothing until the part returns), then its
-/// return with a new type and a new line. Then part 1 leaves V19 by its size
-/// while one of its lines leaves by its ship mode; and it returns by a
-/// container of another arm, with that line still out.
+/// return with a new type and a new line. Then part 1 changes its size while
+/// one of its lines leaves V19 by its ship mode; and it changes its container,
+/// with that line still out. V19 keeps the part's size and container, so each
+/// change of the part changes V19's rows of its passing lines.
 #[test]
 fn the_joins_emit_the_changes_of_both_views_over_transactions() {
     let by_truck = ("DELIVER IN PERSON", "TRUCK");

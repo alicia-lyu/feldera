@@ -10,7 +10,7 @@
 //! | Shared reader | Keeps | Sources (view: driving delta) |
 //! | --- | --- | --- |
 //! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`](crate::q19::PassingLines)) |
-//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14: every part of `ΔP` ([`PartsDriving`]); V19: the parts that pass σ ([`PassingParts`](crate::q19::PassingParts)) |
+//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14: every part of `ΔP` ([`PartsDriving`]); V19: every part of `ΔP`, as V14's ([`PartsDriving`]) |
 //!
 //! Both requests are part groups, so `P⁺` is a path read and `L⁻` a range read
 //! of the group.
@@ -60,7 +60,7 @@ use crate::{
         MipDeltas, PartByPartkeyVector, PartColumns, PartNode, PartsDriving,
     },
     prefix_partkey,
-    q19::{PassingLines, PassingParts},
+    q19::PassingLines,
     Key, PartPartsuppLineitemDefinition as Definition, Payload,
     INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PART_BY_PARTKEY,
 };
@@ -202,7 +202,7 @@ impl SharedReaders {
                 ),
                 MipView::V19 => (
                     parts_after.add_source::<PassingLines>()?,
-                    lines_before.add_source::<PassingParts>()?,
+                    lines_before.add_source::<PartsDriving>()?,
                 ),
             };
             sources.push(ViewSources { view, parts, lines });

@@ -27,12 +27,12 @@ use crate::{
 /// A row of a run: a key, its payload, and a weight.
 pub(crate) type SourceRow = (Key, Payload, i64);
 
-/// A part's `p_container` and `p_size`, which V19's predicate tests.
+/// A part's `p_container` and `p_size`, which V19 keeps for the residual query.
 pub(crate) type Package = (&'static str, i32);
 /// A line item's `l_shipinstruct` and `l_shipmode`, which V19's predicate tests.
 pub(crate) type Shipping = (&'static str, &'static str);
 
-/// A package and a shipping that V19 keeps.
+/// A package of Q19's first arm, and a shipping that V19 keeps.
 pub(crate) const SMALL_BOX: Package = ("SM BOX", 5);
 pub(crate) const BY_AIR: Shipping = ("DELIVER IN PERSON", "AIR");
 
@@ -54,7 +54,7 @@ pub(crate) fn part_in(
     )
 }
 
-/// A part that V19 keeps.
+/// A part of Q19's first arm.
 pub(crate) fn part(partkey: i64, part_type: &str, weight: i64) -> SourceRow {
     part_in(partkey, part_type, SMALL_BOX, weight)
 }
@@ -268,10 +268,11 @@ pub(crate) fn v14_keeps(_line: &LineRow, _part: &PartColumns) -> bool {
     true
 }
 
-/// V19's constant predicates, written apart from the library's
-/// ([`crate::q19`]).
-pub(crate) fn v19_keeps(line: &LineRow, part: &PartColumns) -> bool {
-    v19_keeps_line(line) && v19_keeps_part(part)
+/// V19's constant predicate, written apart from the library's
+/// ([`crate::q19`]). It tests the line alone: Q19's arms, with the part's
+/// container and size, move up to the residual query.
+pub(crate) fn v19_keeps(line: &LineRow, _part: &PartColumns) -> bool {
+    v19_keeps_line(line)
 }
 
 pub(crate) fn v19_keeps_line(line: &LineRow) -> bool {
@@ -279,16 +280,6 @@ pub(crate) fn v19_keeps_line(line: &LineRow) -> bool {
         (line.7.str(), line.8.str()),
         ("DELIVER IN PERSON", "AIR" | "AIR REG")
     )
-}
-
-pub(crate) fn v19_keeps_part(part: &PartColumns) -> bool {
-    let largest_size = match part.3.str().split_once(' ') {
-        Some(("SM", "CASE" | "BOX" | "PACK" | "PKG")) => 5,
-        Some(("MED", "BAG" | "BOX" | "PKG" | "PACK")) => 10,
-        Some(("LG", "CASE" | "BOX" | "PACK" | "PKG")) => 15,
-        _ => return false,
-    };
-    part.2 >= 1 && part.2 <= largest_size
 }
 
 /// `view`'s rows over a state.

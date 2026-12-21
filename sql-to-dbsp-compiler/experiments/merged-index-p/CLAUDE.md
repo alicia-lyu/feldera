@@ -47,27 +47,27 @@ Both views join `Part` and `Lineitem` on `partkey`, so both are maintained as `�
 | View | Definition | Left to the residual query |
 | --- | --- | --- |
 | `V14` | `L ⋈ P`, every row | the month of `l_shipdate` |
-| `V19` | `σ(L) ⋈ σ(P)`: the ship modes and the ship instruction on `L`; the union of the three arms' (containers, largest `p_size`) on `P` | `p_brand` and the range of `l_quantity`, per arm; `p_container` tells the arms apart |
+| `V19` | `σ(L) ⋈ P`: the ship modes and the ship instruction on `L`, the tests that all three arms share | Q19's whole `OR`: per arm, `p_brand`, the containers, the range of `p_size`, and the range of `l_quantity` |
 
-`V19` follows the rule that a predicate without a substitution parameter stays in the view ([decisions.md](../../../docs/design/merged-index/decisions.md), 2026-12-04). **Its definition has not been compared with the TPC-H workbook's** (see [decisions.md](../../../docs/design/merged-index/decisions.md#2026-12-20-q19-is-the-second-view-over-mi_p)).
+`V19` is the workbook's (`key_trie_merged_index_order`, Section 4.E.15): each arm of Q19's `OR` names substitution parameters, so the whole `OR` moves up, each arm's containers and sizes with it, and only the tests that all arms share stay ([decisions.md](../../../docs/design/merged-index/decisions.md#2026-12-20-q19-is-the-second-view-over-mi_p)).
 
 The views share two readers, both at depth 1, the part group ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)):
 
 | Shared reader | Keeps | V14's source | V19's source |
 | --- | --- | --- | --- |
 | `P⁺` (`PartsAfterPartner`, `After`) | the requested parts: `Old`'s row and `ΔP`'s rows | `LinesDriving`: every line of `ΔL` | `PassingLines`: the lines that pass σ |
-| `L⁻` (`LinesBeforePartner`, `Before`) | every line item of each requested part, no predicate applied | `PartsDriving`: every row of `ΔP` | `PassingParts`: the rows that pass σ |
+| `L⁻` (`LinesBeforePartner`, `Before`) | every line item of each requested part, no predicate applied | `PartsDriving`: every row of `ΔP` | `PartsDriving`, its own: every row of `ΔP` |
 
 - **One state.** `MipViews` (COL's `ColViews`) wraps DBSP's `TransactionViews`: `publish`, `collect(Pass)`, the partner reads `parts_after` and `lines_before`, `reader_counts`, and `finish`. It is made for a `ViewSet`; a view outside the set registers no source. `collect` returns the driving deltas.
 - **One pair of driving deltas** (`mip_deltas`), keyed by `partkey`, with the union of the views' columns: `PartColumns` and `LineRow`. `LineRow` starts with `l_suppkey`, `l_orderkey`, `l_linenumber`, so a part's lines arrive in value order (rule in the merged-index CLAUDE.md). A column that a further view adds goes last in both.
-- **V19's predicate is applied three times, as Q12's is on COL.** Each driving delta is filtered before the join, as the native plan filters both inputs. Each source requests only for rows that pass. The join's row function tests the partner row, which the reader keeps unfiltered.
+- **V19's predicate is applied three times, as Q12's is on COL.** `ΔL` is filtered before the join, as the native plan filters Lineitem. `PassingLines` requests only for the lines that pass. The join's row function tests the line, which `L⁻` keeps unfiltered.
 - **Groups.** A Partsupp-only change touches its part's group; the scan enters it and keeps nothing. A group that no source of `L⁻` requests is left after its first entry, since `P⁺` keeps only the part's row, which comes first: a refresh of line items alone reads one entry per touched part. A build with V19 alone still enters every touched group, even one that no source requests.
 
 **Adding a view.** A variant of `MipView`, its sources in `SharedReaders::new`, a module with its predicates and join, and its entries in the driver ([q14-ivm-baseline](../q14-ivm-baseline/CLAUDE.md#the-view-set)). A view that reads Partsupp adds a reader and `ΔPS`; a view that computes while routing brings COL's `ColQuery` hook here.
 
 `src/tests.rs`: golden key and payload bytes, record order, malformed keys, the trie and its constants (`check_against_trie`), prefix widths and ranges, payload validation, and batch consolidation.
 
-`src/mip_views/tests.rs`: a worked transaction (a type change, a deleted part, a part inserted with its line, a line moved to another part, a Partsupp-only change, two suppliers out of orderkey order) in both passes; the contract check; a proptest, over the view sets, of both readers, each view's requests, and each view's delta rule `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) − V(before)` against a brute force; and both joins in one circuit over six transactions. `src/q19/tests.rs`: both predicates over every value dbgen writes, and the requests of each view's sources, alone and together. `src/test_support.rs` holds the rows and the brute force; `src/placeholder.rs` the columns a test does not care about.
+`src/mip_views/tests.rs`: a worked transaction (a type change, a deleted part, a part inserted with its line, a line moved to another part, a Partsupp-only change, two suppliers out of orderkey order) in both passes; the contract check; a proptest, over the view sets, of both readers, each view's requests, and each view's delta rule `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) − V(before)` against a brute force; and both joins in one circuit over six transactions. `src/q19/tests.rs`: the line predicate over every value dbgen writes, and the requests of each view's sources, alone and together. `src/test_support.rs` holds the rows and the brute force; `src/placeholder.rs` the columns a test does not care about.
 
 `src/storage_tests.rs` sets both storage thresholds to zero, so every run is a file. It keeps what is particular to MI_P; the scale test of DBSP's storage is COL's.
 

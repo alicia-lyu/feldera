@@ -64,14 +64,14 @@ The chain's `C⁺` and `O⁻`, V4's `N⁺` and `D⁻`, and V18's `S⁺` and `Q�
 
 ### MI_P's shared readers
 
-V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both readers. V19's constant predicates are its sources' filters and its join's residual test, as V12's are on COL. Code: `merged_index_p::mip_views`.
+V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both readers. V19's constant predicate, on Lineitem alone, is its `P⁺` source's filter and its join's residual test, as V12's is on COL. Code: `merged_index_p::mip_views`.
 
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
 | `P⁺` | Part, `After`, 1 | V14: a stream source on `ΔL`, every line. V19: a stream source on `ΔL` with Q19's line predicate. |
-| `L⁻` | Lineitem, `Before`, 1 | V14: a stream source on `ΔP`, every row. V19: a stream source on `ΔP` with Q19's part predicate. |
+| `L⁻` | Lineitem, `Before`, 1 | V14 and V19: each a stream source on `ΔP`, every row. |
 
-Native does not share here: the compiler pushes V19's predicates below the join, so V19 has two filtered traces beside V14's two.
+Native shares Part: V19 filters no part, so the compiler keeps one trace of Part for both views, with both views' columns. It pushes V19's line predicate below the join, so V19 has a filtered trace of Lineitem beside V14's.
 
 ### V5 shares V3's every-line source
 
