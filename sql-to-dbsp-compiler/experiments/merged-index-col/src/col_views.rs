@@ -61,17 +61,21 @@ pub enum ColView {
     V10,
     V5,
     V18,
+    V7,
+    V8,
 }
 
 impl ColView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [ColView; 6] = [
+    pub const ALL: [ColView; 8] = [
         ColView::V3,
         ColView::V12,
         ColView::V4,
         ColView::V10,
         ColView::V5,
         ColView::V18,
+        ColView::V7,
+        ColView::V8,
     ];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
@@ -83,6 +87,8 @@ impl ColView {
             ColView::V10 => "V10",
             ColView::V5 => "V5",
             ColView::V18 => "V18",
+            ColView::V7 => "V7",
+            ColView::V8 => "V8",
         }
     }
 

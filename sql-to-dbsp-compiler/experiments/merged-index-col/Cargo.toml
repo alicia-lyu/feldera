@@ -8,7 +8,11 @@ publish = false
 
 [dependencies]
 dbsp = { path = "../../../crates/dbsp", features = ["backend-mode"] }
+feldera-macros = { path = "../../../crates/feldera-macros" }
 feldera-sqllib = { path = "../../../crates/sqllib" }
+rkyv = { version = "0.7", default-features = false, features = ["std", "size_64"] }
+size-of = { version = "0.1", package = "feldera-size-of" }
+derive_more = { version = "1", features = ["add", "not", "from"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

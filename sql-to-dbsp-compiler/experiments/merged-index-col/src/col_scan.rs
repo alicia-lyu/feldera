@@ -24,6 +24,8 @@
 //! [`ColTransaction::scan`](crate::col_transaction::ColTransaction::scan) run them over the shared
 //! readers; [`CollectedReaders`] is what the scan leaves, sealed for the joins.
 
+use std::{collections::BTreeMap, sync::Mutex};
+
 use dbsp::{
     trace::merged_index::{
         DeltaReader, DrivingDelta, JoinPartner, PartnerDefinition, PartnerState, RequestSource,
@@ -237,10 +239,7 @@ impl CollectedReaders {
     /// is split: each built consumer's own counts, before the union. The chain is one consumer
     /// of `L⁻`, labeled by its built views (`V3+V10+V5`).
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
-        let chain_label = consumers(
-            views,
-            &[ColView::V3, ColView::V10, ColView::V5, ColView::V18],
-        );
+        let chain_label = consumers(views, &CHAIN_VIEWS);
         let mut counts = Vec::new();
         if let Some(chain) = &self.chain {
             counts.extend(chain.counts(chain_label));
@@ -281,16 +280,7 @@ impl CollectedReaders {
         }
         if !lines_sources.is_empty() {
             counts.push(NamedReaderCounts::new(
-                consumers(
-                    views,
-                    &[
-                        ColView::V3,
-                        ColView::V10,
-                        ColView::V5,
-                        ColView::V18,
-                        ColView::V12,
-                    ],
-                ),
+                consumers(views, &LINES_BEFORE_VIEWS),
                 "L-",
                 self.lines_before.counts(),
                 lines_sources,
@@ -306,81 +296,50 @@ impl CollectedReaders {
     }
 }
 
+/// The views that consume the chain `C ⋈ O ⋈ L`: its readers are reported under their names.
+pub(crate) const CHAIN_VIEWS: [ColView; 6] = [
+    ColView::V3,
+    ColView::V10,
+    ColView::V5,
+    ColView::V18,
+    ColView::V7,
+    ColView::V8,
+];
+
+/// The views that read `L⁻`: the chain's consumers and V12.
+pub(crate) const LINES_BEFORE_VIEWS: [ColView; 7] = [
+    ColView::V3,
+    ColView::V10,
+    ColView::V5,
+    ColView::V18,
+    ColView::V7,
+    ColView::V8,
+    ColView::V12,
+];
+
 /// The names of the built views among `among`, joined with `+`: `"V12+V4"`. A shared reader is
-/// reported under them.
+/// reported under them. A label is built once for each set of views and kept for the life of the
+/// process (there are at most 2^8), since the reports hold `&'static str`.
 pub(crate) fn consumers(views: ViewSet, among: &[ColView]) -> &'static str {
-    const LABELS: [&str; 64] = [
-        "",
-        "V3",
-        "V12",
-        "V3+V12",
-        "V4",
-        "V3+V4",
-        "V12+V4",
-        "V3+V12+V4",
-        "V10",
-        "V3+V10",
-        "V12+V10",
-        "V3+V12+V10",
-        "V4+V10",
-        "V3+V4+V10",
-        "V12+V4+V10",
-        "V3+V12+V4+V10",
-        "V5",
-        "V3+V5",
-        "V12+V5",
-        "V3+V12+V5",
-        "V4+V5",
-        "V3+V4+V5",
-        "V12+V4+V5",
-        "V3+V12+V4+V5",
-        "V10+V5",
-        "V3+V10+V5",
-        "V12+V10+V5",
-        "V3+V12+V10+V5",
-        "V4+V10+V5",
-        "V3+V4+V10+V5",
-        "V12+V4+V10+V5",
-        "V3+V12+V4+V10+V5",
-        "V18",
-        "V3+V18",
-        "V12+V18",
-        "V3+V12+V18",
-        "V4+V18",
-        "V3+V4+V18",
-        "V12+V4+V18",
-        "V3+V12+V4+V18",
-        "V10+V18",
-        "V3+V10+V18",
-        "V12+V10+V18",
-        "V3+V12+V10+V18",
-        "V4+V10+V18",
-        "V3+V4+V10+V18",
-        "V12+V4+V10+V18",
-        "V3+V12+V4+V10+V18",
-        "V5+V18",
-        "V3+V5+V18",
-        "V12+V5+V18",
-        "V3+V12+V5+V18",
-        "V4+V5+V18",
-        "V3+V4+V5+V18",
-        "V12+V4+V5+V18",
-        "V3+V12+V4+V5+V18",
-        "V10+V5+V18",
-        "V3+V10+V5+V18",
-        "V12+V10+V5+V18",
-        "V3+V12+V10+V5+V18",
-        "V4+V10+V5+V18",
-        "V3+V4+V10+V5+V18",
-        "V12+V4+V10+V5+V18",
-        "V3+V12+V4+V10+V5+V18",
-    ];
-    let mask = ColView::ALL
+    static LABELS: Mutex<BTreeMap<u16, &'static str>> = Mutex::new(BTreeMap::new());
+    let named: Vec<ColView> = ColView::ALL
+        .into_iter()
+        .filter(|view| views.contains(*view) && among.contains(view))
+        .collect();
+    let mask = named
         .iter()
-        .enumerate()
-        .filter(|(_, view)| views.contains(**view) && among.contains(view))
-        .fold(0, |mask, (position, _)| mask | 1 << position);
-    LABELS[mask]
+        .fold(0u16, |mask, view| mask | 1 << *view as u16);
+    let mut labels = LABELS
+        .lock()
+        .expect("the label table is never left poisoned");
+    labels.entry(mask).or_insert_with(|| {
+        let label = named
+            .iter()
+            .map(|view| view.name())
+            .collect::<Vec<_>>()
+            .join("+");
+        Box::leak(label.into_boxed_str())
+    })
 }
 
 // ---- The partner reads of the shared readers ----

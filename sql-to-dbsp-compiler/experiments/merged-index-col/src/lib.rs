@@ -18,6 +18,8 @@ pub mod q12;
 pub mod q18;
 pub mod q3;
 pub mod q4;
+pub mod q7;
+pub mod q8;
 
 pub use generated::*;
 

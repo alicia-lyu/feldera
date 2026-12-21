@@ -53,6 +53,28 @@ fn line(
     price_hundredths: i128,
     weight: i64,
 ) -> SourceRow {
+    shipped_line(
+        custkey,
+        orderkey,
+        linenumber,
+        returnflag,
+        0,
+        price_hundredths,
+        weight,
+    )
+}
+
+/// A line with a ship date, given in days since the Unix epoch (`line`'s is day 0, outside Q7's
+/// range).
+fn shipped_line(
+    custkey: i64,
+    orderkey: i64,
+    linenumber: i32,
+    returnflag: &str,
+    shipdate_days: i32,
+    price_hundredths: i128,
+    weight: i64,
+) -> SourceRow {
     (
         Key::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberKey {
             custkey,
@@ -61,6 +83,7 @@ fn line(
         }),
         Payload::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberPayload {
             l_returnflag: returnflag.into(),
+            l_shipdate: Date::from_days(shipdate_days),
             l_extendedprice: SqlDecimal::new(price_hundredths, 2).unwrap(),
             ..crate::placeholder::lineitem()
         }),
@@ -340,41 +363,61 @@ fn a_node_that_nothing_requested_is_a_broken_contract() {
     state.finish().unwrap();
 }
 
-/// The worked transaction of the gate tests. Old: orders (1, 10) and (2, 20). Dlt: a returned line
-/// at the first and a line that is not returned at the second.
+/// The worked transaction of the gate tests. Old: orders (1, 10), (2, 20) and (3, 30). Dlt: a
+/// returned line shipped outside 1995 and 1996 at the first, a line that is not returned but
+/// shipped in 1995 at the second, and a line that is neither at the third. V10's σ keeps the
+/// first, V7's the second.
 fn gate_old_and_dlt() -> (Vec<SourceRow>, Vec<SourceRow>) {
     let old = vec![
         customer(1, ("ann", 5), 1),
         order(1, 10, 100, 1),
         customer(2, ("bob", 6), 1),
         order(2, 20, 200, 1),
+        customer(3, ("cy", 7), 1),
+        order(3, 30, 300, 1),
     ];
-    let dlt = vec![line(1, 10, 1, "R", 1000, 1), line(2, 20, 1, "N", 1000, 1)];
+    let dlt = vec![
+        shipped_line(1, 10, 1, "R", 0, 1000, 1),
+        shipped_line(2, 20, 1, "N", crate::q7::FIRST_DAY + 30, 1000, 1),
+        shipped_line(3, 30, 1, "N", crate::q7::LAST_DAY + 1, 1000, 1),
+    ];
     (old, dlt)
 }
 
-/// The view set of every subset of the chain's three consumers, with V12 built as well, since a
-/// transaction maintains at least one view.
-fn chain_consumer_subsets() -> impl Iterator<Item = (bool, bool, bool, ViewSet)> {
-    (0..8u8).map(|mask| {
-        let (v3, v10, v5) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
-        let views = ViewSet::NONE
-            .with(ColView::V12, true)
-            .with(ColView::V3, v3)
-            .with(ColView::V10, v10)
-            .with(ColView::V5, v5);
-        (v3, v10, v5, views)
+/// The views of the chain that gate their requests apart from the ones that ask for every line's
+/// order: V10 and V7 carry σ on a line, and V3, V5, V18 and V8 have none.
+const EVERY_LINE_VIEWS: [ColView; 4] = [ColView::V3, ColView::V5, ColView::V18, ColView::V8];
+
+/// Every subset of the chain's consumers that carry a σ (V10, V7) with every subset of two of the
+/// every-line views (V3 and V5), with V12 built as well, since a transaction maintains at least
+/// one view. V18 and V8 ask like V3 and V5 and have their own test below.
+fn chain_consumer_subsets() -> impl Iterator<Item = (ViewSet, String)> {
+    (0..16u8).map(|mask| {
+        let built = [ColView::V3, ColView::V10, ColView::V5, ColView::V7]
+            .into_iter()
+            .enumerate()
+            .filter(|(position, _)| mask >> position & 1 == 1)
+            .map(|(_, view)| view);
+        let mut views = ViewSet::NONE.with(ColView::V12, true);
+        let mut label = Vec::new();
+        for view in built {
+            views = views.with(view, true);
+            label.push(view.name());
+        }
+        (views, format!("built: {}", label.join("+")))
     })
 }
 
 /// The gate on `J⁺` is the OR of the built consumers' predicates, under every subset of the chain's
-/// three consumers: V3 and V5 ask for every line's order, V10 only for the returned lines'. V10
-/// alone is gated by σ; with V3 or V5 built there is no gate, whether V10 is built or not.
+/// consumers: V3 and V5 ask for every line's order, V10 only for the returned lines' and V7 only
+/// for the lines shipped in 1995 and 1996. A gate holds the predicates of the σ consumers alone;
+/// with V3 or V5 built there is none, whether V10 and V7 are built or not.
 #[test]
 fn the_gate_on_j_plus_is_the_or_of_the_built_consumers_under_each_view_set() {
     let (old, dlt) = gate_old_and_dlt();
-    for (v3, v10, v5, views) in chain_consumer_subsets() {
-        let label = format!("V3: {v3}, V10: {v10}, V5: {v5}");
+    for (views, label) in chain_consumer_subsets() {
+        let every_line = views.contains(ColView::V3) || views.contains(ColView::V5);
+        let (v10, v7) = (views.contains(ColView::V10), views.contains(ColView::V7));
         let state = checked_state_of(views);
         state
             .publish(source(vec![old.clone()]), run(dlt.clone()))
@@ -389,35 +432,58 @@ fn the_gate_on_j_plus_is_the_or_of_the_built_consumers_under_each_view_set() {
                 .chain_readers()
                 .map_or_else(Vec::new, |chain| chain.joined_requests())
         };
-        let expected = if v3 || v5 {
-            nodes(&[(1, 10), (2, 20)])
-        } else if v10 {
-            nodes(&[(1, 10)])
+        let expected = if every_line {
+            nodes(&[(1, 10), (2, 20), (3, 30)])
         } else {
-            nodes(&[])
+            let mut asked = Vec::new();
+            if v10 {
+                asked.push((1, 10));
+            }
+            if v7 {
+                asked.push((2, 20));
+            }
+            nodes(&asked)
         };
         assert_eq!(requested, expected, "{label}");
-        // The circuit's gate on the lines is the same OR: none while V3 or V5 is built.
+        // The circuit's gate on the lines is the same OR: none while an every-line view is built.
         let gate = crate::q3::line_gate(views);
-        assert_eq!(gate.is_some(), v10 && !v3 && !v5, "{label}");
-        if let Some(gate) = gate {
-            assert!(gate(&crate::narrow::q10_line_to_row("R")));
-            assert!(!gate(&crate::narrow::q10_line_to_row("N")));
+        assert_eq!(gate.is_some(), (v10 || v7) && !every_line, "{label}");
+        // The gate passes what the requests are: a line passes if a built σ accepts it.
+        let probes = [
+            (crate::narrow::gate_line("R", 0), v10),
+            (crate::narrow::gate_line("N", crate::q7::FIRST_DAY), v7),
+            (crate::narrow::gate_line("N", crate::q7::LAST_DAY), v7),
+            (
+                crate::narrow::gate_line("N", crate::q7::LAST_DAY + 1),
+                false,
+            ),
+            (
+                crate::narrow::gate_line("R", crate::q7::FIRST_DAY),
+                v10 || v7,
+            ),
+        ];
+        if let Some(gate) = &gate {
+            for (line, expected) in &probes {
+                assert_eq!(gate.passes(line), *expected, "{label}");
+            }
         }
         // The chain's sources and the circuit's gate come from one list of built consumers: a
         // chain built for the set gates as the circuit does, and no chain is built without a
         // consumer.
-        assert_eq!(crate::q3::ChainQuery::serves(views), v3 || v10 || v5);
-        if v3 || v10 || v5 {
+        let chain_built = views.contains(ColView::V3) || v10 || views.contains(ColView::V5) || v7;
+        assert_eq!(crate::q3::ChainQuery::serves(views), chain_built, "{label}");
+        if chain_built {
             let mut shared = crate::col_scan::SharedReaders::new().unwrap();
             let chain = crate::q3::ChainQuery::new(views, &mut shared).unwrap();
             assert_eq!(chain.line_gate().is_some(), gate.is_some(), "{label}");
-            for flag in ["R", "N"] {
-                let line = crate::narrow::q10_line_to_row(flag);
+            for (line, _) in &probes {
                 assert_eq!(
-                    chain.line_gate().is_none_or(|chain_gate| chain_gate(&line)),
-                    gate.is_none_or(|gate| gate(&line)),
-                    "{label}, flag {flag}"
+                    chain
+                        .line_gate()
+                        .as_ref()
+                        .is_none_or(|chain_gate| chain_gate.passes(line)),
+                    gate.as_ref().is_none_or(|gate| gate.passes(line)),
+                    "{label}"
                 );
             }
         }
@@ -425,15 +491,19 @@ fn the_gate_on_j_plus_is_the_or_of_the_built_consumers_under_each_view_set() {
     }
 }
 
-/// V3 and V5 ask for every line's order alike, so they share one source on `J⁺`, labelled by the
-/// built ones (user decision of 2026-12-16); V10's gated source stays apart. The chain's other
-/// readers are one consumer, labelled by every built view of the chain.
+/// V3, V5, V18 and V8 ask for every line's order alike, so they share one source on `J⁺`,
+/// labelled by the built ones (user decision of 2026-12-16); the gated sources of V10 and V7 stay
+/// apart, one for each predicate. The chain's other readers are one consumer, labelled by every
+/// built view of the chain.
 #[test]
-fn j_plus_holds_one_every_line_source_for_v3_and_v5_labelled_by_the_built_ones() {
+fn j_plus_holds_one_every_line_source_labelled_by_the_built_ones() {
     use crate::col_views::NamedReaderCounts;
     let (old, dlt) = gate_old_and_dlt();
-    for (v3, v10, v5, views) in chain_consumer_subsets().filter(|(v3, v10, v5, _)| v3 | v10 | v5) {
-        let label = format!("V3: {v3}, V10: {v10}, V5: {v5}");
+    for (views, label) in chain_consumer_subsets().filter(|(views, _)| {
+        [ColView::V3, ColView::V10, ColView::V5, ColView::V7]
+            .into_iter()
+            .any(|view| views.contains(view))
+    }) {
         let state = checked_state_of(views);
         state
             .publish(source(vec![old.clone()]), run(dlt.clone()))
@@ -445,71 +515,90 @@ fn j_plus_holds_one_every_line_source_for_v3_and_v5_labelled_by_the_built_ones()
             counts.iter().find(|row| row.reader == reader).unwrap()
         };
         let joined = find("J+");
-        let every_line_label = match (v3, v5) {
-            (true, true) => Some("V3+V5"),
-            (true, false) => Some("V3"),
-            (false, true) => Some("V5"),
-            (false, false) => None,
+        let named = |among: &[ColView]| -> String {
+            ColView::ALL
+                .into_iter()
+                .filter(|view| views.contains(*view) && among.contains(view))
+                .map(|view| view.name())
+                .collect::<Vec<_>>()
+                .join("+")
         };
-        let expected_labels: BTreeSet<&str> = every_line_label
-            .into_iter()
-            .chain(v10.then_some("V10"))
-            .collect();
+        let every_line_label = named(&EVERY_LINE_VIEWS);
+        let expected_labels: BTreeSet<String> = [
+            every_line_label,
+            named(&[ColView::V10]),
+            named(&[ColView::V7]),
+        ]
+        .into_iter()
+        .filter(|label| !label.is_empty())
+        .collect();
         let labels: Vec<&str> = joined.sources.iter().map(|(label, _)| *label).collect();
         // One entry for each source, in the order of its first consumer.
         assert_eq!(labels.len(), expected_labels.len(), "{label}: {labels:?}");
         assert_eq!(
-            labels.iter().copied().collect::<BTreeSet<_>>(),
+            labels
+                .iter()
+                .map(|label| label.to_string())
+                .collect::<BTreeSet<_>>(),
             expected_labels,
             "{label}"
         );
-        // The every-line source asked for both orders and filtered nothing; the returned-lines'
-        // source asked for one and filtered the line that is not returned, whichever other views
-        // are built.
+        // The every-line source asked for the three orders and filtered nothing; each gated
+        // source asked for one order and filtered the two other lines, whichever other views are
+        // built.
         for (source_label, counts) in &joined.sources {
-            let (requests, filtered) = if *source_label == "V10" {
-                (1, 1)
+            let (requests, filtered) = if matches!(*source_label, "V10" | "V7") {
+                (1, 2)
             } else {
-                (2, 0)
+                (3, 0)
             };
             assert_eq!(counts.requests, requests, "{label}: {source_label}");
             assert_eq!(counts.entries_filtered, filtered, "{label}: {source_label}");
         }
-        let chain_label = match (v3, v10, v5) {
-            (true, true, true) => "V3+V10+V5",
-            (true, true, false) => "V3+V10",
-            (true, false, true) => "V3+V5",
-            (false, true, true) => "V10+V5",
-            (true, false, false) => "V3",
-            (false, true, false) => "V10",
-            (false, false, true) => "V5",
-            (false, false, false) => unreachable!(),
-        };
+        let chain_label = named(&[
+            ColView::V3,
+            ColView::V10,
+            ColView::V5,
+            ColView::V18,
+            ColView::V7,
+            ColView::V8,
+        ]);
         for reader in ["C+", "O-", "J+"] {
             assert_eq!(find(reader).consumers, chain_label, "{label}: {reader}");
         }
     }
 }
 
-/// V5 alone asks for every line's order: the order of a line that V10's σ would drop is requested.
+/// V3, V5, V18 and V8 each ask for every line's order alone: the order of a line that V10's σ and
+/// V7's would drop is requested, and the circuit has no gate.
 #[test]
-fn v5_alone_requests_every_lines_order() {
+fn an_every_line_view_alone_requests_every_lines_order() {
     let (old, dlt) = gate_old_and_dlt();
-    let state = checked_state_of(ViewSet::NONE.with(ColView::V5, true));
-    state.publish(source(vec![old]), run(dlt)).unwrap();
-    state.collect(Pass::Seek).unwrap();
-    let requested = {
-        let collected = state.views().unwrap();
-        collected
-            .collected()
-            .unwrap()
-            .chain_readers()
-            .expect("V5 builds the chain")
-            .joined_requests()
-    };
-    assert_eq!(requested, nodes(&[(1, 10), (2, 20)]));
-    assert!(crate::q3::line_gate(ViewSet::NONE.with(ColView::V5, true)).is_none());
-    state.finish().unwrap();
+    for view in EVERY_LINE_VIEWS {
+        let views = ViewSet::NONE.with(view, true);
+        let state = checked_state_of(views);
+        state
+            .publish(source(vec![old.clone()]), run(dlt.clone()))
+            .unwrap();
+        state.collect(Pass::Seek).unwrap();
+        let requested = {
+            let collected = state.views().unwrap();
+            collected
+                .collected()
+                .unwrap()
+                .chain_readers()
+                .unwrap_or_else(|| panic!("{} builds the chain", view.name()))
+                .joined_requests()
+        };
+        assert_eq!(
+            requested,
+            nodes(&[(1, 10), (2, 20), (3, 30)]),
+            "{}",
+            view.name()
+        );
+        assert!(crate::q3::line_gate(views).is_none(), "{}", view.name());
+        state.finish().unwrap();
+    }
 }
 
 #[test]
