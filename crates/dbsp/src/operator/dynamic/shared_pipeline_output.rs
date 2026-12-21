@@ -156,13 +156,14 @@ mod test {
                     let shared = w.shared_pipeline_output("stored_w");
 
                     let pair = |k: &u64, v: &u64, v2: &u64| Some((*k, Tup2(*v, *v2)));
-                    let drops_odd_matches =
-                        |k: &u64, v: &u64, v2: &u64| (v2 % 2 == 0).then(|| (*k, Tup2(*v, *v2)));
+                    let drops_odd_matches = |k: &u64, v: &u64, v2: &u64| {
+                        v2.is_multiple_of(2).then_some((*k, Tup2(*v, *v2)))
+                    };
                     let twice = |k: &u64, v: &u64, v2: &u64| {
                         [(*k, Tup2(*v, *v2)), (*k + 100, Tup2(*v2, *v))]
                     };
 
-                    let even = |_: &u64, v: &u64| v % 2 == 0;
+                    let even = |_: &u64, v: &u64| v.is_multiple_of(2);
                     let every = |_: &u64, _: &u64| true;
                     let not_key_two = |k: &u64, _: &u64| *k != 2;
 
