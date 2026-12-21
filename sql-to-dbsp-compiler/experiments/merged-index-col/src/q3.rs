@@ -285,6 +285,28 @@ pub fn line_gate(views: ViewSet) -> Option<LineGate> {
     or_of_predicates(built_line_consumers(views).map(|consumer| consumer.source))
 }
 
+/// The views whose lines the circuit stores above the sort boundary (`W_s`, `shared_pipeline_output`
+/// in `q3-trie-view-circuit`): the chain consumers that join Supplier.
+const STORED_W_VIEWS: [ColView; 3] = [ColView::V5, ColView::V7, ColView::V8];
+
+/// The gate on the lines that the circuit stores in `W_s`, when it is narrower than the chain's
+/// own gate: `None` if the chain's `ΔW` already holds only what the stored views need. That is so
+/// if every built consumer of the chain is a stored view, or a stored view asks for every line
+/// (V5, V8). Otherwise (V7 stored beside V10, whose returned lines the chain also emits) it is the
+/// OR of the stored views' predicates.
+pub fn stored_w_gate(views: ViewSet) -> Option<LineGate> {
+    let chain_has_other_consumer =
+        built_line_consumers(views).any(|consumer| !STORED_W_VIEWS.contains(&consumer.view));
+    if !chain_has_other_consumer {
+        return None;
+    }
+    or_of_predicates(
+        built_line_consumers(views)
+            .filter(|consumer| STORED_W_VIEWS.contains(&consumer.view))
+            .map(|consumer| consumer.source),
+    )
+}
+
 // ---- The chain in COL's scan ----
 
 /// One source on `J⁺`, as [`ChainQuery`] registered it.

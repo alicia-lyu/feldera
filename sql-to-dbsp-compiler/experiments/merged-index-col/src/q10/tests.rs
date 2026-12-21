@@ -852,3 +852,41 @@ fn v5s_narrow_driving_deltas_hold_its_columns() {
     );
     state.finish().unwrap();
 }
+
+/// The lines that `W_s`, the stored `W` above the boundary, keeps: all of the chain's `ΔW` when
+/// only stored views (V5, V7, V8) consume the chain, and otherwise the OR of the stored views'
+/// own predicates, so a line that only V10 asked for is not stored.
+#[test]
+fn the_stored_w_holds_the_lines_of_the_stored_views_only() {
+    use crate::col_views::{ColView, ViewSet};
+    let built = |views: &[ColView]| {
+        views
+            .iter()
+            .fold(ViewSet::NONE, |set, view| set.with(*view, true))
+    };
+    let returned_in_range = gate_line("R", 9500);
+    let returned_out_of_range = gate_line("R", 30);
+    let kept_in_range = gate_line("N", 9500);
+
+    // Only stored views: the chain's lines are exactly W_s's.
+    for views in [
+        built(&[ColView::V7]),
+        built(&[ColView::V5, ColView::V7]),
+        built(&[ColView::V8, ColView::V7]),
+    ] {
+        assert!(crate::q3::stored_w_gate(views).is_none());
+    }
+    // V10 widens the chain: V7 stores the lines shipped in 1995 and 1996, whatever their flag.
+    let gate = crate::q3::stored_w_gate(built(&[ColView::V10, ColView::V7]))
+        .expect("V7 stores a subset of what V10 and V7 request together");
+    assert!(gate.passes(&returned_in_range));
+    assert!(gate.passes(&kept_in_range));
+    assert!(!gate.passes(&returned_out_of_range));
+    // V3 asks for every line but is not stored; V5 stores every line.
+    let gate = crate::q3::stored_w_gate(built(&[ColView::V3, ColView::V7]))
+        .expect("V3 widens the chain, V7 stores less");
+    assert!(!gate.passes(&returned_out_of_range));
+    assert!(crate::q3::stored_w_gate(built(&[ColView::V3, ColView::V5])).is_none());
+    // No stored view at all: nothing stores, and the gate says nothing.
+    assert!(crate::q3::stored_w_gate(built(&[ColView::V10])).is_none());
+}
