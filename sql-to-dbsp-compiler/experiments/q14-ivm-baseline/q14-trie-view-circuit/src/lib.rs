@@ -1,6 +1,6 @@
 //! The view circuit over MI_P, written by hand like `q3-trie-view-circuit`.
 //!
-//! It maintains `V14 = Lineitem ⋈ Part`, `V19 = σ(Lineitem) ⋈ σ(Part)`,
+//! It maintains `V14 = Lineitem ⋈ Part`, `V19 = σ(Lineitem) ⋈ Part`,
 //! `V20 = Partsupp ⋈ Part`, and `V17`, the line items far below their part's
 //! average quantity, all on `partkey` (`../views/`), or the build's subset of them
 //! ([`VIEWS`]). The first three are one DBSP join each, whose two partner reads
