@@ -41,8 +41,7 @@
 //! [`Q9Query`] requests the supply's lines of `L⁻` if `ΔPS` changes its cost. If
 //! `ΔP` has a row of the part, it also notes the supply's cost before the
 //! transaction, and at each line of the supply builds that line's rows of `J₁⁻`,
-//! as Q17's hook builds its aggregate's input while it passes a part
-//! ([`crate::q17`]).
+//! as Q17's hook builds its own `J₁⁻` while it passes a part ([`crate::q17`]).
 
 use dbsp::{
     circuit::RootCircuit,
@@ -109,7 +108,7 @@ fn sold_line(part: &PartNode, line: &LineRow) -> (SupplyNode, SoldLine) {
 
 /// A line item and its supply's cost as a row of [`CostedLineVector`].
 fn costed_line(supply: &SupplyNode, line: &SoldLine, cost: Cost) -> (PartNode, CostedLine) {
-    let Tup5(orderkey, linenumber, quantity, price, discount) = line.clone();
+    let Tup5(orderkey, linenumber, quantity, price, discount) = *line;
     (
         Tup1(supply.0),
         Tup7::new(
@@ -468,8 +467,7 @@ where
                     .expect("Q9 J1- reconstruction failed")
             },
             move |part, costed, columns| {
-                let Tup7(suppkey, orderkey, linenumber, quantity, price, discount, cost) =
-                    costed.clone();
+                let Tup7(suppkey, orderkey, linenumber, quantity, price, discount, cost) = *costed;
                 let supply = Tup2(part.0, suppkey);
                 let line = Tup5::new(orderkey, linenumber, quantity, price, discount);
                 let priced = Tup2(columns.4.clone(), cost);
