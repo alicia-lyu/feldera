@@ -1,5 +1,5 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V2, V14, V16, V17, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
+  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V2, V9, V14, V16, V17, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
   "tables": {
     "region": [
       "r_regionkey",
@@ -38,6 +38,17 @@
       "ps_availqty",
       "ps_supplycost",
       "ps_comment"
+    ],
+    "orders": [
+      "o_orderkey",
+      "o_custkey",
+      "o_orderstatus",
+      "o_totalprice",
+      "o_orderdate",
+      "o_orderpriority",
+      "o_clerk",
+      "o_shippriority",
+      "o_comment"
     ],
     "lineitem": [
       "l_orderkey",
@@ -108,6 +119,19 @@
           }
         },
         {
+          "name": "base_orders",
+          "views": [],
+          "role": "base: base table Orders, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table orders"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM orders",
+            "values": "SELECT COUNT(*) FROM orders"
+          }
+        },
+        {
           "name": "base_lineitem",
           "views": [],
           "role": "base table Lineitem, primary-key input map",
@@ -160,18 +184,19 @@
           }
         },
         {
-          "name": "v2_v14_v16_v17_v20_part_by_partkey",
+          "name": "v2_v9_v14_v16_v17_v20_part_by_partkey",
           "views": [
             "V2",
+            "V9",
             "V14",
             "V16",
             "V17",
             "V20"
           ],
-          "role": "V2, V14, V16, V17 and V20 P: Part by p_partkey with the five views' columns, read by the line delta (P+ from dL), the supply delta (P+ from dPS) and V2's SPSRN delta (P+ from dSPSRN)",
+          "role": "V2, V9, V14, V16, V17 and V20 P: Part by p_partkey with the six views' columns, read by the line delta (P+ from dL), the supply delta (P+ from dPS) and V2's SPSRN delta (P+ from dSPSRN)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name]"
+            "descriptor": "part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container]"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part",
@@ -184,10 +209,10 @@
             "V14",
             "V17"
           ],
-          "role": "V14 and V17 L: Lineitem projected to the columns of V14, V17 and V19, by l_partkey with the two views' columns, read by the part delta (L- from dP)",
+          "role": "V14 and V17 L: Lineitem by l_partkey with the two views' columns, read by the part delta (L- from dP)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity]"
+            "descriptor": "lineitem[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity]"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
@@ -217,7 +242,7 @@
           "role": "V19 sigma(L) by l_partkey: the lines shipped by air and delivered in person, with V19's columns, read by the part delta (sigma(L)- from dP)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "map(lineitem)[where; key=l_partkey; value=l_orderkey,l_linenumber,l_quantity,l_extendedprice,l_discount]"
+            "descriptor": "lineitem[where; key=l_partkey; value=l_orderkey,l_linenumber,l_quantity,l_extendedprice,l_discount]"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'",
@@ -225,15 +250,16 @@
           }
         },
         {
-          "name": "v16_v20_partsupp_by_partkey",
+          "name": "v9_v16_v20_partsupp_by_partkey",
           "views": [
+            "V9",
             "V16",
             "V20"
           ],
-          "role": "V16 and V20 PS: Partsupp by ps_partkey with the two views' columns, read by the part delta (PS- from dP)",
+          "role": "V9, V16 and V20 PS: Partsupp by ps_partkey with the three views' columns, read by the part delta (PS- from dP)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty]"
+            "descriptor": "partsupp[key=ps_partkey; value=ps_suppkey,ps_supplycost,ps_availqty]"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT ps_partkey) FROM partsupp",
@@ -248,7 +274,7 @@
           "role": "V17 aggregate's input integral: each part's sum and count of l_quantity, as the weight of a key-only row",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Weigh(map(lineitem)[key=l_partkey; value=l_quantity])"
+            "descriptor": "Weigh(lineitem[key=l_partkey; value=l_quantity])"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
@@ -263,7 +289,7 @@
           "role": "V17 the upsert's output: each part's average quantity, which the join with L join P reads",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Upsert(AggregateIncremental(Weigh(map(lineitem)[key=l_partkey; value=l_quantity])))"
+            "descriptor": "Upsert(AggregateIncremental(Weigh(lineitem[key=l_partkey; value=l_quantity])))"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
@@ -278,7 +304,7 @@
           "role": "V17 LP = L join P, by partkey, read by the average's delta (LP+ from dAvg)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Plus@join(map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name])"
+            "descriptor": "Plus@join(lineitem[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container])"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem JOIN part ON p_partkey = l_partkey",
@@ -293,7 +319,8 @@
           "role": "V16 PS join P, by ps_suppkey with the group, the left input of the left join with the complaining suppliers, read by their delta The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Plus@join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name])"
+            "descriptor": "Plus@join(partsupp[key=ps_partkey; value=ps_suppkey,ps_supplycost,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container])",
+            "occurrence": 2
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT ps_suppkey) FROM partsupp JOIN part ON p_partkey = ps_partkey",
@@ -308,7 +335,7 @@
           "role": "V16 the distinct's input integral: the pairs of group and supplier without a complaint, as key-only rows",
           "found_by": {
             "circuit": 1,
-            "descriptor": "map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name])))"
+            "descriptor": "map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_supplycost,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container])))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size, ps_suppkey FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -323,7 +350,7 @@
           "role": "V16 the count's input integral: each group's number of distinct suppliers, as the weight of a key-only row",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name]))))))"
+            "descriptor": "Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_supplycost,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container]))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -338,7 +365,7 @@
           "role": "V16 the upsert's output: each group's count of suppliers",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Upsert(AggregateIncremental(Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name]))))))))"
+            "descriptor": "Upsert(AggregateIncremental(Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_supplycost,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container]))))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -454,6 +481,128 @@
           }
         },
         {
+          "name": "v9_orders_by_orderkey",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 O: Orders by o_orderkey, read by the line delta (O+ from dL)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "orders[key=o_orderkey; value=o_orderdate]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM orders",
+            "values": "SELECT COUNT(*) FROM orders"
+          }
+        },
+        {
+          "name": "v9_lineitem_by_orderkey",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 L: Lineitem by l_orderkey with V9's columns, read by the order delta (L- from dO)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "lineitem[key=l_orderkey; value=l_linenumber,l_partkey,l_suppkey,l_quantity,l_extendedprice,l_discount]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem",
+            "values": "SELECT COUNT(*) FROM lineitem"
+          }
+        },
+        {
+          "name": "v9_nation_by_nationkey",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 N: Nation by n_nationkey, read by the supplier delta (N+ from dS)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "nation[key=n_nationkey; value=n_name]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM nation",
+            "values": "SELECT COUNT(*) FROM nation"
+          }
+        },
+        {
+          "name": "v9_supplier_by_nationkey",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 S: Supplier by s_nationkey, read only by the Nation delta (S- from dN), the term for a Nation change",
+          "excluded": true,
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "supplier[key=s_nationkey; value=s_suppkey]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT s_nationkey) FROM supplier",
+            "values": "SELECT COUNT(*) FROM supplier"
+          }
+        },
+        {
+          "name": "v9_ol",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 OL = Orders join Lineitem, by l_suppkey, read by the NS delta (OL+ from dNS)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(orders[key=o_orderkey; value=o_orderdate], lineitem[key=l_orderkey; value=l_linenumber,l_partkey,l_suppkey,l_quantity,l_extendedprice,l_discount])"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_suppkey) FROM orders JOIN lineitem ON o_orderkey = l_orderkey",
+            "values": "SELECT COUNT(*) FROM orders JOIN lineitem ON o_orderkey = l_orderkey"
+          }
+        },
+        {
+          "name": "v9_ns",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 NS = Nation join Supplier, by s_suppkey, read by the OL delta (NS+ from dOL)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey])"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey",
+            "values": "SELECT COUNT(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey"
+          }
+        },
+        {
+          "name": "v9_olns",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 OLNS = OL join NS, by (l_partkey, l_suppkey), read by the PSP delta (OLNS- from dPSP)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(join(orders[key=o_orderkey; value=o_orderdate], lineitem[key=l_orderkey; value=l_linenumber,l_partkey,l_suppkey,l_quantity,l_extendedprice,l_discount]), join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey]))"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT l_partkey, l_suppkey FROM orders JOIN lineitem ON o_orderkey = l_orderkey JOIN supplier ON l_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey)",
+            "values": "SELECT COUNT(*) FROM orders JOIN lineitem ON o_orderkey = l_orderkey JOIN supplier ON l_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey"
+          }
+        },
+        {
+          "name": "v9_psp",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 PSP = Partsupp join Part, by (ps_partkey, ps_suppkey), read by the OLNS delta (PSP+ from dOLNS); the first of the two traces of PS join P, by node order",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(partsupp[key=ps_partkey; value=ps_suppkey,ps_supplycost,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container])",
+            "occurrence": 1
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM partsupp JOIN part ON p_partkey = ps_partkey",
+            "values": "SELECT COUNT(*) FROM partsupp JOIN part ON p_partkey = ps_partkey"
+          }
+        },
+        {
           "name": "view_v14",
           "views": [
             "V14"
@@ -542,6 +691,21 @@
             "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey JOIN supplier ON ps_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey",
             "values": null
           }
+        },
+        {
+          "name": "view_v9",
+          "views": [
+            "V9"
+          ],
+          "role": "the materialized view V9's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v9"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey JOIN orders ON o_orderkey = l_orderkey JOIN supplier ON s_suppkey = l_suppkey JOIN nation ON n_nationkey = s_nationkey",
+            "values": null
+          }
         }
       ]
     },
@@ -549,8 +713,8 @@
       "state_above_region": {
         "accumulate_trace": 2,
         "integrate": 2,
-        "shard_accumulate_trace": 1,
-        "stored_w": 1
+        "shard_accumulate_trace": 3,
+        "stored_w": 2
       },
       "state_files": [
         {
@@ -563,11 +727,12 @@
           }
         },
         {
-          "name": "v2_nation_integral",
+          "name": "v2_v9_nation_integral",
           "views": [
-            "V2"
+            "V2",
+            "V9"
           ],
-          "role": "Nation's integral above the sort boundary (a stock integrate), joined by the delta of W join S; the first `integrate`, by node order",
+          "role": "Nation's integral above the sort boundary (a stock integrate), joined by V2's delta of W join S and by V9's delta of WO join S; shared by the two views; the first `integrate`, by node order",
           "found_by": {
             "circuit": 1,
             "descriptor": "Z^-1 in integrate",
@@ -612,6 +777,19 @@
           "count": {
             "keys": "SELECT COUNT(*) FROM partsupp",
             "values": "SELECT COUNT(*) FROM partsupp"
+          }
+        },
+        {
+          "name": "base_orders",
+          "views": [],
+          "role": "base: base table Orders, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table orders"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM orders",
+            "values": "SELECT COUNT(*) FROM orders"
           }
         },
         {
@@ -690,10 +868,11 @@
             "V2",
             "V16"
           ],
-          "role": "The one stored W of V2 and V16: Delta(Partsupp join Part) from the trie pipeline, by ps_suppkey with both views' columns, integrated in the region `stored_w`; V16's antijoin and V2's join with Supplier reuse it, read by the supplier delta (W- from dS). The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
+          "role": "The one stored W of V2 and V16: Delta(Partsupp join Part) from the trie pipeline, by ps_suppkey with both views' columns, integrated in the region `stored_w`, the first there; V16's antijoin and V2's join with Supplier reuse it, read by the supplier delta (W- from dS). The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
           "found_by": {
             "circuit": 1,
-            "descriptor": "stored_w"
+            "descriptor": "stored_w",
+            "occurrence": 1
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT ps_suppkey) FROM partsupp JOIN part ON p_partkey = ps_partkey",
@@ -746,18 +925,67 @@
           }
         },
         {
-          "name": "v2_supplier_by_suppkey",
+          "name": "v2_v9_supplier_by_suppkey",
           "views": [
-            "V2"
+            "V2",
+            "V9"
           ],
-          "role": "V2 S: Supplier by s_suppkey, the stock join's trace above the sort boundary, read by the stored W's delta (S+ from dW)",
+          "role": "V2 and V9 S: Supplier by s_suppkey, the stock joins' one trace above the sort boundary, read by the stored W's delta (S+ from dW) and by V9's delta of W join O (S+ from dWO); the first `input` trace, by node order",
           "found_by": {
             "circuit": 1,
-            "descriptor": "input"
+            "descriptor": "input",
+            "occurrence": 1
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM supplier",
             "values": "SELECT COUNT(*) FROM supplier"
+          }
+        },
+        {
+          "name": "v9_stored_w",
+          "views": [
+            "V9"
+          ],
+          "role": "V9's stored W: Delta(Lineitem join Partsupp join Part) from the trie pipeline, by l_orderkey with V9's columns, integrated in the region `stored_w`, the second there; read by the order delta (W- from dO)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "stored_w",
+            "occurrence": 2
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey",
+            "values": "SELECT COUNT(*) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey"
+          }
+        },
+        {
+          "name": "v9_orders_by_orderkey",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 O: Orders by o_orderkey, the stock join's trace above the sort boundary, read by the stored W's delta (O+ from dW); the second `input` trace, by node order",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "input",
+            "occurrence": 2
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM orders",
+            "values": "SELECT COUNT(*) FROM orders"
+          }
+        },
+        {
+          "name": "v9_wo",
+          "views": [
+            "V9"
+          ],
+          "role": "V9 WO = W join Orders, by l_suppkey: the second join's own input, read by the supplier delta (WO- from dS)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus(JoinTrace(Map(MapIndexedZSet(Plus(JoinTrace(Empty left state, Map), JoinTrace(Empty right state, MapIndexedZSet)))), input), JoinTrace(Map(MapIndexedZSet(Plus(JoinTrace(Empty left state, Map), JoinTrace(Empty right state, MapIndexedZSet)))), input))"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_suppkey) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey JOIN orders ON o_orderkey = l_orderkey",
+            "values": "SELECT COUNT(*) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey JOIN orders ON o_orderkey = l_orderkey"
           }
         },
         {
@@ -847,6 +1075,21 @@
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey JOIN supplier ON ps_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v9",
+          "views": [
+            "V9"
+          ],
+          "role": "the materialized view V9's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v9"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey JOIN orders ON o_orderkey = l_orderkey JOIN supplier ON s_suppkey = l_suppkey JOIN nation ON n_nationkey = s_nationkey",
             "values": null
           }
         }
