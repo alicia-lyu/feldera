@@ -7,7 +7,7 @@ Usage: python3 check_manifest.py MANIFEST [--verified]
 `measure.py` has already refused any run whose report fails `report_problems`, so a complete
 manifest passed those checks. This adds what `LINUX-HANDOFF.md` ("Pilot command", "Every view")
 asks a person to read in the sequence's `reader_counts`, which has one row per reader, labeled
-with the built views it serves (`consumers`; `V3+V10+V5+V18` for the chain they share), with the
+with the built views it serves (`consumers`; `V3+V10+V5+V18+V7+V8` for the chain they share), with the
 reader's shared counters and `sources`, each consumer's own `requests` (before the union) and
 `entries_filtered`. It checks only what real data can show; that a source's filter is its own and
 cannot hide another's is fixed by the code and tested where it lives (`reader::tests` in dbsp):
@@ -16,7 +16,7 @@ cannot hide another's is fixed by the code and tested where it lives (`reader::t
   source is a built view (or the chain);
 - each filtering source of a built view has `entries_filtered` above 0 (a 0 means the predicate
   never reached the gate, or the data held no such line): `V12`'s and `V4`'s sources of `O+`,
-  `V10`'s source of `J+`, and `V4`'s `N+`;
+  `V10`'s and `V7`'s sources of `J+`, and `V4`'s `N+`;
 - each reader that takes requests has some: `N+` and `D-` for `V4`, `S+` and `Q-` for `V18`;
 - `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests and
   their filtered entries are equal.
@@ -40,7 +40,7 @@ from typing import Any
 
 # The sources whose filter must fire, each as (reader, source label, the view it belongs to).
 FILTERING_SOURCES = (("O+", "V12", "V12"), ("O+", "V4", "V4"), ("J+", "V10", "V10"),
-                     ("N+", "V4", "V4"))
+                     ("J+", "V7", "V7"), ("N+", "V4", "V4"))
 # The readers that must take requests, with the view that builds them.
 REQUESTING_READERS = (("N+", "V4"), ("D-", "V4"), ("S+", "V18"), ("Q-", "V18"))
 

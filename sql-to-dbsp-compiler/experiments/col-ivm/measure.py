@@ -46,9 +46,10 @@ ALL_VIEWS = view_set.view_names(view_set.Q3_SQL.read_text())
 WRITE_OWNERS = ("query", "base_relation", "merged_index", "requested_slice", "partner_trace")
 READ_ONLY_OWNERS = ("requested_slice", "partner_trace")
 # Views whose stock joins above the trie pipeline's sort boundary keep traces in reconstructed
-# mode: V5 joins its stored `W` with Supplier's integral, and those joins read under
-# `partner_trace` (measurement version 31).
-VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE = frozenset({"V5"})
+# mode: V5, V7 and V8 join their stored `W` with Supplier's integral (V8 also joins its second
+# stored `W` with Part's), and those joins read under `partner_trace` (measurement versions 31
+# and 34).
+VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE = frozenset({"V5", "V7", "V8"})
 # The merged index's readers, and the run counts reported for each (measurement version 8). The
 # view phase reads the index only through its scan session, so there is one reader. The decodes
 # are file runs'; the memory reads are in-memory runs', kept apart from them.
@@ -130,13 +131,28 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # definition (`PerOrderAggregate`), so `S+` runs no request filter. No view's output changes
 # (the transcripts equal version 32's), but the index crate's sources changed, so the
 # reconstructed images are invalid and native's are not.
-MEASUREMENT_VERSION = 33
-# The base files a load reads, in the driver's flag order. Nation, Supplier and Region lie outside
-# COL: a build with V10 needs Nation, one with V5 needs all three, and a build with neither may
-# omit them (`OFF_TRIE_INPUTS`).
-BASE_INPUT_NAMES = ("customer", "nation", "supplier", "region", "orders", "lineitem")
+# 34 adds Q7's view `V7` and Q8's view `V8` as the seventh and eighth views (decided 2026-12-21):
+# two more chain consumers above the sort boundary. Part is a base table too (`--part`, loaded in
+# its own batches after the customers like Supplier, and may change at any time), Lineitem's
+# view-circuit table gains `l_partkey`, and the base circuit gains Part. `views_ms` covers eight
+# views; `reader_counts` gains V7's own `J+` source, which filters (the chain's labels gain V7
+# and V8). V5, V7 and V8 share one stored `W` keyed by `l_suppkey` (`shared_pipeline_output`),
+# and V8 stores a second one keyed by `l_partkey`: two `stored_w` regions in the guard's listing.
+# The index's payloads are unchanged (Lineitem's payload already holds `l_partkey`), but the base
+# and view circuits' tables changed and the index crate's sources too, so both modes' images are
+# invalid.
+MEASUREMENT_VERSION = 34
+# The base files a load reads, in the driver's flag order. Nation, Supplier, Region and Part lie
+# outside COL: a build with V10 needs Nation, one with V5 the first three, V7 Nation and
+# Supplier, V8 all four, and a build with none of them may omit them (`OFF_TRIE_INPUTS`).
+BASE_INPUT_NAMES = ("customer", "nation", "supplier", "region", "part", "orders", "lineitem")
 # The base files outside COL that a view needs: a build takes those of the views it maintains.
-OFF_TRIE_INPUTS = {"V10": ("nation",), "V5": ("nation", "supplier", "region")}
+OFF_TRIE_INPUTS = {
+    "V10": ("nation",),
+    "V5": ("nation", "supplier", "region"),
+    "V7": ("nation", "supplier"),
+    "V8": ("nation", "supplier", "region", "part"),
+}
 # The views of an image whose manifest records none: images of measurement version 28, which
 # predate the view set and held these three. A campaign refuses them in any case (new images
 # since version 29), and names the views they held.
@@ -1005,7 +1021,7 @@ def driver_command(spec: dict[str, Any], inputs: dict[str, str]) -> list[str]:
             command += ["--warm-up", args["warm_up"]]
     else:
         command += ["--customer", inputs["customer"]]
-        for name in ("nation", "supplier", "region"):
+        for name in ("nation", "supplier", "region", "part"):
             if name in inputs:
                 command += [f"--{name}", inputs[name]]
         command += [
@@ -1238,9 +1254,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     for name, default in zip(("cache_bytes", "batch", "compaction_timeout_secs"), defaults):
         if getattr(args, name) is None:
             setattr(args, name, default)
-    # Nation, Supplier and Region are base files of the builds that maintain the views joining
+    # Nation, Supplier, Region and Part are base files of the builds that maintain the views joining
     # them; a build without those views takes none.
-    off_trie = [name for name in ("nation", "supplier", "region")
+    off_trie = [name for name in ("nation", "supplier", "region", "part")
                 if any(name in OFF_TRIE_INPUTS.get(view, ()) for view in args.views)]
     base_files = [args.customer, *(getattr(args, name) for name in off_trie), args.orders,
                   args.lineitem]
@@ -1350,7 +1366,7 @@ def load_image(root: Path, binaries: dict[str, Path], inputs: dict[str, Path], m
     directory = root / name
     command = [str(binaries[mode]), "--write-image", str(directory),
                "--customer", str(inputs["customer"]),
-               *(argument for name in ("nation", "supplier", "region") if name in inputs
+               *(argument for name in ("nation", "supplier", "region", "part") if name in inputs
                  for argument in (f"--{name}", str(inputs[name]))),
                "--orders", str(inputs["orders"]),
                "--lineitem", str(inputs["lineitem"]),

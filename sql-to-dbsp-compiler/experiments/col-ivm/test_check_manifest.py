@@ -17,16 +17,16 @@ def row(reader: str, consumers: str, requests: int, sources: dict) -> dict:
 
 
 def reconstructed_report() -> dict:
-    """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10+V5+V18` is one consumer,
-    and `J+`'s every-line source is shared by V3, V5 and V18."""
+    """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10+V5+V18+V7+V8` is one
+    consumer, and `J+`'s every-line source is shared by V3, V5, V18 and V8."""
     return {"mode": "reconstructed",
-            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18"],
+            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8"],
                               "verification": False},
             "sequence": {"reader_counts": [
-                row("C+", "V3+V10+V5+V18", 3, {"V3+V10+V5+V18": (3, 0)}),
-                row("O-", "V3+V10+V5+V18", 3, {"V3+V10+V5+V18": (3, 0)}),
-                row("J+", "V3+V10+V5+V18", 9, {"V3+V5+V18": (9, 0), "V10": (4, 6)}),
-                row("L-", "V3+V12+V10+V5+V18", 9, {"V3+V10+V5+V18": (9, 0), "V12": (5, 0)}),
+                row("C+", "V3+V10+V5+V18+V7+V8", 3, {"V3+V10+V5+V18+V7+V8": (3, 0)}),
+                row("O-", "V3+V10+V5+V18+V7+V8", 3, {"V3+V10+V5+V18+V7+V8": (3, 0)}),
+                row("J+", "V3+V10+V5+V18+V7+V8", 9, {"V3+V5+V18+V8": (9, 0), "V10": (4, 6), "V7": (5, 3)}),
+                row("L-", "V3+V12+V10+V5+V18+V7+V8", 9, {"V3+V10+V5+V18+V7+V8": (9, 0), "V12": (5, 0)}),
                 row("O+", "V12+V4", 6, {"V12": (5, 2), "V4": (3, 3)}),
                 row("N+", "V4", 3, {"V4": (3, 3)}),
                 row("D-", "V4", 8, {"V4": (8, 0)}),
@@ -79,7 +79,7 @@ class CheckManifestTest(unittest.TestCase):
 
     def test_the_every_line_source_of_the_chain_is_not_required_to_filter(self) -> None:
         report = reconstructed_report()
-        set_source(report, "J+", "V3+V5+V18", entries_filtered=0)
+        set_source(report, "J+", "V3+V5+V18+V8", entries_filtered=0)
         set_source(report, "L-", "V12", entries_filtered=0)
         self.assertEqual(check_manifest.reader_problems(report), [])
 
