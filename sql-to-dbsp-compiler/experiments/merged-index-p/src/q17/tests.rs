@@ -190,6 +190,30 @@ fn total_rows(totals: &SpineSnapshot<QuantityTotals>) -> Vec<(PartNode, Quantity
     rows
 }
 
+/// `J₁⁻` weighs each line by its own weight times its part's, as a join of
+/// Z-sets does: `Old` may hold any weight (general deltas, 2026-11-10). Here
+/// two runs each insert part 1, and one inserts its line three times.
+#[test]
+fn a_joined_line_before_carries_the_product_of_the_weights() {
+    let state = MipViews::new(V17_ONLY);
+    let old = vec![
+        vec![part(1, "A", 1), line_of((1, 10, 100, 1), 100, 3)],
+        vec![part(1, "A", 1)],
+    ];
+    state
+        .publish(source(old), run(vec![line_of((1, 10, 104, 1), 300, 1)]))
+        .unwrap();
+    state.collect(Pass::Seek).unwrap();
+    let published = state.published().unwrap();
+    let readers = published.collected().unwrap().q17();
+    let weights: Vec<_> = tuples(&readers.joined_before.partner())
+        .into_iter()
+        .map(|(part, Tup3(line, _, _), weight)| (part.0, line.1, weight))
+        .collect();
+    assert_eq!(weights, [(1, 100, 6)]);
+    state.finish().unwrap();
+}
+
 #[test]
 fn a_part_outside_the_requests_is_a_broken_contract() {
     let state = MipViews::new(V17_ONLY);
