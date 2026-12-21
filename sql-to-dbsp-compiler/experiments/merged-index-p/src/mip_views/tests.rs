@@ -203,20 +203,14 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
 
         with_readers(&state, |readers| {
             // `P⁺` requests the parts of `ΔL`; `L⁻` those of `ΔP`. Every line
-            // here passes V19's predicate, so V14 and V19 request the same.
+            // here passes V19's predicate, so V14, V17 and V19 request the same.
             let of_parts = Some(groups([1, 2, 5]));
-            for view in [MipView::V14, MipView::V19] {
+            for view in [MipView::V14, MipView::V17, MipView::V19] {
                 assert_eq!(
                     requests_of(readers, view),
                     [Some(groups([1, 2, 3, 4, 5])), None, of_parts.clone()]
                 );
             }
-            // V17 requests the parts of `ΔL` of `L⁻` too.
-            let of_lines = Some(groups([1, 2, 3, 4, 5]));
-            assert_eq!(
-                requests_of(readers, MipView::V17),
-                [of_lines.clone(), None, of_lines]
-            );
             // V16 and V20 request the parts of `ΔPS` of `P⁺`, and those of `ΔP` of
             // `PS⁻`.
             for view in [MipView::V16, MipView::V20] {
@@ -244,7 +238,7 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                 tuples(&readers.supplies_before.reader.partner()),
                 [partsupp(1, 10, 5, 1), partsupp(1, 20, 6, 1)].map(supply_row)
             );
-            // `L⁻`: `Old`'s lines of parts 1 to 3; parts 4 and 5 had none.
+            // `L⁻`: `Old`'s lines of parts 1 and 2; part 5 had none.
             assert_eq!(
                 tuples(&readers.lines_before.reader.partner()),
                 [
@@ -252,7 +246,6 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                     line((1, 10, 101, 1), 1_100, 1),
                     line((1, 20, 99, 1), 990, 1),
                     line((2, 10, 102, 1), 2_000, 1),
-                    line((3, 20, 103, 1), 3_000, 1),
                 ]
                 .map(line_row)
             );
@@ -312,8 +305,9 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
 /// the views read, requests their groups and the session steps through all 7, 2
 /// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6, except for V17.
 /// V16 or V20 alone reads no line items, so the capture leaves the two lines that only
-/// `Dlt` has, of parts 1 and 5, out of the session. V17 also requests the parts of
-/// `ΔL`, so the session steps through the 2 and 3 entries of parts 3 and 4.
+/// `Dlt` has, of parts 1 and 5, out of the session. V17's hook also totals the
+/// lines of the parts of `ΔL`, so the session steps through the 2 and 3 entries of
+/// parts 3 and 4.
 #[test]
 fn a_group_that_a_child_reader_requests_is_scanned_whole() {
     for views in VIEW_SETS {
@@ -418,7 +412,7 @@ fn at_parts<V: Clone>(
 /// against a brute force over the consolidated states:
 ///
 /// * each view's requests: the parts of its driving rows, those that pass V19's
-///   predicates for V19; V17 asks for the lines of the parts of `ΔL` too;
+///   predicate for V19;
 /// * `P⁺`, the parts after, and `L⁻` and `PS⁻`, the lines and the supplies
 ///   before, at the union of the built views' requests;
 /// * each built view's delta rule, `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) - V(before)`
@@ -459,16 +453,10 @@ fn check_readers(
             .filter(|view| views.contains(*view))
         {
             let (of_children, of_parts) = match view {
-                MipView::V14 => (
+                MipView::V14 | MipView::V17 => (
                     partkeys(&delta_lines, |_| true),
                     partkeys(&delta_parts, |_| true),
                 ),
-                MipView::V17 => {
-                    let of_lines = partkeys(&delta_lines, |_| true);
-                    let of_parts = partkeys(&delta_parts, |_| true);
-                    let of_either = &of_lines | &of_parts;
-                    (of_lines, of_either)
-                }
                 MipView::V19 => (
                     partkeys(&delta_lines, v19_keeps_line),
                     partkeys(&delta_parts, |_| true),

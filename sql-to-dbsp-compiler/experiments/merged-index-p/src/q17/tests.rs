@@ -102,8 +102,10 @@ fn worked_dlt() -> Vec<SourceRow> {
 
 #[test]
 fn a_worked_transaction_totals_the_parts_whose_lines_or_row_changed() {
-    let joined = |container: &str, average| {
-        Tup3::new("Brand#12".into(), container.into(), quantity(average))
+    let averages = |rows: &[(i64, i128)]| {
+        rows.iter()
+            .map(|(part, average)| (Tup1(*part), quantity(*average), 1))
+            .collect::<Vec<_>>()
     };
     for pass in [Pass::Seek, Pass::Step] {
         let state = MipViews::new(V17_ONLY);
@@ -114,29 +116,44 @@ fn a_worked_transaction_totals_the_parts_whose_lines_or_row_changed() {
         let published = state.published().unwrap();
         let readers = published.collected().unwrap().q17();
 
-        // `S⁺` and `J⁺` ask for the parts of `ΔL`, and `A⁻` for those of `ΔP` too.
-        assert_eq!(prefixes(readers.totals_after.requests()), groups([1, 2, 3]));
-        assert_eq!(prefixes(readers.joined_after.requests()), groups([1, 2, 3]));
-        assert_eq!(readers.averages_before.counts().requests, 5);
+        // `S⁺`, `A⁻` and `J₁⁻` ask for the parts of `ΔL`, and `A⁺` for those of
+        // `ΔP` too.
+        for requests in [
+            readers.totals_after.requests(),
+            readers.averages_before.requests(),
+            readers.joined_before.requests(),
+        ] {
+            assert_eq!(prefixes(requests), groups([1, 2, 3]));
+        }
+        assert_eq!(readers.averages_after.counts().requests, 5);
 
-        // `A⁻`: the averages before, of the parts that had a line, part 5 included.
+        // `A⁻`: the averages before, of the parts of `ΔL` that had a line.
         assert_eq!(
             tuples(&readers.averages_before.partner()),
-            [(1, 2_550), (2, 700), (4, 300), (5, 900)].map(|(part, average)| (
-                Tup1(part),
-                quantity(average),
-                1
-            ))
+            averages(&[(1, 2_550), (2, 700)])
         );
-        // `J⁺`: the parts of `ΔL` that have a line after, with their averages.
+        // `A⁺`: the averages after, of every requested part that has a line, part
+        // 5 included, whose lines wait for it.
         assert_eq!(
-            tuples(&readers.joined_after.partner()),
-            [
-                (Tup1(1), joined("SM BOX", 1_800), 1),
-                (Tup1(3), joined("SM BOX", 400), 1),
-            ]
+            tuples(&readers.averages_after.partner()),
+            averages(&[(1, 1_800), (3, 400), (4, 300), (5, 900)])
         );
-        // `S⁺`: the totals of the same parts.
+        // `J₁⁻`: `Old`'s lines of the parts of `ΔL`, each with `Old`'s part.
+        let joined: Vec<_> = tuples(&readers.joined_before.partner())
+            .into_iter()
+            .map(|(part, Tup3(line, brand, container), weight)| {
+                (part.0, line.0, line.1, brand, container, weight)
+            })
+            .collect();
+        let sm_box = |part, supplier, order| {
+            let (brand, container) = ("Brand#12".into(), "SM BOX".into());
+            (part, supplier, order, brand, container, 1)
+        };
+        assert_eq!(
+            joined,
+            [sm_box(1, 10, 100), sm_box(1, 20, 99), sm_box(2, 10, 101)]
+        );
+        // `S⁺`: the totals of the parts of `ΔL` that have a line after.
         let totals = readers.totals_after.partner();
         assert_eq!(
             total_rows(&totals),
@@ -152,7 +169,7 @@ fn a_worked_transaction_totals_the_parts_whose_lines_or_row_changed() {
             .into_iter()
             .map(|reader| reader.reader)
             .collect();
-        assert_eq!(names, ["P+", "L-", "S+", "A-", "J+"]);
+        assert_eq!(names, ["P+", "L-", "S+", "A-", "A+", "V17 J1-"]);
         state.finish().unwrap();
     }
 }
@@ -181,13 +198,23 @@ fn a_part_outside_the_requests_is_a_broken_contract() {
         .publish(source(vec![worked_old()]), run(worked_dlt()))
         .unwrap();
     state.collect(Pass::Seek).unwrap();
-    let parts =
-        |partkey: i64| crate::test_support::delta(vec![(Tup1(partkey), Default::default(), 1)]);
-    assert!(state.averages_before(&parts(4)).is_ok());
+    let joined = |partkey: i64| -> SpineSnapshot<JoinedLineVector> {
+        crate::test_support::delta(vec![(Tup1(partkey), Default::default(), 1)])
+    };
+    let averages = |partkey: i64| -> SpineSnapshot<AverageByPartkeyVector> {
+        crate::test_support::delta(vec![(Tup1(partkey), Default::default(), 1)])
+    };
+    // `A⁺` is asked for the parts of `ΔP` too, `J₁⁻` only for those of `ΔL`.
+    assert!(state.averages_after(&joined(4)).is_ok());
     assert!(state
-        .averages_before(&parts(6))
+        .averages_after(&joined(6))
         .unwrap_err()
-        .contains("part 6 is outside the requests of A⁻"));
+        .contains("part 6 is outside the requests of A⁺"));
+    assert!(state.joined_lines_before(&averages(1)).is_ok());
+    assert!(state
+        .joined_lines_before(&averages(4))
+        .unwrap_err()
+        .contains("part 4 is outside the requests of J₁⁻"));
 }
 
 // ---- The circuit over transactions ----
