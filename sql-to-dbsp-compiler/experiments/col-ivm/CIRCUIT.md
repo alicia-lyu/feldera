@@ -511,3 +511,36 @@ The pipeline is the chain `J = O ⋈ C` that V3, V10 and V5 share, with `J⁺` a
 - **No stored state of its own.** `Q` has no trace: its two integrals are the readers `S⁺` and `Q⁻`, and `J` is the chain's. The view's own integral is the materialized output, as in every view.
 - **One sum, not two.** The reconstructed circuit computes one sum per order and the row function writes it into both `sum_quantity` and `order_quantity`; native computes the two. Each mode runs its own plan ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md)).
 - **Readers** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q18-readers-srcq18rs-srcq18)): `S⁺` (`After`, an `AggregateInput` over key-only rows weighed `(sum, count, count)`) and `Q⁻` (`Before`, a `JoinPartner`; also requested at the orders of `ΔJ`, since `J`'s change moves rows of the view), both at depth 2, built by the hook. `S⁺` has no request filter ([why](#the-per-order-aggregate-reconstructed-v4-and-v18)).
+
+## V7 and V8, native and reconstructed
+
+`V7` is Q7's view, the lines shipped in 1995 and 1996 with their supplier's and customer's nations, and `V8` is Q8's view, the lines of orders placed in 1995 and 1996 with their part's type, the customer's region and the supplier's nation (measurement version 34, `q3.sql`). Q7's nation pair and Q8's region, part type and supplier nation use substitution parameters, so they move to the residual query with the grouping; each view keeps only the date range (decided 2026-12-21, [DECISIONS.md](DECISIONS.md#2026-12-21-q7-and-q8-are-the-seventh-and-eighth-views)). Both are chain consumers with Supplier above the boundary; V8 also has Part.
+
+### V7 and V8, native
+
+Calcite plans bushy trees. `V7 = (N ⋈ S) ⋈ ((σ_shipdate(L) ⋈ O) ⋈ (N ⋈ C))` and `V8 = ((σ_orderdate(O) ⋈ C) ⋈ (R ⋈ N)) ⋈ ((L ⋈ P) ⋈ (N ⋈ S))`. Each join is `Δa ⋈ b⁺ + a⁻ ⋈ Δb`, so each side of every join keeps a trace of its input:
+
+| View | Joins, innermost first | Traces the view adds |
+| --- | --- | --- |
+| `V7` | `LO = σ_shipdate(L) ⋈ O`, `NC = N ⋈ C`, `LONC = LO ⋈ NC`, `NS = N ⋈ S`, `V7 = NS ⋈ LONC` | `σ(L)` by `l_orderkey`, `LO` by `o_custkey`, `NC` by `c_custkey`, `LONC` by `l_suppkey`, `NS` by `s_suppkey`; Supplier by `s_nationkey` and Customer by `c_nationkey` for a Nation change |
+| `V8` | `OC = σ_orderdate(O) ⋈ C`, `RN = R ⋈ N`, `OCRN = OC ⋈ RN`, `LP = L ⋈ P`, `NS = N ⋈ S`, `LPNS = LP ⋈ NS`, `V8 = OCRN ⋈ LPNS` | `σ(O)` by `o_custkey`, `OC` by `c_nationkey`, `LP` by `l_suppkey`, `OCRN`, `LPNS`, Lineitem by `l_partkey`, Part by `p_partkey` |
+
+- **V7 and V8 share two traces:** `NS = N ⋈ S` and Supplier by `s_nationkey`; V8 also shares `R`, `N` by `n_regionkey` and `RN` with V5. The names, keys and reading terms of every trace are in `expected_traces.json`.
+- **Measured sizes** (SF 0.01, Mac, [the fifth run](MEASUREMENT.md#the-mac-view-check)): V7 adds seven traces, about 0.007 GB, and V8 eight, about 0.024 GB (largest: `LP ⋈ NS` 0.009 GB, `LP` 0.007 GB, Lineitem by `l_partkey` 0.005 GB).
+
+### V7 and V8, reconstructed
+
+The pipeline is the chain. V7's request source on `J⁺` is its own, with σ on `l_shipdate` (`q7::ShippedLines`); V8 names the every-line source, because its σ tests the order's date, which no line source sees, so the circuit applies it to `ΔW` above the chain ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md#the-line-gate-is-the-or-of-the-predicates)). Above the sort boundary ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md#the-boundary-join)), in stock DBSP except for the boundary join:
+
+| Step | Operator | Traced reads |
+| --- | --- | --- |
+| `W_s` | `ΔW` re-indexed by `l_suppkey`, the union of V5's, V7's and V8's columns | none; its integral is the one stored `W` (region `stored_w`), shared by the three views |
+| V7: Supplier | `σ_shipdate(ΔW) ⋈ S⁺` and the shared `W_s⁻ ⋈ ΔS`, filtered for V7 | `S⁺`, `W_s⁻` |
+| V7: Nations | `stream_join` with Nation's integral on the customer's nation, then the supplier's | `N⁺` |
+| V8: Supplier | the same join with σ on `o_orderdate`, output re-indexed by `l_partkey` (`W_p`) | `S⁺`, `W_s⁻` |
+| V8: Part | `W_p ⋈ P⁺ + W_p⁻ ⋈ ΔP`, with Part's own trace | `P⁺`, `W_p⁻` (V8's second `stored_w` region) |
+| V8: Nations, Region | `stream_join` with the integrals of Nation (twice) and Region | `N⁺`, `R⁺` |
+
+- **Supplier first.** V8 joins Supplier before Part so that it shares `W_s` with V5 and V7; Part's join then filters nothing more.
+- **State above the boundary** is Supplier's and Part's traces, `W_s` and `W_p` (two `stored_w` regions), and the integrals of Nation and Region. At SF 0.01 the reconstructed run has `W_s` in 5 files (0.007 GB, 60,175 value rows), `W_p` in 2 files (0.002 GB, 18,043 value rows) and Part's trace of 2,000 rows (under 0.001 GB). The row counts of a trace of several files are lower bounds ([DECISIONS.md](DECISIONS.md#2026-12-19-trace-counts-assume-values-may-repeat)).
+- **The guard** covers Nation and Region only. Supplier and Part load in their own batches after the customers and may change at any time; RF1 and RF2 change neither, so `W⁻ ⋈ ΔS` and `W_p⁻ ⋈ ΔP` never fire in measurement, and `general_fixtures` and `random_change` exercise them.

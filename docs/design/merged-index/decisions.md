@@ -721,3 +721,7 @@ Rows that concern the Q3 harness are in the [owner log](../../../sql-to-dbsp-com
 ### 2026-12-15: The stored W is an explicit, named trace
 
 The user decided on 2026-12-15, planning V5 (TPC-H Q5), that the stored `W` ([pipeline-boundary.md](pipeline-boundary.md#a-partner-that-can-change-the-stored-w)) is a trace in its own right: stored once, built explicitly in the named DBSP region `stored_w`, and keyed by `l_suppkey`, with the nation equality `s_nationkey = c_nationkey` applied as a filter in the join's output function. DBSP's trace cache lets the join with Supplier reuse that one trace. V5's stored `W` holds V5's columns only; whether Q7, Q8 or Q21 share it is a question for their plans.
+
+### 2026-12-21: The boundary join is `shared_pipeline_output`
+
+The user decided on 2026-12-21, adding V7 and V8 (TPC-H Q7 and Q8), and chose the name, that the join of a stored `W` with a partner table is built by `Stream::shared_pipeline_output`, not by stock `join_generic` or `join_generic_with_snapshot_readers`: one stored `W` (`W_s`, shared by V5, V7, and V8, plus V8's `W_p`), a driving term `σ_v(ΔW) ⋈ S⁺` for each view, and one shared `W⁻ ⋈ ΔS` for each partner stream, filtered for each view. The 2026-12-09 rule that operators above the boundary are stock DBSP stands; this join is the one thing above the boundary that is ours. The reasons are in [pipeline-boundary.md](pipeline-boundary.md#the-boundary-join).

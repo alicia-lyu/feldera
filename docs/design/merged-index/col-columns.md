@@ -34,6 +34,8 @@ Payload order is schema order (TPC-H's column order). The packed bytes follow it
 | Orders (6) | `o_orderstatus`, `o_totalprice`, `o_orderdate`, `o_orderpriority`, `o_shippriority`, `o_comment` | Q21; Q18; Q3, Q4, Q5, Q8, Q10, Q18; Q4, Q12; Q3; Q13 |
 | Lineitem (10) | `l_partkey`, `l_suppkey`, `l_quantity`, `l_extendedprice`, `l_discount`, `l_returnflag`, `l_shipdate`, `l_commitdate`, `l_receiptdate`, `l_shipmode` | Q8; Q5, Q7, Q8, Q21; Q18; Q3, Q5, Q7, Q8, Q10; Q3, Q5, Q7, Q8, Q10; Q10; Q3, Q7, Q12; Q4, Q12, Q21; Q4, Q12, Q21; Q12 |
 
+`l_partkey` (Q8) has been in Lineitem's payload since version 24. From measurement version 34 it is also in the circuits' line row (`LineColumns` of `merged-index-col`, which holds a column a further view adds last, so the others' positions stay), which `LineRow` widens to eleven columns (`Tup11`, declared in the crate, since DBSP's tuples stop at ten). The index's encoding and `schema.sql` are unchanged.
+
 Left out because no view reads them: `o_clerk`, `l_tax`, `l_linestatus`, `l_shipinstruct`, `l_comment`.
 
 ## Types

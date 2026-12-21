@@ -57,8 +57,8 @@ The chain's `O⁻` (Orders before, depth 1) and the `O⁺` reader (Orders after,
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
 | `O⁺` | Orders, `After`, 2 | V12: a stream source on `ΔL` with Q12's σ. V4: a stream source on `ΔL` with the late-line predicate. |
-| `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5, V18): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
-| `J⁺` (request side only) | built by the chain's hook | V3, V5 and V18: one stream source on `ΔL`, every line. V10: a stream source on `ΔL` with V10's σ. |
+| `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5, V18, V7, V8): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
+| `J⁺` (request side only) | built by the chain's hook | V3, V5, V18 and V8: one stream source on `ΔL`, every line (V8's σ tests the order's date, which no line source sees, so it applies above `ΔW`). V10: a stream source on `ΔL` with V10's σ. V7: a stream source on `ΔL` with V7's σ on `l_shipdate`. |
 
 The chain's `C⁺` and `O⁻`, V4's `N⁺` and `D⁻`, and V18's `S⁺` and `Q⁻`, have no second consumer.
 
@@ -68,11 +68,13 @@ Decided 2026-12-16: V3 and V5 name the same static source on `J⁺` (`q3::LINE_C
 
 ### V18 shares the every-line source
 
-Decided 2026-12-18 (the V18 plan, [col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-18-q18-is-the-sixth-view)): V18's row in `q3::LINE_CONSUMERS` names the same `EVERY_LINE` as V3 and V5, because V18 asks for the order of every line of `ΔL` too. `sources` on `J⁺` then has the keys `V3+V5+V18` and `V10`; the Mac pilot of 2026-12-18 reported 10 requests for the first and 4 for `V10`'s. The line gate is none whenever V3, V5 or V18 is built.
+Decided 2026-12-18 (the V18 plan, [col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-18-q18-is-the-sixth-view)): V18's row in `q3::LINE_CONSUMERS` names the same `EVERY_LINE` as V3 and V5, because V18 asks for the order of every line of `ΔL` too. `sources` on `J⁺` then has the keys `V3+V5+V18` and `V10`; the Mac pilot of 2026-12-18 reported 10 requests for the first and 4 for `V10`'s. The line gate is none whenever V3, V5, V18 or V8 is built.
 
-### Open: combine the line gate when a second chain consumer has a line predicate
+### The line gate is the OR of the predicates
 
-The chain's gate holds one plain-function predicate: V10's σ, applied only when V10 is the sole consumer. Q7 (`l_shipdate`) and Q8 would bring a second predicate. Then the gate must be the OR of the predicates, and `q3::or_of_predicates` panics, pointing here, until it is. When that lands, also consider whether Q7 and Q8 share V5's stored `W` ([pipeline-boundary.md](pipeline-boundary.md#what-q5-q7-q8-and-q21-inherit)). This is a to-do, not a decision.
+Decided 2026-12-21 (adding V7 and V8): the chain's gate on `ΔL` is the OR of the built consumers' predicates (`q3::LineGate`, built by `q3::line_gate`), which is also the union of the requests of `J⁺`'s sources. Each source keeps its own predicate, since version 33 made the sources independent (each has its own request list and filter), so the gate adds nothing a source does not ask for. With V3, V5, V18 or V8 built the gate is none, because they ask for every line's order; V10 alone gets σ_returnflag, V7 alone σ_shipdate, and V10 with V7 either. `sources` on `J⁺` then has the keys `V3+V5+V18+V8`, `V10` and `V7`. `q3::or_of_predicates` no longer panics.
+
+The stored `W_s`, which V5, V7, and V8 share, carries the chain's rows. When V7 is stored beside V10, whose returned lines the chain also emits, `q3::stored_w_gate` narrows what enters `W_s` to the OR of the stored views' predicates; otherwise it is none ([pipeline-boundary.md](pipeline-boundary.md#the-boundary-join)). V7 and V8 share V5's stored `W` as the sharing rule requires.
 
 ## The view set
 
