@@ -403,7 +403,17 @@ s15 = s10.join_balanced(s14)   with s10 = Orders.map_index(o_orderkey → (o_ord
 
 The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. The two joins read one integral of `s10`: in the version 28 profile graph one `AccumulateDelayTrace` of it feeds both `JoinTrace` operators, and the image holds one `s10` trace of 15 M rows. So `V4` owns two traces, the aggregate's input integral and `D` (13.75 M rows each at SF 10; sizes in [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28)).
 
-The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
+The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction; [the aggregate's input](#the-per-order-aggregate-reconstructed-v4-and-v18) is a stream of `ΔL`, not stored): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
+
+### The per-order aggregate, reconstructed (V4 and V18)
+
+`V4` and `V18` run one generic circuit, `per_order::aggregate_then_join` (`merged-index-col/src/per_order.rs`), instantiated by a `PerOrderAggregate`: `Q4Aggregate` or `Q18Aggregate`. The definition is the one statement of the aggregate's σ (`FILTERS_LINES`, `takes_part`) and weight (`contribution`) ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4)). What the aggregate reads:
+
+- **Its input is a per-transaction stream, and nothing of it is stored.** `lines_by_node` (`ΔL` keyed by order, the one stream that `V12`, `V4` and `V18` all read) goes through `flat_map_index`, which emits `(order, A::contribution(line))` for each line that takes part (`!A::FILTERS_LINES || A::takes_part(line)`). That stream enters `aggregate_linear_postprocess_with_snapshot_readers` with the weigh `|c| c.clone()`. Q4 emits `(order, 1)` for each late line; Q18 emits `(order, (quantity, 1, 1))` for every line. No record is duplicated: the lines are `ΔL` itself, re-keyed.
+- **The aggregate's state is the readers.** The input integral, after the step, is `N⁺` (Q4) or `S⁺` (Q18); the output integral, before it, is `D⁻` or `Q⁻`. The accumulated total is the weight of the input integral's key-only rows.
+- **`S⁺` has no request filter.** `V18` is `SUM(l_quantity)` per order over every line, so `Q18Aggregate::FILTERS_LINES` is false and `S⁺`'s source runs no filter, by definition and not by a manifest rule. Q18's `> 300` is a `HAVING` on the sum with a substitution parameter, so it belongs to the residual query, with the top 100 ([decision of 2026-12-04](../../../docs/design/merged-index/decisions.md#2026-12-04-a-predicate-without-a-substitution-parameter-stays-in-the-maintained-view)). Q4's late test is a predicate with no parameter, so `N⁺`'s source filters and counts.
+
+Where changes go: a new per-order aggregate (Q21, Q22) adds a `PerOrderAggregate` and its view's circuit row function, and this subsection gains a bullet only if its input differs.
 
 The TPC-H workbook writes Q4's view as `O ⋉ L`, with two partner reads (`L⁺`, `O⁻`); `V4` follows the native plan above instead. Whether to reconcile them is open ([DECISIONS.md](DECISIONS.md#2026-12-07-q4-is-the-third-view-in-the-program)).
 
@@ -495,9 +505,9 @@ The pipeline is the chain `J = O ⋈ C` that V3, V10 and V5 share, with `J⁺` a
 
 | Step | Operator | Reads from the index |
 | --- | --- | --- |
-| `ΔQ` | `aggregate_linear` over `ΔL` re-keyed by order, one sum projected into both columns | `S⁺` (the input integral, after) and `Q⁻` (the output integral, before) |
+| `ΔQ` | `aggregate_linear` over `ΔL` re-keyed by order, with every line's `(quantity, 1, 1)` ([the aggregate's input](#the-per-order-aggregate-reconstructed-v4-and-v18)), one sum projected into both columns | `S⁺` (the input integral, after) and `Q⁻` (the output integral, before) |
 | `V18 = J ⋈ Q` | `ΔQ ⋈ J⁺ + Q⁻ ⋈ ΔJ` | `J⁺` (the chain's), `Q⁻` |
 
 - **No stored state of its own.** `Q` has no trace: its two integrals are the readers `S⁺` and `Q⁻`, and `J` is the chain's. The view's own integral is the materialized output, as in every view.
 - **One sum, not two.** The reconstructed circuit computes one sum per order and the row function writes it into both `sum_quantity` and `order_quantity`; native computes the two. Each mode runs its own plan ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md)).
-- **Readers** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q18-readers-srcq18rs-srcq18)): `S⁺` (`After`, an `AggregateInput` over key-only rows weighed `(sum, count, count)`) and `Q⁻` (`Before`, a `JoinPartner`; also requested at the orders of `ΔJ`, since `J`'s change moves rows of the view), both at depth 2, built by the hook.
+- **Readers** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q18-readers-srcq18rs-srcq18)): `S⁺` (`After`, an `AggregateInput` over key-only rows weighed `(sum, count, count)`) and `Q⁻` (`Before`, a `JoinPartner`; also requested at the orders of `ΔJ`, since `J`'s change moves rows of the view), both at depth 2, built by the hook. `S⁺` has no request filter ([why](#the-per-order-aggregate-reconstructed-v4-and-v18)).

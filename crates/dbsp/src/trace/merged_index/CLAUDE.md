@@ -168,7 +168,10 @@ scope.
   that the caller owns, one for each stream source (`Delta` accepts any `RequestSource`).
 - Counters: `SharedReader::counts` is a `ReaderCounts` for the shared work (`keys_kept`,
   `values_taken`, the distinct requests of the union, `entries_filtered` summed), and `source_counts`
-  is a `SourceCounts` for one source's own requests.
+  is a `SourceCounts` (`requests`, `entries_filtered`) for one source's own requests and filter.
+  The partner batch is one `Arc`, shared by every source; a source is a thin layer (request list,
+  filter, counts), so one source's filter cannot hide another's. The driver's report gives
+  `sources` and drops the summed `entries_filtered` (fields: [MEASUREMENT.md](../../../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields)).
 - `SealedSharedReader` is the sealed form. `SealedPartner` (implemented for `SealedReader` and
   `SealedSharedReader`) is what `TransactionViews::partner` and `require_requested` take, so the contract
   check accepts a key requested by any source and rejects the rest.

@@ -330,7 +330,7 @@ The user chose Q5 as COL's fifth view on 2026-12-15, the chain's third consumer 
 
 ### 2026-12-16: V3 and V5 share the chain's every-line source
 
-The user decided on 2026-12-16 that V5 joins V3's every-line source on `J⁺` instead of adding a source of its own, so per-view request counts for it are given up: `requests_by_view` (`sources` from measurement version 33) on `J⁺` has the keys `V3+V5` and `V10`. The rule is in [view-sharing.md](../../../docs/design/merged-index/view-sharing.md#v5-shares-v3s-every-line-source).
+The user decided on 2026-12-16 that V5 joins V3's every-line source on `J⁺` instead of adding a source of its own, so per-view request counts for it are given up: the sources on `J⁺` are `V3+V5` and `V10`. The rule is in [view-sharing.md](../../../docs/design/merged-index/view-sharing.md#v5-shares-v3s-every-line-source).
 
 ### 2026-12-18: Q18 is the sixth view
 

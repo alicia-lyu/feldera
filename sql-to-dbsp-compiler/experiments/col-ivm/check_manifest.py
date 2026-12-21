@@ -23,6 +23,11 @@ cannot hide another's is fixed by the code and tested where it lives (`reader::t
 
 It prints one line per run (mode, qualification status, views, state above the trie pipeline) and
 exits 1 on any problem.
+
+This docstring is the one home of the pass rules; `CLAUDE.md` ("The Mac view check") and
+`LINUX-HANDOFF.md` ("Pilot command", "Every view") cite it and do not restate them. A view that adds
+a filtering source adds it to `FILTERING_SOURCES`, and a reader that must take requests to
+`REQUESTING_READERS`, and edits the list above in the same change.
 """
 
 from __future__ import annotations
