@@ -16,7 +16,8 @@ Usage: python3 trace_inventory.py --mode native|reconstructed --expected expecte
   loaded from (`--tables`): counts only, no view rows are computed by hand;
 - in reconstructed mode, any trace cluster inside the `trie_pipeline` region of the pilot's
   graph, or state outside it that the file does not list (Nation's and Region's integrals,
-  Supplier's trace, and `V5`'s stored `W`, the class `stored_w`).
+  Supplier's and Part's traces, and the stored `W`s, the class `stored_w`: `W_s`, shared by `V5`,
+  `V7` and `V8`, and `V8`'s `W_p`).
 
 How an entry finds its trace in the pilot's graph (`--runs`, the `runs/` directory of
 `measure.py --images`): by what writes it, never by its size. When two traces of the graph are
@@ -58,8 +59,8 @@ import image_space
 TRACE_CLUSTERS = {"accumulate_trace", "shard_accumulate_trace", "integrate"}
 INTEGRAL_CLUSTERS = {"accumulate_integrate_trace", "shard_accumulate_integrate_trace"}
 REGION = "trie_pipeline"
-# The region that names V5's one stored `W`; its integral is state above the pipeline, listed as
-# its own class (the driver's `traces_by_region`).
+# The region that names a stored `W` (`V5`'s, `V7`'s and `V8`'s `W_s`, and `V8`'s `W_p`); its
+# integral is state above the pipeline, listed as its own class (the driver's `traces_by_region`).
 STORED_W = "stored_w"
 # The label of the node that holds a trace's spine in a profile graph.
 TRACE_NODE = "Z1 (trace)"
