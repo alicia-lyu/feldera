@@ -3,7 +3,7 @@
 //!
 //! As COL's deltas (`merged_index_col::col_deltas`), each carries the union of
 //! the columns that any view reads. Every view joins on `partkey`, so every
-//! delta is keyed by it; only V9's second join, at the supply, re-keys one.
+//! delta is keyed by it; only V9's first join, at the supply, re-keys two.
 //!
 //! | Delta | Key | Value: the columns, and the views that read them |
 //! | --- | --- | --- |

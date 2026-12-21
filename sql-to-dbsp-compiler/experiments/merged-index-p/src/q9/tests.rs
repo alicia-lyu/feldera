@@ -1,6 +1,6 @@
-//! V9's two readers over a worked transaction, and its circuit over chosen and
-//! random ones. The readers of its first join, which other views share, are checked
-//! with theirs (`mip_views::tests`).
+//! V9's three readers over a worked transaction, and its circuit over chosen and
+//! random ones. `P⁺`, which other views share, is checked with theirs
+//! (`mip_views::tests`).
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ use super::*;
 use crate::{
     mip_deltas::{PartByPartkeyVector, PartsuppByPartkeyVector},
     mip_views::ViewSet,
-    q20,
+    prefix_partkey,
     test_support::{
         consolidated, delta, difference, discounted_line_of, evaluate_v9, line, line_of, part,
         part_in, partsupp, partsupp_at, run, sold_row, source, summed, tuples, SoldViewRow,
@@ -86,13 +86,8 @@ fn worked_dlt() -> Vec<SourceRow> {
 }
 
 #[test]
-fn a_worked_transaction_reads_each_supply_at_its_own_node() {
-    let priced = |name: &str, cost: i128| {
-        Tup2(
-            SqlString::from(format!("{name} name").as_str()),
-            Cost::new(cost, 2).unwrap(),
-        )
-    };
+fn a_worked_transaction_reads_each_join_at_its_own_node() {
+    let cost = |cents: i128| Cost::new(cents, 2).unwrap();
     for pass in [Pass::Seek, Pass::Step] {
         let state = MipViews::new(V9_ONLY);
         state
@@ -102,38 +97,48 @@ fn a_worked_transaction_reads_each_supply_at_its_own_node() {
         let published = state.published().unwrap();
         let readers = published.collected().unwrap().q9();
 
-        // `J⁺` is asked for the supplies of `ΔL`, and has a row of those that exist.
+        // `PS⁺` is asked for the supplies of `ΔL`, and has the cost of those that
+        // exist.
         assert_eq!(
-            prefixes(readers.priced_after.requests()),
+            prefixes(readers.supplies_after.requests()),
             supplies(&[(1, 20), (2, 10), (5, 20)])
         );
         assert_eq!(
-            tuples(&readers.priced_after.partner()),
-            [
-                (Tup2(1, 20), priced("AA", 200), 1),
-                (Tup2(2, 10), priced("B", 300), 1),
-            ]
+            tuples(&readers.supplies_after.partner()),
+            [(Tup2(1, 20), cost(200), 1), (Tup2(2, 10), cost(300), 1)]
         );
 
-        // `L⁻` is asked for the supplies whose priced part changed: not (3, 20), nor
-        // part 5's, whose changes V9 does not read.
+        // `L⁻` at a supply is asked for the supplies whose cost changes: not (3, 20),
+        // whose change keeps its cost.
         assert_eq!(
             prefixes(readers.lines_before.requests()),
-            supplies(&[(1, 10), (1, 20), (2, 20), (3, 10), (4, 10)])
+            supplies(&[(2, 20), (3, 10)])
         );
         let lines: Vec<_> = tuples(&readers.lines_before.partner())
             .into_iter()
             .map(|(supply, line, weight)| ((supply.0, supply.1, line.0), weight))
             .collect();
+        assert_eq!(lines, [((2, 20, 103), 1), ((3, 10, 104), 1)]);
+
+        // `J₁⁻` is asked for the parts of `ΔP`, and has each of their lines that
+        // `Old` holds with its supply's cost there: not part 2's line of an absent
+        // supply, nor any line of part 3, which `ΔP` does not change.
         assert_eq!(
-            lines,
+            prefixes(readers.costed_before.requests()),
+            [1, 4, 5].map(prefix_partkey).to_vec()
+        );
+        let costed: Vec<_> = tuples(&readers.costed_before.partner())
+            .into_iter()
+            .map(|(part, line, weight)| ((part.0, line.0, line.1, line.6), weight))
+            .collect();
+        assert_eq!(
+            costed,
             [
-                ((1, 10, 100), 1),
-                ((1, 10, 101), 1),
-                ((1, 20, 99), 1),
-                ((2, 20, 103), 1),
-                ((3, 10, 104), 1),
-                ((4, 10, 106), 1),
+                ((1, 10, 100, cost(100)), 1),
+                ((1, 10, 101, cost(100)), 1),
+                ((1, 20, 99, cost(200)), 1),
+                ((4, 10, 106, cost(600)), 1),
+                ((5, 10, 107, cost(700)), 1),
             ]
         );
 
@@ -143,13 +148,13 @@ fn a_worked_transaction_reads_each_supply_at_its_own_node() {
             .into_iter()
             .map(|reader| reader.reader)
             .collect();
-        assert_eq!(names, ["P+", "PS-", "V9 J+", "V9 L-"]);
+        assert_eq!(names, ["P+", "V9 PS+", "V9 L-", "V9 J1-"]);
         state.finish().unwrap();
     }
 }
 
 #[test]
-fn a_supply_outside_the_requests_is_a_broken_contract() {
+fn a_key_outside_the_requests_is_a_broken_contract() {
     let state = MipViews::new(V9_ONLY);
     state.enable_contract_check();
     state
@@ -157,17 +162,23 @@ fn a_supply_outside_the_requests_is_a_broken_contract() {
         .unwrap();
     state.collect(Pass::Seek).unwrap();
     let lines = |supplier| delta(vec![(Tup2(1, supplier), SoldLine::default(), 1)]);
-    assert!(state.priced_parts_after(&lines(20)).is_ok());
+    assert!(state.supplies_after(&lines(20)).is_ok());
     assert!(state
-        .priced_parts_after(&lines(10))
+        .supplies_after(&lines(10))
         .unwrap_err()
-        .contains("supply (1, 10) is outside the requests of J⁺"));
-    let priced = |supplier| delta(vec![(Tup2(3, supplier), PricedPart::default(), 1)]);
-    assert!(state.sold_lines_before(&priced(10)).is_ok());
+        .contains("supply (1, 10) is outside the requests of PS⁺"));
+    let costs = |supplier| delta(vec![(Tup2(3, supplier), Cost::default(), 1)]);
+    assert!(state.sold_lines_before(&costs(10)).is_ok());
     assert!(state
-        .sold_lines_before(&priced(20))
+        .sold_lines_before(&costs(20))
         .unwrap_err()
         .contains("supply (3, 20) is outside the requests of L⁻ at a supply"));
+    let parts = |part| delta(vec![(Tup1(part), PartColumns::default(), 1)]);
+    assert!(state.costed_lines_before(&parts(1)).is_ok());
+    assert!(state
+        .costed_lines_before(&parts(2))
+        .unwrap_err()
+        .contains("part 2 is outside the requests of J₁⁻"));
 }
 
 // ---- The circuit over transactions ----
@@ -183,14 +194,13 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>, pass: Pass) -> Result<(), Te
             let (part_stream, parts) = circuit.add_input_stream::<PartByPartkeyVector>();
             let (supply_stream, supplies) = circuit.add_input_stream::<PartsuppByPartkeyVector>();
             let (line_stream, lines) = circuit.add_input_stream::<LineitemByPartkeyVector>();
-            let supplied = q20::join_supplies_parts(
+            let sold = join_lines_supplies_parts(
+                &line_stream,
                 &supply_stream,
                 &part_stream,
                 build_state.clone(),
-                |part, supply, columns| Tup3(*part, *supply, columns.clone()),
+                sold_row,
             );
-            let sold =
-                join_lineitems_supplies(&line_stream, &supplied, build_state.clone(), sold_row);
             let output: OutputHandle<OrdZSet<SoldViewRow>> = sold.output();
             Ok((parts, supplies, lines, output))
         })

@@ -1,6 +1,6 @@
-//! Q9's view over MI_P: every line item with its part's name and the cost of the
-//! supply that it was sold from. `V9` is `W = L ⋈ J`, where `J = PS ⋈ P`, joined
-//! to Orders, Supplier and Nation, which are outside the index.
+//! Q9's view over MI_P: every line item with the cost of the supply that it was
+//! sold from and its part's name. `V9` is `W = (L ⋈ PS) ⋈ P`, joined to Orders,
+//! Supplier and Nation, which are outside the index.
 //!
 //! The one predicate of Q9 that uses no join is the colour in `p_name`, a
 //! substitution parameter, so the view has none and the residual query tests it
@@ -10,31 +10,39 @@
 //!
 //! # The plan
 //!
-//! The two joins are COL's chain `C ⋈ O ⋈ L` with other tables
-//! (`merged_index_col::col_chain`): a part, its supplies, and each supply's lines.
+//! The join order is the workbook's (`key_trie_merged_index_order`, Section 4.E.7,
+//! Table 4.13), which follows Q9's served pipeline: line items join their supply
+//! at `(partkey, suppkey)`, then their part at `partkey`.
 //!
 //! ```text
-//! ΔJ = ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP        -- at partkey: the join that V2, V16 and V20 share
-//! ΔW = ΔL ⋈ J⁺ + L⁻ ⋈ ΔJ          -- at (partkey, suppkey)
+//! ΔJ₁ = ΔL ⋈ PS⁺ + L⁻ ⋈ ΔPS       -- at (partkey, suppkey)
+//! ΔW  = ΔJ₁ ⋈ P⁺ + J₁⁻ ⋈ ΔP        -- at partkey
 //! ```
 //!
-//! The first join is [`q20::join_supplies_parts`](crate::q20::join_supplies_parts),
-//! whose readers are shared. The second has two of its own, at depth 2, the supply:
+//! `P⁺` is the shared reader of [`crate::mip_views`], with a source on `ΔL` and one
+//! on `ΔPS`: `ΔJ₁` has rows only at the parts of those two. The other three readers
+//! are V9's own:
 //!
 //! | Reader | Keeps | Requested by | Built by |
 //! | --- | --- | --- | --- |
-//! | `J⁺` ([`PricedPartsAfter`]) | the part's name and the supply's cost, after the transaction | `ΔL` | the hook |
-//! | `L⁻` ([`SoldLinesBefore`]) | the supply's lines before the transaction | `ΔJ`, which the hook computes | the routing |
+//! | `PS⁺` ([`SuppliesAfter`]) | the supply's cost after the transaction, depth 2 | `ΔL` | the routing |
+//! | `L⁻` ([`SoldLinesBefore`]) | the supply's lines before the transaction, depth 2 | `ΔPS`'s supplies whose cost changes, which the hook finds | the routing |
+//! | `J₁⁻` ([`CostedLinesBefore`]) | the part's lines before the transaction, each with its supply's cost, depth 1 | `ΔP` | the hook |
 //!
 //! The shared `L⁻` keeps the lines of a whole part, so this one, which keeps those
 //! of one supply, is another reader (`docs/design/merged-index/view-sharing.md`).
+//! The circuit projects `ΔPS` to the cost, the one column of Partsupp that V9
+//! reads, as the SQL compiler projects native's: a supply change that keeps its
+//! cost drives no read of `L⁻`.
 //!
 //! # The hook
 //!
-//! A group is a part: its row, then each supply followed by its lines. [`Q9Query`]
-//! notes the part's change and its rows after the transaction. At each supply it
-//! builds `J⁺`'s rows if `ΔL` has a line of it, and requests its lines if `ΔJ` has a
-//! row there. `ΔJ` is a request set only: the circuit computes its own.
+//! A group is a part: its row, then each supply followed by its lines. At a supply,
+//! [`Q9Query`] requests the supply's lines of `L⁻` if `ΔPS` changes its cost. If
+//! `ΔP` has a row of the part, it also notes the supply's cost before the
+//! transaction, and at each line of the supply builds that line's rows of `J₁⁻`,
+//! as Q17's hook builds its aggregate's input while it passes a part
+//! ([`crate::q17`]).
 
 use dbsp::{
     circuit::RootCircuit,
@@ -44,42 +52,52 @@ use dbsp::{
         SealedReader, SourceCounts, StoredReader, Weighted,
     },
     typed_batch::SpineSnapshot,
-    utils::{Tup2, Tup3, Tup5},
+    utils::{Tup1, Tup2, Tup5, Tup7},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
 };
 use feldera_sqllib::{SqlDecimal, SqlString};
 
 use crate::{
     mip_deltas::{
-        unfold_line, unfold_part, unfold_supply, LineRow, LineitemByPartkeyVector, PartNode,
+        unfold_line, unfold_part, unfold_supply, LineRow, LineitemByPartkeyVector,
+        PartByPartkeyVector, PartColumns, PartNode, PartsuppByPartkeyVector,
     },
-    mip_views::{MipView, MipViews, NamedReaderCounts},
-    prefix_partkey_suppkey,
-    q20::SuppliedPart,
-    Key, PartPartsuppLineitemDefinition as Definition, Payload,
+    mip_views::{part_request, MipView, MipViews, NamedReaderCounts},
+    prefix_partkey_suppkey, Key, PartPartsuppLineitemDefinition as Definition, Payload,
     INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY,
     INDEX_ID_PART_BY_PARTKEY,
 };
 
-/// A supply, the trie's node at which the second join matches: `(partkey, suppkey)`.
+/// A supply, the trie's node at which the first join matches: `(partkey, suppkey)`.
 pub type SupplyNode = Tup2<i64, i64>;
 
 /// The cost of a supply, `ps_supplycost`.
-type Cost = SqlDecimal<15, 2>;
+pub type Cost = SqlDecimal<15, 2>;
 
-/// A row of `J = PS ⋈ P` with V9's columns: `(p_name, ps_supplycost)`.
-pub type PricedPart = Tup2<SqlString, Cost>;
-
-/// `J` by supply: `ΔJ`'s batch and `J⁺`'s.
-pub type PricedPartVector = OrdIndexedZSet<SupplyNode, PricedPart>;
+/// The supplies' costs by supply: the circuit's `ΔPS` for the first join, and
+/// `PS⁺`.
+pub type CostVector = OrdIndexedZSet<SupplyNode, Cost>;
 
 /// A line item below its supply, with V9's columns: `(l_orderkey, l_linenumber,
 /// l_quantity, l_extendedprice, l_discount)`. It starts with the rest of the trie's
 /// path, so the lines of a supply arrive in value order.
 pub type SoldLine = Tup5<i64, i32, SqlDecimal<15, 2>, SqlDecimal<15, 2>, SqlDecimal<4, 2>>;
 
-/// The line items by supply: `ΔL`'s batch for the second join and `L⁻`'s.
+/// The line items by supply: `ΔL`'s batch for the first join, and `L⁻`.
 pub type SoldLineVector = OrdIndexedZSet<SupplyNode, SoldLine>;
+
+/// A row of `J₁ = L ⋈ PS` below its part: `(l_suppkey, l_orderkey, l_linenumber,
+/// l_quantity, l_extendedprice, l_discount, ps_supplycost)`. It starts with the rest
+/// of the trie's path, so the rows of a part arrive in value order.
+pub type CostedLine =
+    Tup7<i64, i64, i32, SqlDecimal<15, 2>, SqlDecimal<15, 2>, SqlDecimal<4, 2>, Cost>;
+
+/// `J₁` by part: `ΔJ₁`'s batch and `J₁⁻`.
+pub type CostedLineVector = OrdIndexedZSet<PartNode, CostedLine>;
+
+/// A line item's part name and its supply's cost, as the circuit's `join`
+/// receives them: `(p_name, ps_supplycost)`.
+pub type PricedPart = Tup2<SqlString, Cost>;
 
 /// A line item of a part as a row of [`SoldLineVector`].
 fn sold_line(part: &PartNode, line: &LineRow) -> (SupplyNode, SoldLine) {
@@ -89,23 +107,39 @@ fn sold_line(part: &PartNode, line: &LineRow) -> (SupplyNode, SoldLine) {
     )
 }
 
+/// A line item and its supply's cost as a row of [`CostedLineVector`].
+fn costed_line(supply: &SupplyNode, line: &SoldLine, cost: Cost) -> (PartNode, CostedLine) {
+    let Tup5(orderkey, linenumber, quantity, price, discount) = line.clone();
+    (
+        Tup1(supply.0),
+        Tup7::new(
+            supply.1, orderkey, linenumber, quantity, price, discount, cost,
+        ),
+    )
+}
+
 // ---- The readers ----
 
-/// `J⁺`: the priced parts after the transaction, at the supplies of `ΔL`.
-pub struct PricedPartsAfter;
+/// `PS⁺`: the supplies' costs after the transaction, at the supplies of `ΔL`.
+pub struct SuppliesAfter;
 
-impl ReaderDefinition for PricedPartsAfter {
+impl ReaderDefinition for SuppliesAfter {
     type Index = Definition;
     type Key = SupplyNode;
-    type Val = PricedPart;
+    type Val = Cost;
     type Class = JoinPartner;
     type DeltaKey = PartNode;
     type DeltaVal = LineRow;
-    const PARTNER_STREAM: Option<u8> = None;
+    const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY);
     const STATE: PartnerState = PartnerState::After;
     const REQUEST_DEPTH: usize = 2;
     const DRIVING_DELTA: DrivingDelta =
         DrivingDelta::Stream(INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER);
+
+    fn unfold(key: &Key, payload: &Payload) -> Result<(Self::Key, Self::Val), String> {
+        let (part, supply) = unfold_supply(key, payload)?;
+        Ok((Tup2(part.0, supply.0), supply.2))
+    }
 
     fn unfold_delta(
         key: &Key,
@@ -115,7 +149,8 @@ impl ReaderDefinition for PricedPartsAfter {
     }
 }
 
-/// `L⁻`: the line items before the transaction, at the supplies of `ΔJ`.
+/// `L⁻`: the line items before the transaction, at the supplies whose cost `ΔPS`
+/// changes.
 pub struct SoldLinesBefore;
 
 impl ReaderDefinition for SoldLinesBefore {
@@ -124,7 +159,7 @@ impl ReaderDefinition for SoldLinesBefore {
     type Val = SoldLine;
     type Class = JoinPartner;
     type DeltaKey = SupplyNode;
-    type DeltaVal = PricedPart;
+    type DeltaVal = Cost;
     const PARTNER_STREAM: Option<u8> =
         Some(INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER);
     const STATE: PartnerState = PartnerState::Before;
@@ -137,97 +172,103 @@ impl ReaderDefinition for SoldLinesBefore {
     }
 }
 
+/// `J₁⁻`: the line items before the transaction, each with its supply's cost, at
+/// the parts of `ΔP`.
+pub struct CostedLinesBefore;
+
+impl ReaderDefinition for CostedLinesBefore {
+    type Index = Definition;
+    type Key = PartNode;
+    type Val = CostedLine;
+    type Class = JoinPartner;
+    type DeltaKey = PartNode;
+    type DeltaVal = PartColumns;
+    const PARTNER_STREAM: Option<u8> = None;
+    const STATE: PartnerState = PartnerState::Before;
+    const REQUEST_DEPTH: usize = 1;
+    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_PART_BY_PARTKEY);
+
+    fn unfold_delta(
+        key: &Key,
+        payload: &Payload,
+    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
+        unfold_part(key, payload)
+    }
+}
+
 // ---- The hook ----
 
 /// The part whose supplies the scan is passing.
 #[derive(Default)]
 struct OpenPart {
-    /// Whether `ΔPS` or `ΔL` may have a row of the part, so that a supply needs
-    /// the part after the transaction.
-    needs_after: bool,
-    /// `ΔP`'s change of the part's name. Empty if `ΔP` has no row of the part, or if
-    /// its rows cancel in this column.
-    delta: Weighted<SqlString>,
-    /// The part's name after the transaction, if [`Self::needs_after`].
-    after: Weighted<SqlString>,
+    /// Whether `ΔP` has a row of the part, so that `J₁⁻` needs its lines.
+    costs_lines: bool,
+    /// The last supply passed, if the part [`costs_lines`](Self::costs_lines): its
+    /// `suppkey` and its cost before the transaction. A line of another supply, one
+    /// that `Old` and `Dlt` lack, joins no supply.
+    supply: Option<(i64, Weighted<Cost>)>,
 }
 
-/// V9's part of the scan: its two readers, and the part that it is passing.
+/// V9's part of the scan: its three readers, and the part that it is passing.
 pub(crate) struct Q9Query {
-    priced: Reader<PricedPartsAfter>,
+    supplies: Reader<SuppliesAfter>,
     lines: Reader<SoldLinesBefore>,
+    costed: Reader<CostedLinesBefore>,
     part: OpenPart,
 }
 
 impl Q9Query {
     pub(crate) fn new() -> Result<Self, String> {
         Ok(Self {
-            priced: Reader::new()?,
+            supplies: Reader::new()?,
             lines: Reader::new()?,
+            costed: Reader::new()?,
             part: OpenPart::default(),
         })
     }
 
     /// The readers that note their requests in the capture of `Dlt`.
-    pub(crate) fn capture_readers(&mut self) -> [&mut dyn DeltaReader<Definition>; 2] {
-        [&mut self.priced, &mut self.lines]
+    pub(crate) fn capture_readers(&mut self) -> [&mut dyn DeltaReader<Definition>; 3] {
+        [&mut self.supplies, &mut self.lines, &mut self.costed]
     }
 
-    /// The reader of stored rows, which the routing fills: `L⁻`.
-    pub(crate) fn stored_reader(&mut self) -> &mut dyn StoredReader<Definition> {
-        &mut self.lines
+    /// The readers of stored rows, which the routing fills: `PS⁺` and `L⁻`.
+    pub(crate) fn stored_readers(&mut self) -> [&mut dyn StoredReader<Definition>; 2] {
+        [&mut self.supplies, &mut self.lines]
     }
 
-    /// A touched part begins. `supplies_changed` says whether `ΔPS` may have a row of
-    /// it.
-    pub(crate) fn enter_group(&mut self, group: &[u8], supplies_changed: bool) {
+    /// A touched part begins.
+    pub(crate) fn enter_group(&mut self, group: &[u8]) {
         self.part = OpenPart {
-            needs_after: supplies_changed || self.priced.requests_mut().has_below(group),
-            ..OpenPart::default()
+            costs_lines: self.costed.requests_mut().has(group),
+            supply: None,
         };
     }
 
-    /// The hook's step at an entry, before the entry is routed: at the part, then at
-    /// each supply. `J⁺` and `ΔJ` are complete at a supply, before its lines.
+    /// The hook's step at an entry, before the entry is routed: at each supply, and
+    /// at each line of a part that `ΔP` changes. `L⁻`'s request for a supply comes
+    /// before its lines.
     pub(crate) fn steps(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
     ) -> Result<(), String> {
         let folded = position.key().ok_or("a routed position has a key")?;
         match folded.last().copied() {
-            Some(INDEX_ID_PART_BY_PARTKEY) => {
-                let key = Definition::unfold(folded)?;
-                self.part_step(&key, position)
-            }
             Some(INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY) => {
                 let key = Definition::unfold(folded)?;
                 self.supply_step(&key, position)
+            }
+            Some(INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER)
+                if self.part.costs_lines =>
+            {
+                let key = Definition::unfold(folded)?;
+                self.line_step(&key, position)
             }
             _ => Ok(()),
         }
     }
 
-    fn part_step(
-        &mut self,
-        key: &Key,
-        position: &mut Position<'_, '_, Definition>,
-    ) -> Result<(), String> {
-        let name_of = |(payload, weight): &(Payload, i64)| -> Result<_, String> {
-            Ok((unfold_part(key, payload)?.1 .4, *weight))
-        };
-        let delta = position.dlt().iter().map(name_of);
-        self.part.delta = consolidate(delta.collect::<Result<_, _>>()?)?;
-        if self.part.needs_after {
-            let old = position.decoded()?.old.iter().map(name_of);
-            let mut rows = old.collect::<Result<Weighted<_>, _>>()?;
-            rows.extend(self.part.delta.iter().cloned());
-            self.part.after = consolidate(rows)?;
-        }
-        Ok(())
-    }
-
-    /// Supplies arrive in ascending order, each once. The step does nothing at one
-    /// that none of `ΔL`, `ΔPS` and `ΔP` touches.
+    /// Supplies arrive in ascending order, each once.
     fn supply_step(
         &mut self,
         key: &Key,
@@ -236,37 +277,52 @@ impl Q9Query {
         let Key::PartsuppByPartkeySuppkey(path) = key else {
             return Err(format!("expected a Partsupp key, found {key:?}"));
         };
-        let node = Tup2(path.partkey, path.suppkey);
-        let prefix = prefix_partkey_suppkey(path.partkey, path.suppkey);
         let cost_of = |(payload, weight): &(Payload, i64)| -> Result<_, String> {
             Ok((unfold_supply(key, payload)?.1 .2, *weight))
         };
         let delta = position.dlt().iter().map(cost_of);
-        let delta = consolidate(delta.collect::<Result<_, _>>()?)?;
-        let has_changed_lines = self.priced.requests_mut().has(&prefix);
-        if !has_changed_lines && delta.is_empty() && self.part.delta.is_empty() {
+        if !consolidate(delta.collect::<Result<_, _>>()?)?.is_empty() {
+            self.lines
+                .request(&prefix_partkey_suppkey(path.partkey, path.suppkey))?;
+        }
+        if self.part.costs_lines {
+            let old = position.decoded()?.old.iter().map(cost_of);
+            let before = consolidate(old.collect::<Result<_, _>>()?)?;
+            self.part.supply = Some((path.suppkey, before));
+        }
+        Ok(())
+    }
+
+    /// A line item of a part that `ΔP` changes: its rows of `J₁⁻`, `Old`'s line with
+    /// `Old`'s cost of its supply. Lines arrive in ascending order, each once, after
+    /// their supply.
+    fn line_step(
+        &mut self,
+        key: &Key,
+        position: &mut Position<'_, '_, Definition>,
+    ) -> Result<(), String> {
+        let Key::LineitemByPartkeySuppkeyOrderkeyLinenumber(path) = key else {
+            return Err(format!("expected a Lineitem key, found {key:?}"));
+        };
+        let Some((suppkey, costs)) = &self.part.supply else {
+            return Ok(());
+        };
+        if *suppkey != path.suppkey || costs.is_empty() {
             return Ok(());
         }
-
-        let mut before: Weighted<Cost> = Vec::new();
-        if has_changed_lines || !self.part.delta.is_empty() {
-            let old = position.decoded()?.old.iter().map(cost_of);
-            before = old.collect::<Result<_, _>>()?;
-        }
-        if has_changed_lines {
-            // `J⁺`: the part after, times the supply after. Both are consolidated, so
-            // the pairs ascend.
-            let costs = consolidate(before.iter().chain(&delta).cloned().collect())?;
-            for (priced, weight) in pairs(&self.part.after, &costs)? {
-                self.priced.push_ordered_row(node, priced, weight)?;
+        let supply = Tup2(path.partkey, path.suppkey);
+        let mut rows = Vec::new();
+        for (payload, line_weight) in &position.decoded()?.old {
+            let (part, line) = unfold_line(key, payload)?;
+            let (_, sold) = sold_line(&part, &line);
+            for (cost, cost_weight) in costs {
+                let (_, costed) = costed_line(&supply, &sold, *cost);
+                rows.push((costed, multiply_weights(*line_weight, *cost_weight)?));
             }
         }
-
-        // `ΔJ` at the supply: `ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP`. The two terms may cancel.
-        let mut changed = pairs(&self.part.after, &delta)?;
-        changed.extend(pairs(&self.part.delta, &before)?);
-        if !consolidate(changed)?.is_empty() {
-            self.lines.request(&prefix)?;
+        for (costed, weight) in consolidate(rows)? {
+            self.costed
+                .push_ordered_row(Tup1(path.partkey), costed, weight)?;
         }
         Ok(())
     }
@@ -274,37 +330,24 @@ impl Q9Query {
     /// Seals the readers, so that the worker thread can share them.
     pub(crate) fn into_collected(self) -> Result<Q9Readers, String> {
         Ok(Q9Readers {
-            priced_after: self.priced.into_sealed()?,
+            supplies_after: self.supplies.into_sealed()?,
             lines_before: self.lines.into_sealed()?,
+            costed_before: self.costed.into_sealed()?,
         })
     }
 }
 
-/// Every row of a part's name with every row of one of its supplies' cost.
-fn pairs(
-    names: &Weighted<SqlString>,
-    costs: &Weighted<Cost>,
-) -> Result<Weighted<PricedPart>, String> {
-    let mut rows = Vec::with_capacity(names.len() * costs.len());
-    for (name, name_weight) in names {
-        for (cost, cost_weight) in costs {
-            let weight = multiply_weights(*name_weight, *cost_weight)?;
-            rows.push((Tup2(name.clone(), *cost), weight));
-        }
-    }
-    Ok(rows)
-}
-
 /// V9's own readers of one transaction, sealed.
 pub(crate) struct Q9Readers {
-    pub(crate) priced_after: SealedReader<PricedPartsAfter>,
+    pub(crate) supplies_after: SealedReader<SuppliesAfter>,
     pub(crate) lines_before: SealedReader<SoldLinesBefore>,
+    pub(crate) costed_before: SealedReader<CostedLinesBefore>,
 }
 
 impl Q9Readers {
-    /// What each reader did. The names say the view, since V17 has a `J⁺` and the
-    /// shared readers an `L⁻`.
-    pub(crate) fn counts(&self) -> [NamedReaderCounts; 2] {
+    /// What each reader did. The names say the view, since the shared readers have
+    /// an `L⁻`.
+    pub(crate) fn counts(&self) -> [NamedReaderCounts; 3] {
         let one_source = |reader, counts: ReaderCounts| NamedReaderCounts {
             reader,
             counts,
@@ -317,8 +360,9 @@ impl Q9Readers {
             )],
         };
         [
-            one_source("V9 J+", self.priced_after.counts()),
+            one_source("V9 PS+", self.supplies_after.counts()),
             one_source("V9 L-", self.lines_before.counts()),
+            one_source("V9 J1-", self.costed_before.counts()),
         ]
     }
 }
@@ -334,23 +378,25 @@ fn supply_request(supply: &SupplyNode) -> (Vec<u8>, String) {
 }
 
 impl MipViews {
-    /// V9's `J⁺`: the priced parts after the transaction, at the supplies of `ΔL`.
-    pub fn priced_parts_after(
+    /// V9's `PS⁺`: the supplies' costs after the transaction, at the supplies of
+    /// `ΔL`.
+    pub fn supplies_after(
         &self,
         delta: &SpineSnapshot<SoldLineVector>,
-    ) -> Result<SpineSnapshot<PricedPartVector>, String> {
+    ) -> Result<SpineSnapshot<CostVector>, String> {
         self.transaction.partner(
-            |readers| &readers.q9().priced_after,
+            |readers| &readers.q9().supplies_after,
             delta,
             supply_request,
-            "J⁺",
+            "PS⁺",
         )
     }
 
-    /// V9's `L⁻`: the line items before the transaction, at the supplies of `ΔJ`.
+    /// V9's `L⁻`: the line items before the transaction, at the supplies whose cost
+    /// `ΔPS` changes.
     pub fn sold_lines_before(
         &self,
-        delta: &SpineSnapshot<PricedPartVector>,
+        delta: &SpineSnapshot<CostVector>,
     ) -> Result<SpineSnapshot<SoldLineVector>, String> {
         self.transaction.partner(
             |readers| &readers.q9().lines_before,
@@ -359,15 +405,29 @@ impl MipViews {
             "L⁻ at a supply",
         )
     }
+
+    /// V9's `J₁⁻`: the line items before the transaction, each with its supply's
+    /// cost, at the parts of `ΔP`.
+    pub fn costed_lines_before(
+        &self,
+        delta: &SpineSnapshot<PartByPartkeyVector>,
+    ) -> Result<SpineSnapshot<CostedLineVector>, String> {
+        self.transaction.partner(
+            |readers| &readers.q9().costed_before,
+            delta,
+            part_request,
+            "J₁⁻",
+        )
+    }
 }
 
-/// `W = L ⋈ J` at `(partkey, suppkey)`, maintained as the [module docs](self) say,
-/// from the lines and the change of `J` that
-/// [`q20::join_supplies_parts`](crate::q20::join_supplies_parts) emits. `join` builds
-/// a row from a line item and its priced part.
-pub fn join_lineitems_supplies<F, OV>(
+/// `W = (L ⋈ PS) ⋈ P`, maintained as the [module docs](self) say, from the
+/// transaction's driving deltas. `join` builds a row from a line item's supply, the
+/// line item, and its part's name with the supply's cost.
+pub fn join_lines_supplies_parts<F, OV>(
     lines: &Stream<RootCircuit, LineitemByPartkeyVector>,
-    supplied_parts: &Stream<RootCircuit, OrdZSet<SuppliedPart>>,
+    supplies: &Stream<RootCircuit, PartsuppByPartkeyVector>,
+    parts: &Stream<RootCircuit, PartByPartkeyVector>,
     state: MipViews,
     join: F,
 ) -> Stream<RootCircuit, OrdZSet<OV>>
@@ -375,27 +435,46 @@ where
     OV: DBData,
     F: Fn(&SupplyNode, &SoldLine, &PricedPart) -> OV + Clone + 'static,
 {
-    let priced_parts = supplied_parts.map_index(|Tup3(part, supply, columns)| {
-        let priced = Tup2::new(columns.4.clone(), supply.2);
-        (Tup2(part.0, supply.0), priced)
-    });
-    let priced_after = state.clone();
-    let lines_before = state;
-    lines
+    let costs = supplies.map_index(|(part, supply)| (Tup2(part.0, supply.0), supply.2));
+    let (supplies_after, lines_before) = (state.clone(), state.clone());
+    let costed_lines = lines
         .map_index(|(part, line)| sold_line(part, line))
         .join_index_with_snapshot_readers(
-            &priced_parts,
+            &costs,
             move |delta| {
-                priced_after
-                    .priced_parts_after(delta)
-                    .expect("Q9 J+ reconstruction failed")
+                supplies_after
+                    .supplies_after(delta)
+                    .expect("Q9 PS+ reconstruction failed")
             },
             move |delta| {
                 lines_before
                     .sold_lines_before(delta)
                     .expect("Q9 L- reconstruction failed")
             },
-            move |supply, line, priced| Some((join(supply, line, priced), ())),
+            |supply, line, cost| Some(costed_line(supply, line, *cost)),
+        );
+    let (parts_after, costed_before) = (state.clone(), state);
+    costed_lines
+        .join_index_with_snapshot_readers(
+            parts,
+            move |delta| {
+                parts_after
+                    .parts_after(delta)
+                    .expect("Q9 P+ reconstruction failed")
+            },
+            move |delta| {
+                costed_before
+                    .costed_lines_before(delta)
+                    .expect("Q9 J1- reconstruction failed")
+            },
+            move |part, costed, columns| {
+                let Tup7(suppkey, orderkey, linenumber, quantity, price, discount, cost) =
+                    costed.clone();
+                let supply = Tup2(part.0, suppkey);
+                let line = Tup5::new(orderkey, linenumber, quantity, price, discount);
+                let priced = Tup2(columns.4.clone(), cost);
+                Some((join(&supply, &line, &priced), ()))
+            },
         )
         .map(|(row, _)| row.clone())
 }

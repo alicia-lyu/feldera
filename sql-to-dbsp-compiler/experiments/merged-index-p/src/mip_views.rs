@@ -2,24 +2,27 @@
 //! the partner reads that the views share.
 //!
 //! Every view joins Part with a table below it, on `partkey`: V14, V17 and V19
-//! with Lineitem, V2, V9, V16 and V20 with Partsupp. So each reads the part after the
-//! transaction for the rows of its child, and the children before it for the
-//! rows of `ΔP`: `ΔV = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP`, or the same with Partsupp. Reads that
+//! with Lineitem, V2, V16 and V20 with Partsupp, and V9 with the join of the two.
+//! So each reads the part after the transaction for the rows of its child, and
+//! the children before it for the rows of `ΔP`: `ΔV = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP`, or the
+//! same with Partsupp. Reads that
 //! agree on the stream, the state and the request depth are one reader, with
 //! one request source for each distinct driving row set
 //! (`docs/design/merged-index/view-sharing.md`):
 //!
 //! | Shared reader | Keeps | Sources (views: driving delta) |
 //! | --- | --- | --- |
-//! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V2, V9, V16 and V20: every row of `ΔPS` ([`SuppliesDriving`]) |
+//! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V9, V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V2, V9, V16 and V20: every row of `ΔPS` ([`SuppliesDriving`]) |
 //! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14, V17 and V19: every row of `ΔP` ([`PartsDriving`]); V17 also: every line of `ΔL`, whose part's average may change |
-//! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V2, V9, V16 and V20: every row of `ΔP` |
+//! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V2, V16 and V20: every row of `ΔP` |
 //!
 //! Every request is a part group, so `P⁺` is a path read, and `L⁻` and `PS⁻` are
 //! range reads of the group. V17's aggregate has three readers of its own, which
 //! its hook builds while the scan passes a part ([`crate::q17`]). V9 joins the
-//! supplies and their parts to the lines, at the supply, so it has two readers of
-//! its own at depth 2, and a hook too ([`crate::q9`]). V2, V9 and V16 also read
+//! lines to their supplies first, at the supply, and that join to the parts, so it
+//! has two readers of its own at depth 2 and one at depth 1, `J₁⁻`, which its hook
+//! builds ([`crate::q9`]). `ΔJ₁` has rows at the parts of `ΔL` and `ΔPS`, so V9's
+//! sources on `P⁺` are those of V14 and of V2. V2, V9 and V16 also read
 //! tables outside the index, Supplier, Nation, Region and Orders: the circuit
 //! joins them above a sort boundary, and nothing here knows of them.
 //!
@@ -308,10 +311,10 @@ impl SharedReaders {
         use MipView::{V14, V16, V17, V19, V2, V20, V9};
         Ok(Self {
             parts_after: Shared::new()?
-                .add::<LinesDriving>(views, &[V14, V17])?
+                .add::<LinesDriving>(views, &[V9, V14, V17])?
                 .add::<PassingLines>(views, &[V19])?
                 .add::<SuppliesDriving>(views, &[V2, V9, V16, V20])?,
-            supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V2, V9, V16, V20])?,
+            supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V2, V16, V20])?,
             lines_before: Shared::new()?
                 .add::<PartsDriving>(views, &[V14, V17, V19])?
                 .add_labeled::<LinesDriving>(by_lines(views.label(&[V17])))?,
@@ -334,9 +337,10 @@ impl SharedReaders {
     /// Scans every touched group of `session`: at each position V9's and V17's hooks
     /// act, and then the entry is routed to the readers of stored rows.
     ///
-    /// V9 needs the supplies of every touched group: each changed row of any table
-    /// is a term of its delta rule. Of the others, only `L⁻`, `PS⁻` and V17's hook
-    /// need entries past a group's first, and `L⁻` requests every group that the
+    /// V9 needs every entry of a touched group: each changed row of any table is a
+    /// term of its delta rule, and `J₁⁻` joins a part's lines with their supplies.
+    /// Of the others, only `L⁻`, `PS⁻` and V17's hook need entries past a group's
+    /// first, and `L⁻` requests every group that the
     /// hook opens. `P⁺` keeps the part's row, whose key (the group prefix, the
     /// terminator, the part's stream id) sorts below every child's, since the
     /// terminator is below every tag. So without V9, a group that no source of
@@ -349,8 +353,7 @@ impl SharedReaders {
                 || self.lines_before.reader.contains(group)
                 || self.supplies_before.reader.contains(group);
             if let Some(q9) = &mut self.q9 {
-                // `P⁺` requests the parts of `ΔPS`, and perhaps others for other views.
-                q9.enter_group(group, self.parts_after.reader.contains(group));
+                q9.enter_group(group);
             }
             if let Some(q17) = &mut self.q17 {
                 q17.enter_group(group)?;
@@ -366,8 +369,11 @@ impl SharedReaders {
                     let lines = &mut self.lines_before.reader;
                     if let Some(q9) = &mut self.q9 {
                         q9.steps(&mut position)?;
-                        let sold_lines = q9.stored_reader();
-                        route(&mut position, &mut [parts, supplies, lines, sold_lines])?;
+                        let [costs, sold_lines] = q9.stored_readers();
+                        route(
+                            &mut position,
+                            &mut [parts, supplies, lines, costs, sold_lines],
+                        )?;
                     } else {
                         route(&mut position, &mut [parts, supplies, lines])?;
                     }
@@ -431,7 +437,8 @@ pub(crate) struct CollectedReaders {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedReaderCounts {
     /// The reader's name in the delta rules: `"P+"`, `"PS-"`, `"L-"`, one of V17's
-    /// own, `"S+"`, `"A-"`, `"J+"`, or one of V9's own, `"V9 J+"`, `"V9 L-"`.
+    /// own, `"S+"`, `"A-"`, `"J+"`, or one of V9's own, `"V9 PS+"`, `"V9 L-"`,
+    /// `"V9 J1-"`.
     pub reader: &'static str,
     /// The shared work: `requests` (the union of the sources), `keys_kept`,
     /// and `values_taken`. `entries_filtered` is the sum of the sources' own.

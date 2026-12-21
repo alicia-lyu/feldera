@@ -8,15 +8,15 @@ use crate::{
         consolidated, delta, difference, evaluate, evaluate_v17, evaluate_v20, evaluate_v9, join,
         join_supplies, line, line_by, line_of, line_row, lines_of, part, part_in, part_row,
         parts_of, partsupp, run, small_line, sold_row, source, summed, supplies_of, supply_row,
-        supply_view_row, tuples, v14_keeps, v19_keeps, v19_keeps_line, view_row,
-        SmallLineRow, SoldViewRow, SourceRow, SupplyViewRow, ViewRow,
+        supply_view_row, tuples, v14_keeps, v19_keeps, v19_keeps_line, view_row, SmallLineRow,
+        SoldViewRow, SourceRow, SupplyViewRow, ViewRow,
     },
 };
 use dbsp::{
     circuit::CircuitConfig,
     storage::attribution::Component,
     trace::{merged_index::Requests, RunReads},
-    utils::{Tup1, Tup3},
+    utils::Tup1,
     InputHandle, OrdZSet, OutputHandle, Runtime,
 };
 use proptest::{prelude::*, test_runner::TestCaseError};
@@ -57,19 +57,22 @@ fn reads_lines(views: ViewSet) -> bool {
         .any(|view| views.contains(view))
 }
 
-/// Whether `view` starts with `PS ⋈ P`.
+/// Whether `view` starts with `PS ⋈ P`, whose readers are `P⁺` and `PS⁻`.
 fn joins_supplies(view: MipView) -> bool {
-    matches!(
-        view,
-        MipView::V2 | MipView::V9 | MipView::V16 | MipView::V20
-    )
+    matches!(view, MipView::V2 | MipView::V16 | MipView::V20)
 }
 
-/// Whether some view of `views` reads the supplies.
-fn reads_supplies(views: ViewSet) -> bool {
+/// Whether some view of `views` starts with `PS ⋈ P`.
+fn some_view_joins_supplies(views: ViewSet) -> bool {
     MipView::ALL
         .into_iter()
         .any(|view| views.contains(view) && joins_supplies(view))
+}
+
+/// Whether some view of `views` reads the supplies: those that start with
+/// `PS ⋈ P`, and V9, which joins its line items with their supplies.
+fn reads_supplies(views: ViewSet) -> bool {
+    some_view_joins_supplies(views) || views.contains(MipView::V9)
 }
 
 /// Publishes `old` and `dlt` to a state of `views` whose partner reads check
@@ -234,14 +237,20 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                 requests_of(readers, MipView::V17),
                 [of_lines.clone(), None, of_lines]
             );
-            // V2, V9, V16 and V20 request the parts of `ΔPS` of `P⁺`, and those of `ΔP`
-            // of `PS⁻`.
-            for view in [MipView::V2, MipView::V9, MipView::V16, MipView::V20] {
+            // V2, V16 and V20 request the parts of `ΔPS` of `P⁺`, and those of `ΔP` of
+            // `PS⁻`.
+            for view in [MipView::V2, MipView::V16, MipView::V20] {
                 assert_eq!(
                     requests_of(readers, view),
                     [Some(groups([6])), of_parts.clone(), None]
                 );
             }
+            // V9 requests the parts of `ΔL` and `ΔPS` of `P⁺`, for its second join;
+            // its first join and `J₁⁻` have readers of their own.
+            assert_eq!(
+                requests_of(readers, MipView::V9),
+                [Some(groups([1, 2, 3, 4, 5, 6])), None, None]
+            );
 
             // `P⁺`: part 1 after its change, part 2 gone, parts 3, 4 and 6 as in
             // `Old`, and part 5 from `ΔP` alone.
@@ -438,14 +447,14 @@ fn at_parts<V: Clone>(
 /// against a brute force over the consolidated states:
 ///
 /// * each view's requests: the parts of its driving rows, those that pass V19's
-///   predicates for V19; V17 asks for the lines of the parts of `ΔL` too;
+///   predicate for V19; V17 asks for the lines of the parts of `ΔL` too, and V9
+///   asks `P⁺` alone, for the parts of `ΔL` and `ΔPS`;
 /// * `P⁺`, the parts after, and `L⁻` and `PS⁻`, the lines and the supplies
 ///   before, at the union of the built views' requests;
 /// * each built view's delta rule, `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) - V(before)`
 ///   under the view's predicates, or with Partsupp for `PS ⋈ P`, the join that V2,
-///   V9, V16 and V20 share, from the readers alone.
-///   V17's, and V9's second join, whose readers a hook builds, are checked through
-///   their circuits.
+///   V16 and V20 share, from the readers alone. V17's and V9's, whose readers are
+///   their own, are checked through their circuits.
 fn check_readers(
     views: ViewSet,
     old_runs: Vec<Vec<SourceRow>>,
@@ -494,7 +503,18 @@ fn check_readers(
                     partkeys(&delta_lines, v19_keeps_line),
                     partkeys(&delta_parts, |_| true),
                 ),
-                MipView::V2 | MipView::V9 | MipView::V16 | MipView::V20 => (
+                MipView::V9 => {
+                    let of_lines = partkeys(&delta_lines, |_| true);
+                    let of_supplies = partkeys(&delta_supplies, |_| true);
+                    let of_either = &of_lines | &of_supplies;
+                    prop_assert_eq!(
+                        requests_of(readers, view),
+                        [Some(groups(of_either.clone())), None, None]
+                    );
+                    requested_parts.extend(of_either);
+                    continue;
+                }
+                MipView::V2 | MipView::V16 | MipView::V20 => (
                     partkeys(&delta_supplies, |_| true),
                     partkeys(&delta_parts, |_| true),
                 ),
@@ -557,7 +577,7 @@ fn check_readers(
             );
         }
     }
-    if reads_supplies(views) {
+    if some_view_joins_supplies(views) {
         let terms = join_supplies(&delta_supplies, &parts_after)
             .into_iter()
             .chain(join_supplies(&supplies_before, &delta_parts));
@@ -721,17 +741,15 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
             let state = || build_state.clone();
             let v14 = q14::join_lineitems_parts(&line_stream, &part_stream, state(), view_row);
             let v19 = q19::join_lineitems_parts(&line_stream, &part_stream, state(), view_row);
-            // As in the circuit of the program, V9 and V20 take their columns out of the
-            // one join of the supplies and their parts.
-            let supplied = q20::join_supplies_parts(
+            let v20 =
+                q20::join_supplies_parts(&supply_stream, &part_stream, state(), supply_view_row);
+            let v9 = q9::join_lines_supplies_parts(
+                &line_stream,
                 &supply_stream,
                 &part_stream,
                 state(),
-                |part, supply, columns| Tup3(*part, *supply, columns.clone()),
+                sold_row,
             );
-            let v20 =
-                supplied.map(|Tup3(part, supply, columns)| supply_view_row(part, supply, columns));
-            let v9 = q9::join_lineitems_supplies(&line_stream, &supplied, state(), sold_row);
             let v17 = q17::view_v17(&line_stream, &part_stream, state(), small_line);
             let outputs = (
                 [v14.output(), v19.output()],

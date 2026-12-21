@@ -10,8 +10,9 @@
 //!   aggregate and two joins, with every state they read from the index too
 //!   ([`merged_index_p::q17`]).
 //! * `W = Partsupp ⋈ Part` is one join, `ΔW = ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP`, which `V20`,
-//!   `V16`, `V2` and `V9` share with the union of their columns. `V20` projects `ΔW`.
-//! * `V9` joins it to the lines, at the supply: `ΔL ⋈ W⁺ + L⁻ ⋈ ΔW`
+//!   `V16` and `V2` share with the union of their columns. `V20` projects `ΔW`.
+//! * `V9` joins the lines to their supplies, at the supply, and that join to the
+//!   parts: `ΔJ₁ = ΔL ⋈ PS⁺ + L⁻ ⋈ ΔPS`, then `ΔJ₁ ⋈ P⁺ + J₁⁻ ⋈ ΔP`
 //!   ([`merged_index_p::q9`]).
 //!
 //! These operators sit in one named region, [`TRIE_PIPELINE_REGION`], and keep no
@@ -242,8 +243,8 @@ pub fn views(circuit: &mut RootCircuit, state: MipViews) -> (TrieInputs, ViewStr
     });
 
     // The stored `W`s. V16's antijoin and V2's join integrate the same stream, and
-    // DBSP's trace cache hands them this trace instead of building another. V9's first
-    // join gets its own.
+    // DBSP's trace cache hands them this trace instead of building another. V9's `W`,
+    // by order, gets its own.
     circuit.region(STORED_W_REGION, || {
         if let Some(supplied_parts) = &pipeline.supplied_parts {
             supplied_parts.shard_accumulate_integrate_trace();
@@ -362,9 +363,9 @@ fn trie_pipeline(
         )
     });
 
-    // `Δ(PS ⋈ P)`, shared by `V2`, `V9`, `V16` and `V20`. `V20` projects it, `V9` joins
-    // it to the lines, and the others go on with it above the sort boundary.
-    let supplied_parts = [MipView::V2, MipView::V9, MipView::V16, MipView::V20]
+    // `Δ(PS ⋈ P)`, shared by `V2`, `V16` and `V20`. `V20` projects it, and the others go
+    // on with it above the sort boundary.
+    let supplied_parts = [MipView::V2, MipView::V16, MipView::V20]
         .into_iter()
         .any(|view| built.contains(view))
         .then(|| {
@@ -385,30 +386,28 @@ fn trie_pipeline(
                 Tup4::new(partkey.0, part.4.clone(), supply.0, supply.1)
             })
         });
-    let sold_lines = supplied_parts
-        .as_ref()
-        .filter(|_| built.contains(MipView::V9))
-        .map(|supplied_parts| {
-            q9::join_lineitems_supplies(
-                lines_by_partkey,
-                supplied_parts,
-                state.clone(),
-                |supply, line, priced| -> Tup2<i64, SoldLineColumns> {
-                    let columns = Tup8::new(
-                        supply.0,
-                        priced.0.clone(),
-                        line.1,
-                        line.2,
-                        line.3,
-                        line.4,
-                        priced.1,
-                        supply.1,
-                    );
-                    Tup2::new(line.0, columns)
-                },
-            )
-            .map_index(|Tup2(orderkey, columns)| (Tup1::new(*orderkey), columns.clone()))
-        });
+    let sold_lines = built.contains(MipView::V9).then(|| {
+        q9::join_lines_supplies_parts(
+            lines_by_partkey,
+            supplies_by_partkey,
+            parts_by_partkey,
+            state.clone(),
+            |supply, line, priced| -> Tup2<i64, SoldLineColumns> {
+                let columns = Tup8::new(
+                    supply.0,
+                    priced.0.clone(),
+                    line.1,
+                    line.2,
+                    line.3,
+                    line.4,
+                    priced.1,
+                    supply.1,
+                );
+                Tup2::new(line.0, columns)
+            },
+        )
+        .map_index(|Tup2(orderkey, columns)| (Tup1::new(*orderkey), columns.clone()))
+    });
     let supplied_parts = supplied_parts
         .filter(|_| built.contains(MipView::V16) || built.contains(MipView::V2))
         .map(|supplied_parts| {

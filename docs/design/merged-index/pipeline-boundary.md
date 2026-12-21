@@ -95,7 +95,7 @@ Native joins Supplier with Partsupp first, then the nations with their regions, 
 
 Q9's view on MI_P ([decisions.md](decisions.md#2026-12-20-q9-is-the-seventh-view-over-mi_p)) joins each line item to its order and its supplier, which can both change, and the supplier to its nation.
 
-- **The pipeline** is `W = L ⋈ (PS ⋈ P)`, two joins on the trie. The first is the one that V2, V16 and V20 share.
+- **The pipeline** is `W = (L ⋈ PS) ⋈ P`, two joins on the trie, in the workbook's order (its Table 4.13). It shares `P⁺` with the other views, but no join.
 - **The boundary** re-indexes `ΔW` by `l_orderkey`, and its integral is the stored `W`, in `stored_w`.
 - **Two stock joins follow.** The join with Orders reads the stored `W` and Orders' trace. Its output is re-indexed by `l_suppkey` for the join with Supplier, which keeps that input too, as any stock join does. So the state above the boundary holds two copies of `W`'s rows, in two orders. One copy per partner that can change is what DBSP's join rule costs.
 - **The order of the two** follows the appendix's table (O, S, N). The refreshes change Orders and never Supplier.
