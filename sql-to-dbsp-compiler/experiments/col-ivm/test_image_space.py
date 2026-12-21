@@ -142,6 +142,17 @@ class ImageSpaceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no profile graph"):
             image_space.load_graphs(self.root / "runs", "native")
 
+    def test_graphs_come_from_mi_ps_pilot_too(self) -> None:
+        run = self.root / "runs" / "run-1-reconstructed"
+        run.mkdir(parents=True)
+        (run / "report.view.graph.json").write_text(json.dumps(GRAPH))
+        graphs = image_space.load_graphs(self.root / "runs", "reconstructed")
+        self.assertEqual(sorted(graphs), [1])
+        native = self.root / "runs" / "run-1-native"
+        native.mkdir()
+        (native / "report.base.graph.json").write_text(json.dumps(GRAPH))
+        self.assertEqual(sorted(image_space.load_graphs(self.root / "runs", "native")), [0])
+
     def test_render_puts_the_largest_trace_first_and_sums_the_files(self) -> None:
         totals = image_space.traces(
             [blocks_line("w0-a.feldera", [(10, 160, 0)]),

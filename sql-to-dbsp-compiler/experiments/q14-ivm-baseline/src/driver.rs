@@ -626,6 +626,17 @@ pub fn run(config: &Config) -> Result<Vec<RefreshReport>> {
         });
         std::fs::write(path, serde_json::to_vec_pretty(&report)?)
             .with_context(|| format!("writing {}", path.display()))?;
+        // The graphs of both circuits beside the report, as Q3's driver
+        // writes them: `trace_inventory.py` and `image_space.py` read them.
+        let (base_graph, view_graph) = pipeline.profile_graphs()?;
+        for (extension, graph) in [
+            ("base.graph.json", base_graph),
+            ("view.graph.json", view_graph),
+        ] {
+            let graph_path = path.with_extension(extension);
+            std::fs::write(&graph_path, graph)
+                .with_context(|| format!("writing {}", graph_path.display()))?;
+        }
     }
     Ok(reports)
 }
@@ -1062,6 +1073,18 @@ mod tests {
             let mut served: Vec<_> = sources.keys().flat_map(|views| views.split('+')).collect();
             served.sort();
             assert_eq!(served, views::names());
+        }
+        // Both circuits' profile graphs lie beside the report, each with the
+        // trace of a table of its own circuit.
+        let first_view = format!("view {}", views::names()[0].to_lowercase());
+        for (file, table) in [
+            ("report.base.graph.json", "table lineitem"),
+            ("report.view.graph.json", first_view.as_str()),
+        ] {
+            let text = std::fs::read_to_string(path.join(file))?;
+            let graph: Value = serde_json::from_str(&text)?;
+            assert!(!graph["nodes"].is_null(), "{file}");
+            assert!(text.contains(table), "{file} lacks {table}");
         }
         // A second run may not reuse the storage directory.
         assert!(run(&config).is_err());
