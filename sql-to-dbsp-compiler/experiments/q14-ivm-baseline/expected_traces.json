@@ -136,7 +136,7 @@
         {
           "name": "base_nation",
           "views": [],
-          "role": "base: base table Nation, primary-key input map",
+          "role": "base table Nation, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table nation"
@@ -149,7 +149,7 @@
         {
           "name": "base_region",
           "views": [],
-          "role": "base: base table Region, primary-key input map",
+          "role": "base table Region, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table region"
@@ -629,7 +629,7 @@
         {
           "name": "base_nation",
           "views": [],
-          "role": "base: base table Nation, primary-key input map",
+          "role": "base table Nation, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table nation"
@@ -642,7 +642,7 @@
         {
           "name": "base_region",
           "views": [],
-          "role": "base: base table Region, primary-key input map",
+          "role": "base table Region, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table region"
