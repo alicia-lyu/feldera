@@ -699,8 +699,9 @@ The MI_P contributor asked on 2026-12-20 for features before performance, with e
 
 - **Column added.** Part gains `p_name`. Every Part payload of MI_P changes, and so do both modes' base tables, so images are written anew.
 - **The view.** `V20 = Part ⋈ Partsupp` on `partkey`, with `p_name`, `ps_suppkey`, and `ps_availqty`. Q20's predicates all use substitution parameters: the prefix of `p_name`, the year of the shipped quantities, and the nation. They go to the residual query (the rule of 2026-12-04), which also reads Lineitem, Supplier, and Nation.
-- **The refreshes do not reach it.** TPC-H's refreshes change only Orders and Lineitem, so `V20`'s upkeep is tested by the general transcript and the proptests. Reconstructed mode keeps no trace for it; native keeps a Partsupp trace and widens the Part trace that `V14` reads.
-- **Unconfirmed and still to run**, as for Q19: the comparison with the TPC-H workbook's definition, and the small-scale check on dbgen data. The synthetic files of Q19's entry, with Partsupp's 8,000 rows, passed a verified run and a run from an image in both modes, with every view's row counts equal to SQLite's. Nothing is measured yet.
+- **The refreshes do not reach it.** TPC-H's refreshes change only Orders and Lineitem, so `V20`'s upkeep is tested by the general transcript and the proptests. Reconstructed mode keeps no partner trace for it, only the view's own; native keeps a Partsupp trace and widens the Part trace that `V14` reads.
+- **Unconfirmed**, as for Q19: the comparison with the TPC-H workbook's definition.
+- **The small-scale check.** The synthetic files of Q19's entry, with Partsupp's 8,000 rows, passed a verified run and a run from an image in both modes, with every view's row counts equal to SQLite's. On 2026-12-21 the check ran on dbgen's files at scale factor 0.01, as Q19's did, and every count of the trace inventory equals SQLite's: natively, V20 adds Partsupp by `ps_partkey` (8,000 supplies of 2,000 parts) and its view (8,000 rows), and the Part trace that it shares with V14 carries `(p_type, p_name)`; in reconstructed mode it adds only its view. Nothing is measured yet.
 
 ## Superseded and withdrawn
 
