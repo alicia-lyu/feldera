@@ -1,0 +1,296 @@
+{
+  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V14, V19). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
+  "tables": {
+    "part": [
+      "p_partkey",
+      "p_name",
+      "p_mfgr",
+      "p_brand",
+      "p_type",
+      "p_size",
+      "p_container",
+      "p_retailprice",
+      "p_comment"
+    ],
+    "partsupp": [
+      "ps_partkey",
+      "ps_suppkey",
+      "ps_availqty",
+      "ps_supplycost",
+      "ps_comment"
+    ],
+    "lineitem": [
+      "l_orderkey",
+      "l_partkey",
+      "l_suppkey",
+      "l_linenumber",
+      "l_quantity",
+      "l_extendedprice",
+      "l_discount",
+      "l_tax",
+      "l_returnflag",
+      "l_linestatus",
+      "l_shipdate",
+      "l_commitdate",
+      "l_receiptdate",
+      "l_shipinstruct",
+      "l_shipmode",
+      "l_comment"
+    ]
+  },
+  "modes": {
+    "native": {
+      "state_files": [
+        {
+          "name": "base_error_view_delay",
+          "views": [],
+          "role": "the base circuit's delay of the catalog's constant empty input to its error view; no view's state",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "Z^-1 in root"
+          }
+        },
+        {
+          "name": "view_error_view_delay",
+          "views": [],
+          "role": "the view circuit's delay of the catalog's constant empty input to its error view; no view's state",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Z^-1 in root"
+          }
+        }
+      ],
+      "traces": [
+        {
+          "name": "base_part",
+          "views": [],
+          "role": "base table Part, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table part"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part",
+            "values": "SELECT COUNT(*) FROM part"
+          }
+        },
+        {
+          "name": "base_partsupp",
+          "views": [],
+          "role": "base table Partsupp, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table partsupp"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM partsupp",
+            "values": "SELECT COUNT(*) FROM partsupp"
+          }
+        },
+        {
+          "name": "base_lineitem",
+          "views": [],
+          "role": "base table Lineitem, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table lineitem"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM lineitem",
+            "values": "SELECT COUNT(*) FROM lineitem"
+          }
+        },
+        {
+          "name": "v14_part_by_partkey",
+          "views": [
+            "V14"
+          ],
+          "role": "V14 P: Part by p_partkey with V14's column, read by the line delta (P+ from dL)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "part[key=p_partkey; value=p_type]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part",
+            "values": "SELECT COUNT(*) FROM part"
+          }
+        },
+        {
+          "name": "v14_lineitem_by_partkey",
+          "views": [
+            "V14"
+          ],
+          "role": "V14 L: Lineitem projected to the columns of V14 and V19, by l_partkey with V14's columns, read by the part delta (L- from dP)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
+            "values": "SELECT COUNT(*) FROM lineitem"
+          }
+        },
+        {
+          "name": "v19_sigma_part_by_partkey",
+          "views": [
+            "V19"
+          ],
+          "role": "V19 sigma(P) by p_partkey: the parts of one of the three arms (container and size), with V19's columns, read by the line delta (sigma(P)+ from dL)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "part[where; key=p_partkey; value=p_brand,p_container]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part WHERE ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))",
+            "values": "SELECT COUNT(*) FROM part WHERE ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))"
+          }
+        },
+        {
+          "name": "v19_sigma_lineitem_by_partkey",
+          "views": [
+            "V19"
+          ],
+          "role": "V19 sigma(L) by l_partkey: the lines shipped by air and delivered in person, with V19's columns, read by the part delta (sigma(L)- from dP)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "map(lineitem)[where; key=l_partkey; value=l_orderkey,l_linenumber,l_quantity,l_extendedprice,l_discount]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'",
+            "values": "SELECT COUNT(*) FROM lineitem WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'"
+          }
+        },
+        {
+          "name": "view_v14",
+          "views": [
+            "V14"
+          ],
+          "role": "the materialized view V14's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v14"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v19",
+          "views": [
+            "V19"
+          ],
+          "role": "the materialized view V19's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v19"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON' AND ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))",
+            "values": null
+          }
+        }
+      ]
+    },
+    "reconstructed": {
+      "trie_pipeline_region": false,
+      "state_files": [
+        {
+          "name": "base_error_view_delay",
+          "views": [],
+          "role": "the base circuit's delay of the catalog's constant empty input to its error view; no view's state",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "Z^-1 in root"
+          }
+        }
+      ],
+      "traces": [
+        {
+          "name": "base_part",
+          "views": [],
+          "role": "base table Part, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table part"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part",
+            "values": "SELECT COUNT(*) FROM part"
+          }
+        },
+        {
+          "name": "base_partsupp",
+          "views": [],
+          "role": "base table Partsupp, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table partsupp"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM partsupp",
+            "values": "SELECT COUNT(*) FROM partsupp"
+          }
+        },
+        {
+          "name": "base_lineitem",
+          "views": [],
+          "role": "base table Lineitem, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table lineitem"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM lineitem",
+            "values": "SELECT COUNT(*) FROM lineitem"
+          }
+        },
+        {
+          "name": "merged_index",
+          "views": [
+            "V14",
+            "V19"
+          ],
+          "role": "the MI_P merged index: one entry per part, supply and line item",
+          "found_by": {
+            "named": "q14_manual_merged_index"
+          },
+          "count": {
+            "keys": "SELECT (SELECT COUNT(*) FROM part) + (SELECT COUNT(*) FROM partsupp) + (SELECT COUNT(*) FROM lineitem)",
+            "values": "SELECT (SELECT COUNT(*) FROM part) + (SELECT COUNT(*) FROM partsupp) + (SELECT COUNT(*) FROM lineitem)"
+          }
+        },
+        {
+          "name": "view_v14",
+          "views": [
+            "V14"
+          ],
+          "role": "the materialized view V14's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v14"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v19",
+          "views": [
+            "V19"
+          ],
+          "role": "the materialized view V19's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v19"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON' AND ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))",
+            "values": null
+          }
+        }
+      ]
+    }
+  }
+}
