@@ -21,6 +21,10 @@ step's outcome ([decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-sma
 ./view_check.sh --views V3,V12   # a subset (its own images; no inventory)
 ```
 
+MI_P's check is `q14-ivm-baseline/view_check.sh`, with the same steps and its own
+`expected_traces.json`; it writes to `q14-ivm-baseline/target/view-check/<timestamp>/`
+([q14-ivm-baseline/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/q14-ivm-baseline/CLAUDE.md#the-mac-view-check)).
+
 Raw artifacts (logs, graph exports, reports) go in ignored `target/` directories. They are
 local only and not tracked documentation.
 
