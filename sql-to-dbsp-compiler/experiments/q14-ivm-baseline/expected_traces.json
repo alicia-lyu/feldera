@@ -123,7 +123,7 @@
         {
           "name": "base_supplier",
           "views": [],
-          "role": "base: base table Supplier, primary-key input map",
+          "role": "base table Supplier, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table supplier"
@@ -616,7 +616,7 @@
         {
           "name": "base_supplier",
           "views": [],
-          "role": "base: base table Supplier, primary-key input map",
+          "role": "base table Supplier, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table supplier"
