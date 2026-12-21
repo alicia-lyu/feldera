@@ -16,7 +16,7 @@ use crate::data::{Change, Line, Part, Partsupp, Reference, Supplier};
 use crate::pipeline::Pipeline;
 use crate::views;
 
-/// A part that V19 keeps: `SM BOX` of the largest size of its arm. Its name
+/// A part of Q19's first arm: `SM BOX` of the arm's largest size. Its name
 /// follows its type, so a part that is retyped changes in V20 too.
 fn part(key: i64, part_type: &str) -> Part {
     Part {
@@ -212,7 +212,7 @@ fn general_fixtures() -> Vec<Fixture> {
             false,
         ),
         ("empty-in-steps", Change::default(), true),
-        // The rest only V19's predicates tell apart. Line (99, 1) of part 1
+        // The rest only V19 tells apart. Line (99, 1) of part 1
         // leaves V19 by its mode; (104, 1) stays, by the other air mode; and a
         // line outside V19 arrives.
         (
@@ -227,10 +227,11 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             false,
         ),
-        // Part 1 leaves V19 by its size and part 2 changes arm; part 3 leaves
-        // by its container.
+        // Parts change their size and container, which V19 keeps for the
+        // residual query: part 1 leaves its arm by its size, part 2 changes
+        // arm, and part 3 leaves every arm by its container.
         (
-            "parts-cross-the-part-predicate",
+            "parts-change-their-package",
             Change {
                 parts: inserted([
                     packed_part(1, "AA", "SM BOX", 6),
@@ -241,9 +242,9 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             false,
         ),
-        // Part 1 returns by another arm while line (99, 1) returns by its mode
-        // and (106, 1) changes outside V19. Part 3 changes outside V19 and
-        // gains a line that would pass.
+        // Part 1 changes its container, a column of V19, while line (99, 1)
+        // returns by its mode and (106, 1) changes outside V19. Part 3 changes
+        // its type and container, and gains a line that passes.
         (
             "both-sides-cross-at-once",
             Change {
@@ -498,10 +499,11 @@ fn general_transcript() -> Result<()> {
     write_transcript("Q14_GENERAL_TRANSCRIPT", &transcript)
 }
 
-/// Every constant of V19's predicates, against the reference's own copy of them:
-/// each container that dbgen writes at the sizes around every arm's bounds, and
-/// each ship instruction with each ship mode, `AIR REG` included, which dbgen does
-/// not write. The second transaction moves every part to the next size.
+/// Every constant of Q19, against the reference's own copy of V19's predicate:
+/// each container that dbgen writes at the sizes around every arm's bounds,
+/// which V19 keeps whatever they are, and each ship instruction with each ship
+/// mode, `AIR REG` included, which dbgen does not write. The second transaction
+/// moves every part to the next size.
 #[test]
 fn every_constant_of_v19_matches_the_reference() -> Result<()> {
     const SIZES: [i32; 10] = [-1, 0, 1, 2, 5, 6, 10, 11, 15, 16];
@@ -683,8 +685,8 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
 }
 
 /// One random state of small tables: 2 suppliers, each absent or with a comment
-/// that V16 looks for or not; 4 parts (each absent or of 2 types, and within or
-/// past V19's largest size), all of one brand, so that they share groups of V16;
+/// that V16 looks for or not; 4 parts (each absent or of 2 types and 2 sizes, a
+/// column of V19), all of one brand, so that they share groups of V16;
 /// Partsupp rows over the 2 suppliers; and 6 line items, each absent or on a random
 /// part and supplier, by air or by truck, and light or heavy.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
