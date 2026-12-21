@@ -222,8 +222,8 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
         );
 
         with_readers(&state, |readers| {
-            // `P⁺` requests the parts of `ΔL`; `L⁻` those of `ΔP`. Every row
-            // here passes V19's predicates, so V14 and V19 request the same.
+            // `P⁺` requests the parts of `ΔL`; `L⁻` those of `ΔP`. Every line
+            // here passes V19's predicate, so V14 and V19 request the same.
             let of_parts = Some(groups([1, 2, 5]));
             for view in [MipView::V14, MipView::V19] {
                 assert_eq!(
@@ -622,7 +622,7 @@ fn small_key() -> impl Strategy<Value = SmallKey> {
 /// The row of `key` with one of four payloads (`variant`) and `weight`. The
 /// types are ordered against their packed form (`AAA` < `BB` < `C`, but the
 /// packed length comes first), so a replaced type arrives in `Dlt` against
-/// the typed order. Two of the four payloads pass V19's predicates.
+/// the typed order. Two of the four line payloads pass V19's predicate.
 fn small_row(key: &SmallKey, variant: u8, weight: i64) -> SourceRow {
     let variant = usize::from(variant);
     match *key {
