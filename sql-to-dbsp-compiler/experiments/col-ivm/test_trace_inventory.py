@@ -172,6 +172,32 @@ class TraceInventoryTest(unittest.TestCase):
         self.assertEqual(generated.table_of, {"s0": "customer"})
         self.assertEqual(generated.describe("s1"), "customer[key=c_nationkey; value=c_custkey]")
 
+    def test_an_index_over_a_projection_names_the_projected_columns(self) -> None:
+        projected = LIB_RS.replace("""let s3: Stream""", """let s4: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
+    move |p0: &Tup2<i64, i64>| -> Tup1<i64> { Tup1::new((*p0).1) },
+);
+let s5: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s4.map_index(
+    move |p0: &Tup1<i64>| -> (Tup1<i64>, Tup0) { (Tup1::new((*p0).0), STATIC_x.clone()) },
+);
+let s6: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
+    move |p0: &Tup2<i64, i64>| -> Tup1<i64> { Tup1::new(plus((*p0).0, (*p0).1)) },
+);
+let s3: Stream""")
+        generated = trace_inventory.GeneratedCircuit(projected)
+        self.assertEqual(generated.stream_columns("s4"), {0: "c_nationkey"})
+        self.assertEqual(generated.describe("s5"), "map(customer)[key=c_nationkey; value=]")
+        # A map that computes a value is no projection.
+        self.assertIsNone(generated.stream_columns("s6"))
+
+    def test_a_re_index_of_a_computed_stream_renders_as_an_operator(self) -> None:
+        computed = LIB_RS.replace("""let s3: Stream""", """let s4: Stream<RootCircuit, WSet<Tup2<i64, i64>>> = s0.distinct().mark_distinct();
+let s5: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s4.map_index(
+    move |p0: &Tup2<i64, i64>| -> (Tup1<i64>, Tup0) { (Tup1::new((*p0).1), STATIC_x.clone()) },
+);
+let s3: Stream""")
+        generated = trace_inventory.GeneratedCircuit(computed)
+        self.assertEqual(generated.describe("s5"), "map_index(distinct(customer))")
+
     def test_a_trace_is_found_by_its_writer_and_a_view_by_its_catalog_cluster(self) -> None:
         graph_ = self.graphs[1]
         self.assertEqual(trace_inventory.describe_trace(graph_, 5, self.generated),
@@ -299,6 +325,22 @@ class TraceInventoryTest(unittest.TestCase):
         trace_inventory.check_region("reconstructed", expected, self.region_graph(False), result)
         self.assertEqual(result.problems, [])
         self.assertEqual(result.state_above_region, ["i integrate"])
+
+    def test_a_circuit_without_a_region_says_so_and_may_not_have_one(self) -> None:
+        expected = {"modes": {"reconstructed": {"trie_pipeline_region": False, "traces": []}}}
+        plain = image_space.Graph({"nodes": {"id": "n", "label": "root", "nodes": [
+            node("nn21", "Map @ q/s/lib.rs:1:1")]}, "edges": []})
+        result = trace_inventory.Result()
+        trace_inventory.check_region("reconstructed", expected, plain, result)
+        self.assertEqual(result.problems, [])
+        result = trace_inventory.Result()
+        trace_inventory.check_region("reconstructed", expected, self.region_graph(False), result)
+        self.assertEqual(len(result.problems), 1)
+        self.assertIn("says it has none", result.problems[0])
+        # Without the flag a graph with no region fails, so a renamed region cannot pass.
+        del expected["modes"]["reconstructed"]["trie_pipeline_region"]
+        with self.assertRaisesRegex(ValueError, "no region named trie_pipeline"):
+            trace_inventory.check_region("reconstructed", expected, plain, trace_inventory.Result())
 
     def test_the_integral_of_the_stored_w_region_is_its_own_class(self) -> None:
         graph_ = image_space.Graph({"nodes": {"id": "n", "label": "root", "nodes": [
