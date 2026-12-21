@@ -1,6 +1,17 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V14, V16, V17, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
+  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V2, V14, V16, V17, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
   "tables": {
+    "region": [
+      "r_regionkey",
+      "r_name",
+      "r_comment"
+    ],
+    "nation": [
+      "n_nationkey",
+      "n_name",
+      "n_regionkey",
+      "n_comment"
+    ],
     "supplier": [
       "s_suppkey",
       "s_name",
@@ -123,17 +134,44 @@
           }
         },
         {
-          "name": "v14_v16_v17_v20_part_by_partkey",
+          "name": "base_nation",
+          "views": [],
+          "role": "base: base table Nation, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table nation"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM nation",
+            "values": "SELECT COUNT(*) FROM nation"
+          }
+        },
+        {
+          "name": "base_region",
+          "views": [],
+          "role": "base: base table Region, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table region"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM region",
+            "values": "SELECT COUNT(*) FROM region"
+          }
+        },
+        {
+          "name": "v2_v14_v16_v17_v20_part_by_partkey",
           "views": [
+            "V2",
             "V14",
             "V16",
             "V17",
             "V20"
           ],
-          "role": "V14, V16, V17 and V20 P: Part by p_partkey with the four views' columns, read by the line delta (P+ from dL) and the supply delta (P+ from dPS)",
+          "role": "V2, V14, V16, V17 and V20 P: Part by p_partkey with the five views' columns, read by the line delta (P+ from dL), the supply delta (P+ from dPS) and V2's SPSRN delta (P+ from dSPSRN)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name]"
+            "descriptor": "part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name]"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part",
@@ -240,7 +278,7 @@
           "role": "V17 LP = L join P, by partkey, read by the average's delta (LP+ from dAvg)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Plus@join(map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name])"
+            "descriptor": "Plus@join(map(lineitem)[key=l_partkey; value=l_orderkey,l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name])"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem JOIN part ON p_partkey = l_partkey",
@@ -255,7 +293,7 @@
           "role": "V16 PS join P, by ps_suppkey with the group, the left input of the left join with the complaining suppliers, read by their delta The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Plus@join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name])"
+            "descriptor": "Plus@join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name])"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT ps_suppkey) FROM partsupp JOIN part ON p_partkey = ps_partkey",
@@ -270,7 +308,7 @@
           "role": "V16 the distinct's input integral: the pairs of group and supplier without a complaint, as key-only rows",
           "found_by": {
             "circuit": 1,
-            "descriptor": "map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name])))"
+            "descriptor": "map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name])))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size, ps_suppkey FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -285,7 +323,7 @@
           "role": "V16 the count's input integral: each group's number of distinct suppliers, as the weight of a key-only row",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name]))))))"
+            "descriptor": "Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name]))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -300,11 +338,119 @@
           "role": "V16 the upsert's output: each group's count of suppliers",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Upsert(AggregateIncremental(Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name]))))))))"
+            "descriptor": "Upsert(AggregateIncremental(Weigh(map_index(distinct(map(left_join_flatmap_balanced(join(partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty], part[key=p_partkey; value=p_mfgr,p_type,p_size,p_brand,p_container,p_name]))))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
             "values": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))"
+          }
+        },
+        {
+          "name": "v2_supplier_by_suppkey",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 S: Supplier by s_suppkey with V2's columns, read by the supply delta (S+ from dPS)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "supplier[key=s_suppkey; value=s_name,s_address,s_nationkey,s_phone,s_acctbal,s_comment]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM supplier",
+            "values": "SELECT COUNT(*) FROM supplier"
+          }
+        },
+        {
+          "name": "v2_partsupp_by_suppkey",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 PS: Partsupp by ps_suppkey with V2's columns, read by the supplier delta (PS- from dS)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "partsupp[key=ps_suppkey; value=ps_partkey,ps_supplycost]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT ps_suppkey) FROM partsupp",
+            "values": "SELECT COUNT(*) FROM partsupp"
+          }
+        },
+        {
+          "name": "v2_region_by_regionkey",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 R: Region by r_regionkey, read only by the Nation delta (R+ from dN), the term for a Nation change",
+          "excluded": true,
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "region[key=r_regionkey; value=r_name]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM region",
+            "values": "SELECT COUNT(*) FROM region"
+          }
+        },
+        {
+          "name": "v2_nation_by_regionkey",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 N: Nation by n_regionkey, read only by the Region delta (N- from dR), the term for a Region change",
+          "excluded": true,
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "nation[key=n_regionkey; value=n_nationkey,n_name]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT n_regionkey) FROM nation",
+            "values": "SELECT COUNT(*) FROM nation"
+          }
+        },
+        {
+          "name": "v2_sps",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 SPS = Supplier join Partsupp, by s_nationkey, read only by the RN delta (SPS+ from dRN), the term for a Nation or Region change",
+          "excluded": true,
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(supplier[key=s_suppkey; value=s_name,s_address,s_nationkey,s_phone,s_acctbal,s_comment], partsupp[key=ps_suppkey; value=ps_partkey,ps_supplycost])"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT s_nationkey) FROM supplier JOIN partsupp ON s_suppkey = ps_suppkey",
+            "values": "SELECT COUNT(*) FROM supplier JOIN partsupp ON s_suppkey = ps_suppkey"
+          }
+        },
+        {
+          "name": "v2_rn",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 RN = Region join Nation, by n_nationkey, read by the SPS delta (RN+ from dSPS)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(region[key=r_regionkey; value=r_name], nation[key=n_regionkey; value=n_nationkey,n_name])"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM nation JOIN region ON n_regionkey = r_regionkey",
+            "values": "SELECT COUNT(*) FROM nation JOIN region ON n_regionkey = r_regionkey"
+          }
+        },
+        {
+          "name": "v2_spsrn",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 SPSRN = SPS join RN, by ps_partkey, read by the part delta (SPSRN- from dP)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Plus@join(join(supplier[key=s_suppkey; value=s_name,s_address,s_nationkey,s_phone,s_acctbal,s_comment], partsupp[key=ps_suppkey; value=ps_partkey,ps_supplycost]), join(region[key=r_regionkey; value=r_name], nation[key=n_regionkey; value=n_nationkey,n_name]))"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT ps_partkey) FROM supplier JOIN partsupp ON s_suppkey = ps_suppkey JOIN nation ON s_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey",
+            "values": "SELECT COUNT(*) FROM supplier JOIN partsupp ON s_suppkey = ps_suppkey JOIN nation ON s_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey"
           }
         },
         {
@@ -381,12 +527,29 @@
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
             "values": null
           }
+        },
+        {
+          "name": "view_v2",
+          "views": [
+            "V2"
+          ],
+          "role": "the materialized view V2's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v2"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey JOIN supplier ON ps_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey",
+            "values": null
+          }
         }
       ]
     },
     "reconstructed": {
       "state_above_region": {
         "accumulate_trace": 2,
+        "integrate": 2,
+        "shard_accumulate_trace": 1,
         "stored_w": 1
       },
       "state_files": [
@@ -397,6 +560,30 @@
           "found_by": {
             "circuit": 0,
             "descriptor": "Z^-1 in root"
+          }
+        },
+        {
+          "name": "v2_nation_integral",
+          "views": [
+            "V2"
+          ],
+          "role": "Nation's integral above the sort boundary (a stock integrate), joined by the delta of W join S; the first `integrate`, by node order",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Z^-1 in integrate",
+            "occurrence": 1
+          }
+        },
+        {
+          "name": "v2_region_integral",
+          "views": [
+            "V2"
+          ],
+          "role": "Region's integral above the sort boundary (a stock integrate), joined by the re-indexed delta of the nations; the second `integrate`, by node order",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "Z^-1 in integrate",
+            "occurrence": 2
           }
         }
       ],
@@ -454,6 +641,32 @@
           }
         },
         {
+          "name": "base_nation",
+          "views": [],
+          "role": "base: base table Nation, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table nation"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM nation",
+            "values": "SELECT COUNT(*) FROM nation"
+          }
+        },
+        {
+          "name": "base_region",
+          "views": [],
+          "role": "base: base table Region, primary-key input map",
+          "found_by": {
+            "circuit": 0,
+            "descriptor": "table region"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM region",
+            "values": "SELECT COUNT(*) FROM region"
+          }
+        },
+        {
           "name": "merged_index",
           "views": [
             "V14",
@@ -472,18 +685,19 @@
           }
         },
         {
-          "name": "v16_stored_w",
+          "name": "v2_v16_stored_w",
           "views": [
+            "V2",
             "V16"
           ],
-          "role": "V16's stored W: Delta(Partsupp join Part) from the trie pipeline, by ps_suppkey with V16's group, integrated in the region `stored_w`; the antijoin keeps it and reads it by the complaining suppliers' delta (W- from dS) The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
+          "role": "The one stored W of V2 and V16: Delta(Partsupp join Part) from the trie pipeline, by ps_suppkey with both views' columns, integrated in the region `stored_w`; V16's antijoin and V2's join with Supplier reuse it, read by the supplier delta (W- from dS). The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
           "found_by": {
             "circuit": 1,
             "descriptor": "stored_w"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT ps_suppkey) FROM partsupp JOIN part ON p_partkey = ps_partkey",
-            "values": "SELECT COUNT(*) FROM (SELECT DISTINCT ps_suppkey, p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey)"
+            "values": "SELECT COUNT(*) FROM partsupp JOIN part ON p_partkey = ps_partkey"
           }
         },
         {
@@ -529,6 +743,21 @@
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
             "values": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))"
+          }
+        },
+        {
+          "name": "v2_supplier_by_suppkey",
+          "views": [
+            "V2"
+          ],
+          "role": "V2 S: Supplier by s_suppkey, the stock join's trace above the sort boundary, read by the stored W's delta (S+ from dW)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "input"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM supplier",
+            "values": "SELECT COUNT(*) FROM supplier"
           }
         },
         {
@@ -603,6 +832,21 @@
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v2",
+          "views": [
+            "V2"
+          ],
+          "role": "the materialized view V2's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v2"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey JOIN supplier ON ps_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey JOIN region ON n_regionkey = r_regionkey",
             "values": null
           }
         }
