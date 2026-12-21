@@ -967,7 +967,7 @@
           "role": "V9 WO = W join Orders, by l_suppkey: the second join's own input, read by the supplier delta (WO- from dS)",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Plus(JoinTrace(Map(MapIndexedZSet(Plus(JoinTrace(Empty left state, Map), JoinTrace(Empty right state, MapIndexedZSet)))), input), JoinTrace(Map(MapIndexedZSet(Plus(JoinTrace(Empty left state, Map), JoinTrace(Empty right state, MapIndexedZSet)))), input))"
+            "descriptor": "Plus(JoinTrace(Map(MapIndexedZSet(Plus(JoinTrace(Empty left state, input), JoinTrace(Empty right state, Plus)))), input), JoinTrace(Map(MapIndexedZSet(Plus(JoinTrace(Empty left state, input), JoinTrace(Empty right state, Plus)))), input))"
           },
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_suppkey) FROM lineitem JOIN partsupp ON ps_partkey = l_partkey AND ps_suppkey = l_suppkey JOIN part ON p_partkey = ps_partkey JOIN orders ON o_orderkey = l_orderkey",

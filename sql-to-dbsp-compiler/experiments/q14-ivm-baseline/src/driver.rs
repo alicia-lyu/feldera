@@ -1128,7 +1128,10 @@ mod tests {
         if cfg!(feature = "merged-index") {
             let sources = session["readers"][0]["sources"].as_object().unwrap();
             let mut served: Vec<_> = sources.keys().flat_map(|views| views.split('+')).collect();
+            // A view that drives a reader from two deltas, as V9 drives `P⁺` from
+            // `ΔL` and `ΔPS`, is in two sources.
             served.sort();
+            served.dedup();
             let mut built = views::names();
             built.sort();
             assert_eq!(served, built);
