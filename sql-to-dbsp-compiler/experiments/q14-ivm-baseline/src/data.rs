@@ -548,6 +548,7 @@ pub struct V19Row {
     pub part_key: i64,
     pub brand: String,
     pub container: String,
+    pub size: i32,
     pub order_key: i64,
     pub line_number: i32,
     pub quantity_hundredths: i64,
@@ -556,25 +557,23 @@ pub struct V19Row {
 }
 
 impl V19Row {
-    /// The row of a line item and its part, if both pass Q19's constant
-    /// predicates. They are written here from the specification, apart from
-    /// `views/V19.sql` and `merged_index_p::q19`, which this checks.
+    /// The row of a line item and its part, if the line passes the tests that
+    /// Q19's arms share. Q19's arms, with each arm's containers and sizes, are
+    /// the residual query's, so no test of the part's columns is made here
+    /// (key_trie_merged_index_order, Section 4.E.15). The tests are written
+    /// here from the specification, apart from `views/V19.sql` and
+    /// `merged_index_p::q19`, which this checks.
     fn of(part: &Part, line: &Line) -> Option<Self> {
-        let largest_size = match part.container.split_once(' ')? {
-            ("SM", "CASE" | "BOX" | "PACK" | "PKG") => 5,
-            ("MED", "BAG" | "BOX" | "PKG" | "PACK") => 10,
-            ("LG", "CASE" | "BOX" | "PACK" | "PKG") => 15,
-            _ => return None,
-        };
         let by_air = matches!(line.ship_mode.as_str(), "AIR" | "AIR REG");
         let in_person = line.ship_instruction == "DELIVER IN PERSON";
-        if part.size < 1 || part.size > largest_size || !by_air || !in_person {
+        if !by_air || !in_person {
             return None;
         }
         Some(Self {
             part_key: part.key,
             brand: part.brand.clone(),
             container: part.container.clone(),
+            size: part.size,
             order_key: line.order_key,
             line_number: line.number,
             quantity_hundredths: line.quantity_hundredths,
@@ -588,6 +587,7 @@ impl V19Row {
             part_key: integer(row, "p_partkey")?,
             brand: string(row, "p_brand")?,
             container: string(row, "p_container")?,
+            size: i32::try_from(integer(row, "p_size")?)?,
             order_key: integer(row, "l_orderkey")?,
             line_number: i32::try_from(integer(row, "l_linenumber")?)?,
             quantity_hundredths: hundredths(row, "l_quantity")?,
@@ -1042,10 +1042,11 @@ mod tests {
         }
     }
 
-    /// Each arm of Q19's `OR` at its largest size and one above, size 0, a
-    /// container of no arm, and each line predicate failing alone.
+    /// A part of every arm, at its bounds and past them, and of no arm, with a
+    /// passing line: V19 keeps each, with the part's container and size. Each
+    /// line predicate failing alone drops the row.
     #[test]
-    fn v19_keeps_the_rows_that_the_constants_of_some_arm_accept() {
+    fn v19_keeps_every_part_and_tests_the_line_alone() {
         let part = |container: &str, size| Part {
             key: 1,
             name: "name".into(),
@@ -1069,14 +1070,15 @@ mod tests {
         };
         let air = line("DELIVER IN PERSON", "AIR");
         for (container, largest) in [("SM CASE", 5), ("MED BAG", 10), ("LG PKG", 15)] {
-            for (size, kept) in [(0, false), (1, true), (largest, true), (largest + 1, false)] {
-                let row = V19Row::of(&part(container, size), &air);
-                assert_eq!(row.is_some(), kept, "{container} of size {size}");
+            for size in [0, 1, largest, largest + 1] {
+                let row = V19Row::of(&part(container, size), &air)
+                    .unwrap_or_else(|| panic!("{container} of size {size}"));
+                assert_eq!((row.container.as_str(), row.size), (container, size));
             }
         }
         for container in ["SM BAG", "MED CASE", "JUMBO PKG", "SM"] {
             assert!(
-                V19Row::of(&part(container, 1), &air).is_none(),
+                V19Row::of(&part(container, 1), &air).is_some(),
                 "{container}"
             );
         }

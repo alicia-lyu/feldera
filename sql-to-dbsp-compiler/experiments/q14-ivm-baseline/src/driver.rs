@@ -925,9 +925,12 @@ mod tests {
         Ok(())
     }
 
+    /// A line item of `part`, delivered in person. Only part 1's are shipped by
+    /// air, so only they pass V19's predicate; order 5's are heavy.
     fn line(order: i64, number: i32, part: i64) -> String {
         let quantity = if order == 5 { 100 } else { 1 };
-        format!("{order}|{part}|10|{number}|{quantity}|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|AIR|c|\n")
+        let mode = if part == 1 { "AIR" } else { "TRUCK" };
+        format!("{order}|{part}|10|{number}|{quantity}|10.00|0.05|0.01|N|O|1996-01-02|d|d|DELIVER IN PERSON|{mode}|c|\n")
     }
 
     fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
@@ -936,8 +939,8 @@ mod tests {
         path
     }
 
-    /// Four parts (parts 5 and 12 have no line items; only part 1 passes V19's
-    /// predicate; V16's groups are those of parts 1 and 2, since the one supplier of
+    /// Four parts (parts 5 and 12 have no line items; only part 1's line items pass
+    /// V19's predicate; V16's groups are those of parts 1 and 2, since the one supplier of
     /// part 5 has a complaint) and four orders; RF1 adds order 5, with a line item each of
     /// parts 1 and 2 and of absent part 9, all heavy enough to bring the parts'
     /// other lines into V17; RF2 deletes orders 1 and 5 and absent

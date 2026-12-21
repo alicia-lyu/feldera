@@ -35,7 +35,7 @@
 
 use dbsp::{
     circuit::{Circuit, RootCircuit},
-    utils::{Tup1, Tup3, Tup4, Tup6, Tup7, Tup8},
+    utils::{Tup1, Tup3, Tup4, Tup6, Tup7, Tup9},
     Error, InputHandle, OrdZSet, Stream,
 };
 use dbsp_adapters::Catalog;
@@ -112,12 +112,13 @@ pub type V16Tuple = Tup4<SqlString, SqlString, i32, i64>;
 /// l_extendedprice)`.
 pub type V17Tuple = Tup6<i64, SqlString, SqlString, i64, i32, SqlDecimal<15, 2>>;
 
-/// A row of `V19`: `(p_partkey, p_brand, p_container, l_orderkey, l_linenumber,
-/// l_quantity, l_extendedprice, l_discount)`.
-pub type V19Tuple = Tup8<
+/// A row of `V19`: `(p_partkey, p_brand, p_container, p_size, l_orderkey,
+/// l_linenumber, l_quantity, l_extendedprice, l_discount)`.
+pub type V19Tuple = Tup9<
     i64,
     SqlString,
     SqlString,
+    i32,
     i64,
     i32,
     SqlDecimal<15, 2>,
@@ -304,10 +305,11 @@ fn trie_pipeline(
             parts_by_partkey,
             state.clone(),
             |partkey, line, part| -> V19Tuple {
-                Tup8::new(
+                Tup9::new(
                     partkey.0,
                     part.1.clone(),
                     part.3.clone(),
+                    part.2,
                     line.1,
                     line.2,
                     line.6,
@@ -601,17 +603,19 @@ pub struct V19Record {
     field0: i64,
     field1: SqlString,
     field2: SqlString,
-    field3: i64,
-    field4: i32,
-    field5: SqlDecimal<15, 2>,
+    field3: i32,
+    field4: i64,
+    field5: i32,
     field6: SqlDecimal<15, 2>,
-    field7: SqlDecimal<4, 2>,
+    field7: SqlDecimal<15, 2>,
+    field8: SqlDecimal<4, 2>,
 }
 
 impl From<V19Record> for V19Tuple {
     fn from(t: V19Record) -> Self {
-        Tup8::new(
+        Tup9::new(
             t.field0, t.field1, t.field2, t.field3, t.field4, t.field5, t.field6, t.field7,
+            t.field8,
         )
     }
 }
@@ -627,32 +631,35 @@ impl From<V19Tuple> for V19Record {
             field5: t.5,
             field6: t.6,
             field7: t.7,
+            field8: t.8,
         }
     }
 }
 
-deserialize_table_record!(V19Record["v19", Variant, 8] {
+deserialize_table_record!(V19Record["v19", Variant, 9] {
     (field0, "p_partkey", false, i64, |_| None),
     (field1, "p_brand", false, SqlString, |_| None),
     (field2, "p_container", false, SqlString, |_| None),
-    (field3, "l_orderkey", false, i64, |_| None),
-    (field4, "l_linenumber", false, i32, |_| None),
-    (field5, "l_quantity", false, SqlDecimal<15, 2>, |_| None),
-    (field6, "l_extendedprice", false, SqlDecimal<15, 2>, |_| None),
-    (field7, "l_discount", false, SqlDecimal<4, 2>, |_| None)
+    (field3, "p_size", false, i32, |_| None),
+    (field4, "l_orderkey", false, i64, |_| None),
+    (field5, "l_linenumber", false, i32, |_| None),
+    (field6, "l_quantity", false, SqlDecimal<15, 2>, |_| None),
+    (field7, "l_extendedprice", false, SqlDecimal<15, 2>, |_| None),
+    (field8, "l_discount", false, SqlDecimal<4, 2>, |_| None)
 });
-serialize_table_record!(V19Record[8]{
+serialize_table_record!(V19Record[9]{
     field0["p_partkey"]: i64,
     field1["p_brand"]: SqlString,
     field2["p_container"]: SqlString,
-    field3["l_orderkey"]: i64,
-    field4["l_linenumber"]: i32,
-    field5["l_quantity"]: SqlDecimal<15, 2>,
-    field6["l_extendedprice"]: SqlDecimal<15, 2>,
-    field7["l_discount"]: SqlDecimal<4, 2>
+    field3["p_size"]: i32,
+    field4["l_orderkey"]: i64,
+    field5["l_linenumber"]: i32,
+    field6["l_quantity"]: SqlDecimal<15, 2>,
+    field7["l_extendedprice"]: SqlDecimal<15, 2>,
+    field8["l_discount"]: SqlDecimal<4, 2>
 });
 
-const V19_SCHEMA: &str = r#"{"name":"v19","case_sensitive":false,"fields":[{"name":"p_partkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"p_brand","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"p_container","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"l_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_quantity","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false}],"materialized":true}"#;
+const V19_SCHEMA: &str = r#"{"name":"v19","case_sensitive":false,"fields":[{"name":"p_partkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"p_brand","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"p_container","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"p_size","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"l_quantity","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false}],"materialized":true}"#;
 
 /// `V20` as the catalog registers it: the same record and relation as the
 /// generated circuit's.
