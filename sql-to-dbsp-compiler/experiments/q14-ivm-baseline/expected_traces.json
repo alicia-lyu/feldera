@@ -121,7 +121,7 @@
         {
           "name": "base_orders",
           "views": [],
-          "role": "base: base table Orders, primary-key input map",
+          "role": "base table Orders, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table orders"
@@ -768,7 +768,7 @@
         {
           "name": "base_orders",
           "views": [],
-          "role": "base: base table Orders, primary-key input map",
+          "role": "base table Orders, primary-key input map",
           "found_by": {
             "circuit": 0,
             "descriptor": "table orders"
