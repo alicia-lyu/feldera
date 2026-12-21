@@ -42,6 +42,30 @@ not sample the partner. Its calls on the partner batch, and its reader callback,
 the `RequestedSlice` read owner. Tests: filter `supplied_snapshot_join` (also covers a delta that a
 source emits at the flush).
 
+## Shared pipeline output
+
+`Stream::shared_pipeline_output(region)` (typed `SharedPipelineOutput` in `src/mono.rs`, the two join
+halves in `src/operator/dynamic/shared_pipeline_output.rs`, decided 2026-12-21) serves several views
+from one stored copy of a pipeline's output `W`, where each view joins its own rows of `W` with a
+changing partner (`pipeline-boundary.md`, "The boundary join"). It is built from the two `JoinTrace`
+operators that `dyn_join_generic` adds, so it computes the same delta,
+`σ_v(ΔW) ⋈ S⁺ + σ_v(W⁻) ⋈ ΔS`, but shares what the views can share:
+
+- **One stored `W`.** The handle builds the integral of `W` once, in a circuit region named by the
+  caller (`stored_w` in the Q3 circuit). It is the only trace of `W`, and the second term reads it.
+- **`.join(partner, σ_v, output)` for each view.** The first term is that view's own `JoinTrace` over
+  `σ_v(ΔW)` and the partner's trace (`shard_accumulate_trace`, one per partner stream through DBSP's
+  trace cache), so a row that `σ_v` rejects costs no lookup.
+- **One `W⁻ ⋈ ΔS` for each partner stream,** cached in the handle, which reads the stored `W` once
+  per step. Each view applies its `σ_v` and `output` to that join's pairs, which is correct since
+  `σ_v` tests only `W`'s columns.
+
+It keeps no trace of its own beyond `W` and the partners' traces. It is not
+`join_generic_with_snapshot_readers`: that join takes state from outside the circuit (the index),
+whereas `W` is a trace inside it, and reading it through a closure would hide the dependency from
+the scheduler. Test: filter `shared_pipeline_output` (random deltas that change `W` and two partners
+in one transaction, cut into several steps, against one `join_generic` per view).
+
 ## Aggregate with supplied snapshot readers
 
 `dyn_aggregate_linear_with_snapshot_readers` (`src/operator/dynamic/aggregate.rs`, typed wrapper
@@ -275,5 +299,5 @@ From the repository root, `cargo +1.96.1 test --offline -p dbsp --lib <filter>`:
 - `merged_index` and its sub-filters (see the merged-index CLAUDE.md);
 - `memtable` (the spine memtable);
 - `budgets`, `no_fill`, `memory_pressure`, `reservation`, `charged`, `compaction_jobs` (the memory model and its compaction memory);
-- `supplied_snapshot_join`, `supplied_snapshot_aggregate`, `run_reads`, `read_owner_cursor`;
+- `supplied_snapshot_join`, `supplied_snapshot_aggregate`, `shared_pipeline_output`, `run_reads`, `read_owner_cursor`;
 - `init_circuits`, `separate_runtimes_miss_each_others_blocks`.
