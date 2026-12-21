@@ -1,7 +1,7 @@
 -- View circuit: the same tables without keys, so they compile to Z-set inputs, and the
--- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, Q10, Q5, and
--- Q18. The tables carry the union of the columns of the views over them (Q3's, Q12's, Q4's, Q10's,
--- Q5's, and Q18's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
+-- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, Q10, Q5,
+-- Q18, Q7, and Q8. The tables carry the union of the columns of the views over them (Q3's, Q12's,
+-- Q4's, Q10's, Q5's, Q18's, Q7's, and Q8's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
 -- for deletions.
 CREATE TABLE Customer (
     c_custkey BIGINT NOT NULL,
@@ -26,6 +26,7 @@ CREATE TABLE Orders (
 CREATE TABLE Lineitem (
     l_orderkey BIGINT NOT NULL,
     l_linenumber INTEGER NOT NULL,
+    l_partkey BIGINT NOT NULL,
     l_suppkey BIGINT NOT NULL,
     l_quantity DECIMAL(15, 2) NOT NULL,
     l_extendedprice DECIMAL(15, 2) NOT NULL,
@@ -46,7 +47,8 @@ CREATE TABLE Nation (
     n_regionkey BIGINT NOT NULL
 );
 
--- Supplier and Region lie outside the merged index too, and only Q5's view reads them. Region is
+-- Supplier and Region lie outside the merged index too, and Q5's view reads both (Q7's and Q8's read
+-- Supplier). Region is
 -- assumed unchanging like Nation (TPC-H fixes it at 5 rows). Supplier may change.
 CREATE TABLE Supplier (
     s_suppkey BIGINT NOT NULL,
@@ -56,6 +58,12 @@ CREATE TABLE Supplier (
 CREATE TABLE Region (
     r_regionkey BIGINT NOT NULL,
     r_name VARCHAR NOT NULL
+);
+
+-- Part lies outside the merged index, and only Q8's view reads it. Like Supplier it may change.
+CREATE TABLE Part (
+    p_partkey BIGINT NOT NULL,
+    p_type VARCHAR NOT NULL
 );
 
 -- Q3 without its predicates (all of them use substitution parameters).
@@ -133,3 +141,40 @@ JOIN (SELECT l_orderkey AS q_orderkey, SUM(l_quantity) AS order_quantity
       FROM Lineitem
       GROUP BY l_orderkey) AS order_sum ON q_orderkey = o_orderkey
 GROUP BY c_custkey, c_name, o_orderkey, o_orderdate, o_totalprice, order_quantity;
+
+-- Q7 without its predicate on the nation pair (`n1.n_name`, `n2.n_name`, which use substitution
+-- parameters, go to the residual query with the grouping and the year of `l_shipdate`): the
+-- workbook's view, the lines shipped in 1995 and 1996 with their supplier's and customer's
+-- nations. Calcite plans a bushy tree, (Nation JOIN Supplier) JOIN ((Lineitem JOIN Orders) JOIN
+-- (Nation JOIN Customer)); the reconstructed circuit's plan is left-deep over the merged index,
+-- with Supplier and both Nations joined above a sort boundary.
+CREATE MATERIALIZED VIEW V7 AS
+SELECT c.c_custkey, o.o_orderkey, l.l_linenumber, n1.n_name AS supp_nation,
+       n2.n_name AS cust_nation, l.l_shipdate, l.l_extendedprice, l.l_discount
+FROM Supplier AS s
+JOIN Lineitem AS l ON s.s_suppkey = l.l_suppkey
+JOIN Orders AS o ON o.o_orderkey = l.l_orderkey
+JOIN Customer AS c ON c.c_custkey = o.o_custkey
+JOIN Nation AS n1 ON s.s_nationkey = n1.n_nationkey
+JOIN Nation AS n2 ON c.c_nationkey = n2.n_nationkey
+WHERE l.l_shipdate BETWEEN DATE '1995-01-01' AND DATE '1996-12-31';
+
+-- Q8 without its predicates (`r_name`, `p_type` and the supplier's nation use substitution
+-- parameters, and go to the residual query with the grouping on the year of `o_orderdate`): the
+-- workbook's view, the lines of orders placed in 1995 and 1996 with their part's type, the
+-- customer's region and the supplier's nation. Calcite plans a bushy tree, ((Orders JOIN Customer)
+-- JOIN (Region JOIN Nation)) JOIN ((Lineitem JOIN Part) JOIN (Nation JOIN Supplier)); the
+-- reconstructed circuit's plan is left-deep over the merged index, with Supplier, Part, both
+-- Nations and Region joined above a sort boundary.
+CREATE MATERIALIZED VIEW V8 AS
+SELECT c.c_custkey, o.o_orderkey, l.l_linenumber, o.o_orderdate, l.l_extendedprice,
+       l.l_discount, p.p_type, r.r_name, n2.n_name AS nation
+FROM Part AS p
+JOIN Lineitem AS l ON p.p_partkey = l.l_partkey
+JOIN Supplier AS s ON s.s_suppkey = l.l_suppkey
+JOIN Orders AS o ON l.l_orderkey = o.o_orderkey
+JOIN Customer AS c ON o.o_custkey = c.c_custkey
+JOIN Nation AS n1 ON c.c_nationkey = n1.n_nationkey
+JOIN Region AS r ON n1.n_regionkey = r.r_regionkey
+JOIN Nation AS n2 ON s.s_nationkey = n2.n_nationkey
+WHERE o.o_orderdate BETWEEN DATE '1995-01-01' AND DATE '1996-12-31';

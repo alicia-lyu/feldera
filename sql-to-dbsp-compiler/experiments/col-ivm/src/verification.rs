@@ -78,6 +78,24 @@ fn suppliers() -> Vec<(Supplier, bool)> {
         .collect()
 }
 
+/// A part of the fixtures: `Line::sample` is of part 155190.
+fn part(key: i64, part_type: &str) -> Part {
+    Part {
+        key,
+        part_type: part_type.into(),
+        ..Part::sample()
+    }
+}
+
+/// The parts of the fixtures that Q8's `V8` joins: 155190, which every fixture line is of, and
+/// 155191. Like Supplier, Part changes after orders and lines are loaded.
+fn parts() -> Vec<(Part, bool)> {
+    [(155_190, "STANDARD POLISHED TIN"), (155_191, "SMALL BRASS")]
+        .into_iter()
+        .map(|(key, part_type)| (part(key, part_type), true))
+        .collect()
+}
+
 /// A customer of the fixtures. Its name, address and nation are columns of Q10 only: `V3` reads
 /// the segment, and `V12` and `V4` read no customer column.
 fn customer(key: i64, segment: &str) -> Customer {
@@ -141,6 +159,7 @@ fn combine(changes: impl IntoIterator<Item = Change>) -> Change {
         combined.nations.extend(change.nations);
         combined.regions.extend(change.regions);
         combined.suppliers.extend(change.suppliers);
+        combined.parts.extend(change.parts);
         combined.customers.extend(change.customers);
         combined.orders.extend(change.orders);
         combined.lines.extend(change.lines);
@@ -157,6 +176,8 @@ struct ViewStates {
     v10: BTreeMap<Q10Row, i64>,
     v5: BTreeMap<Q5Row, i64>,
     v18: BTreeMap<Q18Row, i64>,
+    v7: BTreeMap<Q7Row, i64>,
+    v8: BTreeMap<Q8Row, i64>,
 }
 
 impl ViewStates {
@@ -168,6 +189,8 @@ impl ViewStates {
             v10: views::evaluate_built(View::V10, reference, Reference::evaluate_q10),
             v5: views::evaluate_built(View::V5, reference, Reference::evaluate_q5),
             v18: views::evaluate_built(View::V18, reference, Reference::evaluate_q18),
+            v7: views::evaluate_built(View::V7, reference, Reference::evaluate_q7),
+            v8: views::evaluate_built(View::V8, reference, Reference::evaluate_q8),
         }
     }
 }
@@ -194,6 +217,12 @@ fn apply_reference(state: &mut Reference, change: &Change) {
     }
     for (row, _) in change.suppliers.iter().filter(|(_, insert)| *insert) {
         state.suppliers.insert(row.key, row.clone());
+    }
+    for (row, _) in change.parts.iter().filter(|(_, insert)| !insert) {
+        state.parts.remove(&row.key);
+    }
+    for (row, _) in change.parts.iter().filter(|(_, insert)| *insert) {
+        state.parts.insert(row.key, row.clone());
     }
     for (row, insert) in &change.customers {
         if *insert {
@@ -1347,6 +1376,18 @@ fn verify_output(
             verify_view(catalog, "V18", &before.v18, &after.v18, name)?,
         );
     }
+    if View::V7.is_built() {
+        entry.insert(
+            "V7".into(),
+            verify_view(catalog, "V7", &before.v7, &after.v7, name)?,
+        );
+    }
+    if View::V8.is_built() {
+        entry.insert(
+            "V8".into(),
+            verify_view(catalog, "V8", &before.v8, &after.v8, name)?,
+        );
+    }
     Ok(Value::Object(entry))
 }
 
@@ -1486,6 +1527,7 @@ fn replay_with_image(
                 net_delta.nations.len(),
                 net_delta.regions.len(),
                 net_delta.suppliers.len(),
+                net_delta.parts.len(),
                 net_delta.customers.len(),
                 net_delta.orders.len(),
                 net_delta.lines.len()
@@ -1494,6 +1536,7 @@ fn replay_with_image(
                 change.nations.len(),
                 change.regions.len(),
                 change.suppliers.len(),
+                change.parts.len(),
                 change.customers.len(),
                 change.orders.len(),
                 change.lines.len()
@@ -1515,6 +1558,8 @@ fn replay_with_image(
         assert_eq!(reached.v10, after_view.v10, "{name}: fixture state of V10");
         assert_eq!(reached.v5, after_view.v5, "{name}: fixture state of V5");
         assert_eq!(reached.v18, after_view.v18, "{name}: fixture state of V18");
+        assert_eq!(reached.v7, after_view.v7, "{name}: fixture state of V7");
+        assert_eq!(reached.v8, after_view.v8, "{name}: fixture state of V8");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1757,6 +1802,7 @@ fn rf1_rf2_fixtures() -> Vec<Fixture> {
                 nations: nations(),
                 regions: regions(),
                 suppliers: suppliers(),
+                parts: parts(),
                 customers: vec![
                     (customer(2, "BUILDING"), true),
                     (customer(3, "AUTOMOBILE"), true),
@@ -1834,7 +1880,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 64);
+    assert_eq!(transcript.len(), 78);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -2065,6 +2111,30 @@ fn supplied(order_key: i64, number: i32, supplier_key: i64) -> Line {
     }
 }
 
+/// `line` shipped on `ship_date`, which only Q7 reads.
+fn shipped(order_key: i64, number: i32, ship_date: &str) -> Line {
+    Line {
+        ship_date: ship_date.into(),
+        ..line(order_key, number)
+    }
+}
+
+/// `line` of part `part_key`, which only Q8 reads.
+fn parted(order_key: i64, number: i32, part_key: i64) -> Line {
+    Line {
+        part_key,
+        ..line(order_key, number)
+    }
+}
+
+/// `order` placed on `date`, which only Q8 filters on (and `V5` and `V8` return).
+fn order_on(key: i64, customer_key: i64, date: &str) -> Order {
+    Order {
+        date: date.into(),
+        ..order(key, customer_key)
+    }
+}
+
 /// `V5` is not empty, in either set of fixtures, and follows Q5's rule: a line is a row if its
 /// supplier is in its customer's nation, a supplier that arrives, moves, or is deleted adds or
 /// removes the rows of its lines (which the stored `W` answers), and a customer that moves or an
@@ -2151,6 +2221,140 @@ fn v5_is_populated_and_follows_suppliers_customers_and_orders() -> Result<()> {
         "q5-supplier-deleted-while-referenced",
     ] {
         for view in ["V3", "V12", "V4", "V10"] {
+            assert!(
+                transcript_rows(&transcript, name, view, "delta").is_empty(),
+                "{name}: {view}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The lines of a view's delta as `(order key, line number, weight)`, sorted.
+fn delta_lines(rows: &[Value]) -> Vec<(i64, i64, i64)> {
+    let mut lines: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row[0]["order_key"].as_i64().unwrap(),
+                row[0]["line_number"].as_i64().unwrap(),
+                row[1].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
+/// `V7` is not empty, in either set of fixtures, and follows Q7's rule: a line is a row if it was
+/// shipped from 1995-01-01 to 1996-12-31 (both ends included) and its supplier exists; a supplier
+/// that arrives adds the rows of its lines in the range (the stored `W`'s term `W_s⁻ ⋈ ΔS`, which
+/// the range filters like the other term), and one that moves changes the supplier's nation of its
+/// rows.
+#[test]
+fn v7_is_populated_and_follows_ship_dates_and_suppliers() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V7"]["view"].as_array().unwrap().is_empty()),
+            "V7 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V7", "delta");
+    assert_eq!(
+        delta_lines(delta("q7-lines-on-the-range-edges")),
+        [(600, 2, 1), (600, 3, 1)]
+    );
+    // The line shipped on the first day leaves, the one before the range enters.
+    assert_eq!(
+        delta_lines(delta("q7-ship-date-moves")),
+        [(600, 1, 1), (600, 2, -1)]
+    );
+    assert!(delta("q7-lines-of-unknown-suppliers").is_empty());
+    // Only the line in the range joins when its supplier arrives.
+    assert_eq!(delta_lines(delta("q7-suppliers-arrive")), [(600, 5, 1)]);
+    let moved = delta("q7-supplier-nation-changes");
+    assert_eq!(delta_lines(moved), [(600, 5, -1), (600, 5, 1)]);
+    let nations: Vec<_> = moved
+        .iter()
+        .map(|row| row[0]["supplier_nation"].as_str().unwrap())
+        .collect();
+    assert!(nations.contains(&"MOZAMBIQUE") && nations.contains(&"PERU"));
+    // `V7` reads no order column and no part: Q8's changes of those do not move it.
+    for name in [
+        "q8-part-arrives",
+        "q8-part-type-changes",
+        "q8-part-deleted-while-referenced",
+        "q8-order-date-moves",
+    ] {
+        assert!(delta(name).is_empty(), "{name}");
+    }
+    Ok(())
+}
+
+/// `V8` is not empty, in either set of fixtures, and follows Q8's rule: a line is a row if its
+/// order was placed from 1995-01-01 to 1996-12-31 (both ends included) and its supplier and part
+/// exist; a part or supplier that arrives, changes or goes (`W_p⁻ ⋈ ΔP`, `W_s⁻ ⋈ ΔS`) changes the
+/// rows of its lines, and an order whose date crosses the range adds or removes its rows.
+#[test]
+fn v8_is_populated_and_follows_order_dates_parts_and_suppliers() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V8"]["view"].as_array().unwrap().is_empty()),
+            "V8 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V8", "delta");
+    // Order 600 is placed on 1996-01-02: every line of it is a row, whatever its ship date.
+    assert_eq!(delta_lines(delta("q7-lines-on-the-range-edges")).len(), 4);
+    assert!(delta("q7-ship-date-moves").is_empty());
+    // Lines of suppliers that arrive later: both join then (`W_s⁻ ⋈ ΔS`).
+    assert!(delta("q7-lines-of-unknown-suppliers").is_empty());
+    assert_eq!(
+        delta_lines(delta("q7-suppliers-arrive")),
+        [(600, 5, 1), (600, 6, 1)]
+    );
+    // The part of order 610's line does not exist: no row, until it arrives.
+    assert!(delta("q8-line-of-an-unknown-part").is_empty());
+    assert_eq!(delta_lines(delta("q8-part-arrives")), [(610, 1, 1)]);
+    let retyped = delta("q8-part-type-changes");
+    assert_eq!(delta_lines(retyped), [(610, 1, -1), (610, 1, 1)]);
+    let types: Vec<_> = retyped
+        .iter()
+        .map(|row| row[0]["part_type"].as_str().unwrap())
+        .collect();
+    assert!(types.contains(&"ECONOMY TIN") && types.contains(&"LARGE COPPER"));
+    assert_eq!(
+        delta_lines(delta("q8-part-deleted-while-referenced")),
+        [(610, 1, -1)]
+    );
+    assert_eq!(
+        delta_lines(delta("q8-part-and-line-arrive-together")),
+        [(610, 2, 1)]
+    );
+    // Orders on the days around the range: those of the first and last day are rows.
+    assert_eq!(
+        delta_lines(delta("q8-order-dates-on-the-range-edges")),
+        [(612, 1, 1), (613, 1, 1)]
+    );
+    assert_eq!(
+        delta_lines(delta("q8-order-date-moves")),
+        [(611, 1, 1), (612, 1, -1)]
+    );
+    let other = delta("q8-other-region");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0][0]["region_name"], "AMERICA");
+    assert_eq!(other[0][0]["nation_name"], "PERU");
+    // A part's change reaches no view but V8.
+    for name in ["q8-part-arrives", "q8-part-type-changes"] {
+        for view in ["V3", "V12", "V4", "V10", "V5", "V18", "V7"] {
             assert!(
                 transcript_rows(&transcript, name, view, "delta").is_empty(),
                 "{name}: {view}"
@@ -2279,6 +2483,7 @@ fn general_fixtures() -> Vec<Fixture> {
                 nations: nations(),
                 regions: regions(),
                 suppliers: suppliers(),
+                parts: parts(),
                 customers: vec![
                     (customer(2, "BUILDING"), true),
                     (customer(3, "AUTOMOBILE"), true),
@@ -3024,6 +3229,196 @@ fn general_fixtures() -> Vec<Fixture> {
                     (with_quantity(501, 1, 100), true),
                     (with_quantity(501, 2, 200), true),
                 ],
+                ..Change::default()
+            },
+            true,
+        ),
+        // Q7's rule: a line shipped from 1995-01-01 to 1996-12-31 whose supplier exists, with the
+        // supplier's nation and the customer's. Order 600 of customer 2 (nation 15) arrives with
+        // four lines of supplier 7706 (nation 15), shipped the day before the range, on its first
+        // and last day, and the day after it: only the middle two are rows of `V7`. Q8's order date
+        // (1996-01-02) is in its range, so all four are rows of `V8`.
+        (
+            "q7-lines-on-the-range-edges",
+            Change {
+                orders: vec![(order(600, 2), true)],
+                lines: vec![
+                    (shipped(600, 1, "1994-12-31"), true),
+                    (shipped(600, 2, "1995-01-01"), true),
+                    (shipped(600, 3, "1996-12-31"), true),
+                    (shipped(600, 4, "1997-01-01"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line's ship date moves out of the range, and another's into it.
+        (
+            "q7-ship-date-moves",
+            Change {
+                lines: vec![
+                    (shipped(600, 2, "1995-01-01"), false),
+                    (shipped(600, 2, "1997-02-02"), true),
+                    (shipped(600, 1, "1994-12-31"), false),
+                    (shipped(600, 1, "1995-06-15"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Two lines of suppliers that do not exist yet: one in the range, one outside it.
+        (
+            "q7-lines-of-unknown-suppliers",
+            Change {
+                lines: vec![
+                    (
+                        Line {
+                            ship_date: "1995-07-01".into(),
+                            ..supplied(600, 5, 7720)
+                        },
+                        true,
+                    ),
+                    (
+                        Line {
+                            ship_date: "1997-07-01".into(),
+                            ..supplied(600, 6, 7721)
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The suppliers arrive: only the line in the range becomes a row of `V7` (`W_s⁻ ⋈ ΔS`
+        // filtered by σ), and both become rows of `V8`.
+        (
+            "q7-suppliers-arrive",
+            Change {
+                suppliers: vec![(supplier(7720, 16), true), (supplier(7721, 16), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A supplier changes nation: its row of `V7` and of `V8` change the supplier's nation.
+        (
+            "q7-supplier-nation-changes",
+            Change {
+                suppliers: vec![(supplier(7720, 16), false), (supplier(7720, 17), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Q8's rule: a line of an order placed in the range whose part exists, with the part's
+        // type. Order 610 (customer 2, dated the last day of 1995) has a line of part 155199,
+        // which does not exist yet: a row of `V7` and not of `V8`.
+        (
+            "q8-line-of-an-unknown-part",
+            Change {
+                orders: vec![(order_on(610, 2, "1995-12-31"), true)],
+                lines: vec![(parted(610, 1, 155_199), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The part arrives (`W_p⁻ ⋈ ΔP`), changes type, and is deleted while its line stays.
+        (
+            "q8-part-arrives",
+            Change {
+                parts: vec![(part(155_199, "ECONOMY TIN"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q8-part-type-changes",
+            Change {
+                parts: vec![
+                    (part(155_199, "ECONOMY TIN"), false),
+                    (part(155_199, "LARGE COPPER"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q8-part-deleted-while-referenced",
+            Change {
+                parts: vec![(part(155_199, "LARGE COPPER"), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A part arrives in the transaction of the line that needs it.
+        (
+            "q8-part-and-line-arrive-together",
+            Change {
+                parts: vec![(part(155_198, "PROMO STEEL"), true)],
+                lines: vec![(parted(610, 2, 155_198), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Orders on the days around the range: only those of its first and last day are rows.
+        (
+            "q8-order-dates-on-the-range-edges",
+            Change {
+                orders: vec![
+                    (order_on(611, 2, "1994-12-31"), true),
+                    (order_on(612, 2, "1995-01-01"), true),
+                    (order_on(613, 2, "1996-12-31"), true),
+                    (order_on(614, 2, "1997-01-01"), true),
+                ],
+                lines: vec![
+                    (line(611, 1), true),
+                    (line(612, 1), true),
+                    (line(613, 1), true),
+                    (line(614, 1), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // An order's date moves into the range, and another's out of it: `V8` follows, and `V7`,
+        // which reads no order column, does not.
+        (
+            "q8-order-date-moves",
+            Change {
+                orders: vec![
+                    (order_on(611, 2, "1994-12-31"), false),
+                    (order_on(611, 2, "1995-06-01"), true),
+                    (order_on(612, 2, "1995-01-01"), false),
+                    (order_on(612, 2, "1997-06-01"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer of region 1 (nation 17) and a supplier of nation 17.
+        (
+            "q8-other-region",
+            Change {
+                orders: vec![(order(620, 4), true)],
+                lines: vec![(supplied(620, 1, 7708), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A part changes type, a supplier changes nation, a line arrives and an order's date
+        // moves, in one transaction of several steps.
+        (
+            "q8-mixed",
+            Change {
+                parts: vec![
+                    (part(155_191, "SMALL BRASS"), false),
+                    (part(155_191, "SMALL NICKEL"), true),
+                ],
+                suppliers: vec![(supplier(7707, 16), false), (supplier(7707, 15), true)],
+                orders: vec![
+                    (order_on(613, 2, "1996-12-31"), false),
+                    (order_on(613, 2, "1996-12-30"), true),
+                ],
+                lines: vec![(parted(613, 2, 155_191), true)],
                 ..Change::default()
             },
             true,

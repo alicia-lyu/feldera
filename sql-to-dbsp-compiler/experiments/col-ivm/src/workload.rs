@@ -14,7 +14,7 @@ use feldera_adapterlib::catalog::SerBatchReader;
 use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
-use crate::data::{Customer, Line, Nation, Order, Region, Supplier};
+use crate::data::{Customer, Line, Nation, Order, Part, Region, Supplier};
 use crate::Change;
 
 pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseState};
@@ -24,7 +24,7 @@ pub(crate) use crate::base_state::{batch_storage_evidence, rf2_changes, BaseStat
 /// nothing. Call it before the first transaction.
 pub(crate) fn enable_net_delta(catalog: &impl CircuitCatalog) -> Result<()> {
     for name in [
-        "CUSTOMER", "ORDERS", "LINEITEM", "NATION", "SUPPLIER", "REGION",
+        "CUSTOMER", "ORDERS", "LINEITEM", "NATION", "SUPPLIER", "REGION", "PART",
     ] {
         catalog
             .output_handles(&SqlIdentifier::from(name))
@@ -44,6 +44,7 @@ pub(crate) fn net_delta(catalog: &impl CircuitCatalog) -> Result<Change> {
         nations: delta_rows(catalog, "NATION", Nation::from_json)?,
         regions: delta_rows(catalog, "REGION", Region::from_json)?,
         suppliers: delta_rows(catalog, "SUPPLIER", Supplier::from_json)?,
+        parts: delta_rows(catalog, "PART", Part::from_json)?,
         customers: delta_rows(catalog, "CUSTOMER", Customer::from_json)?,
         orders: delta_rows(catalog, "ORDERS", Order::from_json)?,
         lines: delta_rows(catalog, "LINEITEM", Line::from_json)?,
@@ -94,6 +95,7 @@ pub(crate) struct LoadStats {
     pub(crate) nation_rows: usize,
     pub(crate) region_rows: usize,
     pub(crate) supplier_rows: usize,
+    pub(crate) part_rows: usize,
     pub(crate) customer_rows: usize,
     pub(crate) order_rows: usize,
     pub(crate) line_rows: usize,
@@ -128,19 +130,21 @@ fn emit_batch(
 }
 
 /// The base files of the tables outside COL, each given only if a built view joins it: Nation by
-/// `V10` and `V5`, Supplier and Region by `V5`.
+/// `V10`, `V5`, `V7` and `V8`, Supplier by `V5`, `V7` and `V8`, Region by `V5` and `V8`, Part by
+/// `V8`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct OffTrieFiles<'a> {
     pub(crate) nation: Option<&'a Path>,
     pub(crate) supplier: Option<&'a Path>,
     pub(crate) region: Option<&'a Path>,
+    pub(crate) part: Option<&'a Path>,
 }
 
 /// Loads the base files in batches of about `target` rows, each one transaction. Nation and
 /// Region, if given, go first, in the first batch with the customers: they are assumed
 /// unchanging, so they must be in before any order or line (`Pipeline::unchanging_tables_open`),
-/// and the load never changes them again. Supplier, if given, loads in batches of its own after the
-/// customers: it is not guarded.
+/// and the load never changes them again. Supplier and Part, if given, load in batches of their own after the
+/// customers: they are not guarded.
 pub(crate) fn load_batches(
     customer_path: &Path,
     off_trie: OffTrieFiles,
@@ -181,6 +185,17 @@ pub(crate) fn load_batches(
         for row in rows(path)? {
             batch.suppliers.push((Supplier::parse(&row?)?, true));
             stats.supplier_rows += 1;
+            stats.max_retained_rows = stats.max_retained_rows.max(batch.len());
+            if batch.len() >= target {
+                emit_batch(&mut batch, &mut stats, &mut emit)?;
+            }
+        }
+        emit_batch(&mut batch, &mut stats, &mut emit)?;
+    }
+    if let Some(path) = off_trie.part {
+        for row in rows(path)? {
+            batch.parts.push((Part::parse(&row?)?, true));
+            stats.part_rows += 1;
             stats.max_retained_rows = stats.max_retained_rows.max(batch.len());
             if batch.len() >= target {
                 emit_batch(&mut batch, &mut stats, &mut emit)?;
@@ -395,17 +410,23 @@ mod tests {
             .all(|batch| batch.nations.is_empty()));
     }
 
-    /// Region loads with Nation in the first batch, before any order; Supplier loads in batches of
-    /// its own after the customers, and never in a batch with an order or a line.
+    /// Region loads with Nation in the first batch, before any order; Supplier and Part load in
+    /// batches of their own after the customers, and never in a batch with an order or a line.
     #[test]
-    fn region_loads_with_nation_and_supplier_apart() {
+    fn region_loads_with_nation_and_supplier_and_part_apart() {
         let (customers, orders, lines) = input_files(&order(1), &line(1, 1));
         let directory = customers.parent().unwrap();
-        let (nations, regions, suppliers) = (
+        let (nations, regions, suppliers, parts) = (
             directory.join("nation.tbl"),
             directory.join("region.tbl"),
             directory.join("supplier.tbl"),
+            directory.join("part.tbl"),
         );
+        fs::write(
+            &parts,
+            "1|n|m|b|STEEL|1|c|1.00|x|\n2|n|m|b|BRASS|2|c|2.00|x|\n3|n|m|b|TIN|3|c|3.00|x|\n",
+        )
+        .unwrap();
         fs::write(&nations, "0|ALGERIA|0|c|\n1|ARGENTINA|1|c|\n").unwrap();
         fs::write(&regions, "0|AFRICA|c|\n1|AMERICA|c|\n").unwrap();
         fs::write(
@@ -420,6 +441,7 @@ mod tests {
                 nation: Some(&nations),
                 supplier: Some(&suppliers),
                 region: Some(&regions),
+                part: Some(&parts),
             },
             &orders,
             &lines,
@@ -431,8 +453,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (stats.nation_rows, stats.region_rows, stats.supplier_rows),
-            (2, 2, 3)
+            (
+                stats.nation_rows,
+                stats.region_rows,
+                stats.supplier_rows,
+                stats.part_rows
+            ),
+            (2, 2, 3, 3)
         );
         assert_eq!(batches[0].regions.len(), 2);
         assert_eq!(batches[0].nations.len(), 2);
@@ -452,6 +479,21 @@ mod tests {
         assert!(supplier_batches
             .iter()
             .all(|batch| batch.orders.is_empty() && batch.lines.is_empty()));
+        // The same for parts, in batches of their own after the suppliers.
+        let part_batches: Vec<_> = batches
+            .iter()
+            .filter(|batch| !batch.parts.is_empty())
+            .collect();
+        assert_eq!(
+            part_batches
+                .iter()
+                .map(|batch| batch.parts.len())
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert!(part_batches.iter().all(|batch| batch.orders.is_empty()
+            && batch.lines.is_empty()
+            && batch.suppliers.is_empty()));
     }
 
     #[test]
