@@ -1,6 +1,6 @@
 //! The view circuit over MI_P, written by hand like `q3-trie-view-circuit`.
 //!
-//! It maintains `V14 = Lineitem ⋈ Part` and `V19 = σ(Lineitem) ⋈ σ(Part)`, both on
+//! It maintains `V14 = Lineitem ⋈ Part` and `V19 = σ(Lineitem) ⋈ Part`, both on
 //! `partkey` (`../views/V14.sql` and `../views/V19.sql`), or the build's subset of
 //! them ([`VIEWS`]). Each is one DBSP join whose two partner reads come from the
 //! merged index (decision of 2026-11-11): `ΔV = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP`. The views
