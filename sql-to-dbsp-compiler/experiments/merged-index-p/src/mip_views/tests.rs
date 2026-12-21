@@ -8,7 +8,7 @@ use crate::{
         consolidated, delta, difference, evaluate, evaluate_v17, evaluate_v20, evaluate_v9, join,
         join_supplies, line, line_by, line_of, line_row, lines_of, part, part_in, part_row,
         parts_of, partsupp, run, small_line, sold_row, source, summed, supplies_of, supply_row,
-        supply_view_row, tuples, v14_keeps, v19_keeps, v19_keeps_line, v19_keeps_part, view_row,
+        supply_view_row, tuples, v14_keeps, v19_keeps, v19_keeps_line, view_row,
         SmallLineRow, SoldViewRow, SourceRow, SupplyViewRow, ViewRow,
     },
 };
@@ -492,7 +492,7 @@ fn check_readers(
                 }
                 MipView::V19 => (
                     partkeys(&delta_lines, v19_keeps_line),
-                    partkeys(&delta_parts, v19_keeps_part),
+                    partkeys(&delta_parts, |_| true),
                 ),
                 MipView::V2 | MipView::V9 | MipView::V16 | MipView::V20 => (
                     partkeys(&delta_supplies, |_| true),
@@ -781,12 +781,13 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
 
 /// The load, then the worked transaction, then one that deletes part 1 while
 /// its line items stay (they join nothing until the part returns), then its
-/// return with a new type and a new line. Then part 1 leaves V19 by its size
-/// while one of its lines leaves by its ship mode; and it returns by a
-/// container of another arm, with that line still out. Last, part 1 is renamed
-/// while one of its supplies changes, another goes, and a third arrives, and an
-/// absent part gets a supply; and part 1 gains a line heavy enough that its
-/// others enter V17.
+/// return with a new type and a new line. Then part 1 changes its size while
+/// one of its lines leaves V19 by its ship mode; and it changes its container,
+/// with that line still out. V19 keeps the part's size and container, so each
+/// change of the part changes V19's rows of its passing lines. Last, part 1 is
+/// renamed while one of its supplies changes, another goes, and a third
+/// arrives, and an absent part gets a supply; and part 1 gains a line heavy
+/// enough that its others enter V17.
 #[test]
 fn the_joins_emit_the_changes_of_every_view_over_transactions() {
     let by_truck = ("DELIVER IN PERSON", "TRUCK");

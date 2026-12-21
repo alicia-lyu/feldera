@@ -184,16 +184,17 @@
           }
         },
         {
-          "name": "v2_v9_v14_v16_v17_v20_part_by_partkey",
+          "name": "v2_v9_v14_v16_v17_v19_v20_part_by_partkey",
           "views": [
             "V2",
             "V9",
             "V14",
             "V16",
             "V17",
+            "V19",
             "V20"
           ],
-          "role": "V2, V9, V14, V16, V17 and V20 P: Part by p_partkey with the six views' columns, read by the line delta (P+ from dL), the supply delta (P+ from dPS) and V2's SPSRN delta (P+ from dSPSRN)",
+          "role": "V2, V9, V14, V16, V17, V19 and V20 P: Part by p_partkey with the seven views' columns, read by the line delta (P+ from dL and from sigma(dL)), the supply delta (P+ from dPS) and V2's SPSRN delta (P+ from dSPSRN); V19 filters no part, so the compiler shares one trace",
           "found_by": {
             "circuit": 1,
             "descriptor": "part[key=p_partkey; value=p_mfgr,p_type,p_size,p_name,p_brand,p_container]"
@@ -217,21 +218,6 @@
           "count": {
             "keys": "SELECT COUNT(DISTINCT l_partkey) FROM lineitem",
             "values": "SELECT COUNT(*) FROM lineitem"
-          }
-        },
-        {
-          "name": "v19_sigma_part_by_partkey",
-          "views": [
-            "V19"
-          ],
-          "role": "V19 sigma(P) by p_partkey: the parts of one of the three arms (container and size), with V19's columns, read by the line delta (sigma(P)+ from dL)",
-          "found_by": {
-            "circuit": 1,
-            "descriptor": "part[where; key=p_partkey; value=p_brand,p_container]"
-          },
-          "count": {
-            "keys": "SELECT COUNT(*) FROM part WHERE ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))",
-            "values": "SELECT COUNT(*) FROM part WHERE ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))"
           }
         },
         {
@@ -628,7 +614,7 @@
             "descriptor": "view v19"
           },
           "count": {
-            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON' AND ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))",
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'",
             "values": null
           }
         },
@@ -1014,7 +1000,7 @@
             "descriptor": "view v19"
           },
           "count": {
-            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON' AND ((p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 5) OR (p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 10) OR (p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND CAST(p_size AS INTEGER) BETWEEN 1 AND 15))",
+            "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'",
             "values": null
           }
         },

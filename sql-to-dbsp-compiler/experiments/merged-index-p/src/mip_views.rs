@@ -12,7 +12,7 @@
 //! | Shared reader | Keeps | Sources (views: driving delta) |
 //! | --- | --- | --- |
 //! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V2, V9, V16 and V20: every row of `ΔPS` ([`SuppliesDriving`]) |
-//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14 and V17: every row of `ΔP` ([`PartsDriving`]); V17 also: every line of `ΔL`, whose part's average may change; V19: the parts that pass σ ([`PassingParts`]) |
+//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14, V17 and V19: every row of `ΔP` ([`PartsDriving`]); V17 also: every line of `ΔL`, whose part's average may change |
 //! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V2, V9, V16 and V20: every row of `ΔP` |
 //!
 //! Every request is a part group, so `P⁺` is a path read, and `L⁻` and `PS⁻` are
@@ -69,7 +69,7 @@ use crate::{
     },
     prefix_partkey,
     q17::{Q17Query, Q17Readers},
-    q19::{PassingLines, PassingParts},
+    q19::PassingLines,
     q9::{Q9Query, Q9Readers},
     Key, PartPartsuppLineitemDefinition as Definition, Payload,
     INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY,
@@ -313,9 +313,8 @@ impl SharedReaders {
                 .add::<SuppliesDriving>(views, &[V2, V9, V16, V20])?,
             supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V2, V9, V16, V20])?,
             lines_before: Shared::new()?
-                .add::<PartsDriving>(views, &[V14, V17])?
-                .add_labeled::<LinesDriving>(by_lines(views.label(&[V17])))?
-                .add::<PassingParts>(views, &[V19])?,
+                .add::<PartsDriving>(views, &[V14, V17, V19])?
+                .add_labeled::<LinesDriving>(by_lines(views.label(&[V17])))?,
             q9: views.contains(V9).then(Q9Query::new).transpose()?,
             q17: views.contains(V17).then(Q17Query::new).transpose()?,
         })

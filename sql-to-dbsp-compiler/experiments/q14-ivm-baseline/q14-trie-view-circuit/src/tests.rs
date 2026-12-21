@@ -18,7 +18,7 @@ use dbsp::{
         SpineSnapshot,
     },
     typed_batch::BatchReader,
-    utils::{Tup1, Tup10, Tup2, Tup4, Tup6, Tup7, Tup8},
+    utils::{Tup1, Tup10, Tup2, Tup4, Tup6, Tup7, Tup9},
     DBData, DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -331,8 +331,8 @@ fn brute_force_supply_views(tables: &Tables) -> (BTreeMap<V16Tuple, i64>, BTreeM
     (v16, v20)
 }
 
-/// Every view of `tables` by nested loops. The tests' rows fail V19's predicates
-/// only by their size (a `MED BAG` above 10) or their ship mode.
+/// Every view of `tables` by nested loops. The tests' rows fail V19's predicate
+/// only by their ship mode; a part's size and container are columns of V19.
 fn brute_force_views(tables: &Tables) -> Views {
     let state = &tables.indexed;
     let averages = average_quantities(state);
@@ -382,11 +382,12 @@ fn brute_force_views(tables: &Tables) -> Views {
                 );
                 *views.v17.entry(row).or_default() += weight;
             }
-            if pp.p_size <= 10 && lp.l_shipmode.str() == "AIR" {
-                let row = Tup8::new(
+            if lp.l_shipinstruct.str() == "DELIVER IN PERSON" && lp.l_shipmode.str() == "AIR" {
+                let row = Tup9::new(
                     p.partkey,
                     pp.p_brand.clone(),
                     pp.p_container.clone(),
+                    pp.p_size,
                     l.orderkey,
                     l.linenumber,
                     lp.l_quantity,
@@ -586,7 +587,7 @@ fn check_every_set_and_pass(states: &[Tables]) {
 /// with its line; part 6 changes only in Partsupp. Part 1's suppliers carry
 /// orderkeys out of order. Then an empty transaction, a part deleted while its
 /// line stays, and its return with a new type. Then a transaction that only
-/// V19's predicates see: part 1 grows past the largest size, and a line of part
+/// V19 sees: part 1 changes its size, a column of V19 alone, and a line of part
 /// 3 changes its ship mode. Then one for V20: part 1 is renamed while one of its
 /// supplies goes and the other changes, and part 3 gets its first supply. Then one
 /// for V17: part 1 gains a line heavy enough that its others enter.
@@ -876,7 +877,7 @@ fn the_graph_holds_one_trace_of_each_w_and_none_in_the_trie_pipeline() {
 
 /// One random state of small tables: 3 orders, each absent or of one of 2 dates; 2
 /// suppliers, each absent or in some nation and with a comment that V16 looks for or
-/// not; 4 parts, each absent or of 2 types, and within or past V19's largest size;
+/// not; 4 parts, each absent or of 2 types and 2 sizes, a column of V19;
 /// their Partsupp rows over the 2 suppliers; and 6 line items over them, by air or by
 /// truck and light or heavy. A line's primary key is not its index key, so moving it
 /// to another part or supplier deletes it at one key and inserts it at another.
