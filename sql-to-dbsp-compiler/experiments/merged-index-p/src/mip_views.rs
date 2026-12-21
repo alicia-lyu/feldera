@@ -13,12 +13,13 @@
 //! | Shared reader | Keeps | Sources (views: driving delta) |
 //! | --- | --- | --- |
 //! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V9, V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V2, V9, V16 and V20: every row of `ΔPS` ([`SuppliesDriving`]) |
-//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14, V17 and V19: every row of `ΔP` ([`PartsDriving`]); V17 also: every line of `ΔL`, whose part's average may change |
+//! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14, V17 and V19: every row of `ΔP` ([`PartsDriving`]) |
 //! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V2, V16 and V20: every row of `ΔP` |
 //!
 //! Every request is a part group, so `P⁺` is a path read, and `L⁻` and `PS⁻` are
-//! range reads of the group. V17's aggregate has three readers of its own, which
-//! its hook builds while the scan passes a part ([`crate::q17`]). V9 joins the
+//! range reads of the group. V17 has four readers of its own, for its aggregate
+//! and its join with it, which its hook builds while the scan passes a part
+//! ([`crate::q17`]). V9 joins the
 //! lines to their supplies first, at the supply, and that join to the parts, so it
 //! has two readers of its own at depth 2 and one at depth 1, `J₁⁻`, which its hook
 //! builds ([`crate::q9`]). `ΔJ₁` has rows at the parts of `ΔL` and `ΔPS`, so V9's
@@ -315,9 +316,7 @@ impl SharedReaders {
                 .add::<PassingLines>(views, &[V19])?
                 .add::<SuppliesDriving>(views, &[V2, V9, V16, V20])?,
             supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V2, V16, V20])?,
-            lines_before: Shared::new()?
-                .add::<PartsDriving>(views, &[V14, V17, V19])?
-                .add_labeled::<LinesDriving>(by_lines(views.label(&[V17])))?,
+            lines_before: Shared::new()?.add::<PartsDriving>(views, &[V14, V17, V19])?,
             q9: views.contains(V9).then(Q9Query::new).transpose()?,
             q17: views.contains(V17).then(Q17Query::new).transpose()?,
         })
@@ -340,16 +339,17 @@ impl SharedReaders {
     /// V9 needs every entry of a touched group: each changed row of any table is a
     /// term of its delta rule, and `J₁⁻` joins a part's lines with their supplies.
     /// Of the others, only `L⁻`, `PS⁻` and V17's hook need entries past a group's
-    /// first, and `L⁻` requests every group that the
-    /// hook opens. `P⁺` keeps the part's row, whose key (the group prefix, the
-    /// terminator, the part's stream id) sorts below every child's, since the
-    /// terminator is below every tag. So without V9, a group that no source of
-    /// `L⁻` or `PS⁻` requests is left after its first entry, and the session moves
-    /// on to the next group without reading the rest. Without V9 and V17, a refresh
+    /// first: the hook totals every line of a part that it opens. `P⁺` keeps the
+    /// part's row, whose key (the group prefix, the terminator, the part's stream
+    /// id) sorts below every child's, since the terminator is below every tag. So
+    /// without V9, a group that neither V17's hook opens nor a source of `L⁻` or
+    /// `PS⁻` requests is left after its first entry, and the session moves on to
+    /// the next group without reading the rest. Without V9 and V17, a refresh
     /// that changes only line items reads one entry per touched part.
     fn scan(&mut self, session: &mut ScanSession<'_, Definition>) -> Result<(), String> {
         while let Some(group) = session.next_group() {
             let whole_group = self.q9.is_some()
+                || self.q17.as_ref().is_some_and(|q17| q17.opens(group))
                 || self.lines_before.reader.contains(group)
                 || self.supplies_before.reader.contains(group);
             if let Some(q9) = &mut self.q9 {
@@ -437,14 +437,14 @@ pub(crate) struct CollectedReaders {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedReaderCounts {
     /// The reader's name in the delta rules: `"P+"`, `"PS-"`, `"L-"`, one of V17's
-    /// own, `"S+"`, `"A-"`, `"J+"`, or one of V9's own, `"V9 PS+"`, `"V9 L-"`,
-    /// `"V9 J1-"`.
+    /// own, `"S+"`, `"A-"`, `"A+"`, `"V17 J1-"`, or one of V9's own, `"V9 PS+"`,
+    /// `"V9 L-"`, `"V9 J1-"`.
     pub reader: &'static str,
     /// The shared work: `requests` (the union of the sources), `keys_kept`,
     /// and `values_taken`. `entries_filtered` is the sum of the sources' own.
     pub counts: ReaderCounts,
     /// What each source asked for, before the union, by the built views that it
-    /// serves. V17 has two sources on some readers; the one that `ΔL` drives is
+    /// serves. V17 has two sources on `A⁺`; the one that `ΔL` drives is
     /// `"V17 (lines)"`.
     pub sources: Vec<(String, SourceCounts)>,
 }
