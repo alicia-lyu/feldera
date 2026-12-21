@@ -615,7 +615,7 @@ The five traces `V10` adds natively, in bytes (rows are key level / value level)
 
 Each filtering source's count is its own, and equals the figure that the version 29 pilot of the same data reported for the same filter (`V12` 139, `V4` 64, `V10` 119 on 15 requests; [above](#the-mac-view-check)), and `N+`'s equals `V4`'s source of `O+` in requests and in filtered entries. The `entries_filtered` of `S+` is 0 because it has no request filter now, not because a filter passed every line.
 
-**Fifth run (version 34, full set, 2026-12-21; `target/view-check/full/20261221T212937Z/`, local only).** SF 0.01 on the Mac, eight views. Measured figures only, all of the pilot's four refreshes summed.
+**Fifth run (version 34, full set, 2026-12-21; `target/view-check/full/20261221T212937Z/`, local only).** SF 0.01 on the Mac, eight views; every step passed (the verified run against the Rust reference in both modes, both `check_manifest` runs, and the inventory in both modes). Measured figures only, all of the pilot's four refreshes summed.
 
 The pilot's `reader_counts` give each source's own counts, in `requests` / `entries_filtered`:
 
