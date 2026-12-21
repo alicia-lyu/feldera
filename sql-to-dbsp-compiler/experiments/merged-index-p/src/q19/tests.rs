@@ -81,8 +81,8 @@ fn dlt() -> Vec<SourceRow> {
 
 /// V19 requests `P⁺` only for the lines of `ΔL` that pass, and `L⁻` for every
 /// part of `ΔP`, as V14 does, since the part's columns are the residual query's
-/// to test. Beside V14, the readers keep the union, and each view's source
-/// counts stay its own.
+/// to test. Beside V14, the readers keep the union: each view keeps its own
+/// source of `P⁺`, and the two share their source of `L⁻`.
 #[test]
 fn v19_requests_the_parts_of_passing_lines_and_every_changed_part() {
     let requests = |requests, entries_filtered| SourceCounts {
@@ -91,14 +91,21 @@ fn v19_requests_the_parts_of_passing_lines_and_every_changed_part() {
     };
     // Lines 105 and 106 fail, so part 3 is not requested of `P⁺`; every
     // changed part is requested of `L⁻`.
-    let v19 = [requests(1, 2), requests(3, 0)];
-    let v14 = [requests(2, 0), requests(3, 0)];
+    let changed_parts = requests(3, 0);
     let v19_only = ViewSet::NONE.with(MipView::V19, true);
     for (views, sources, kept_parts, kept_lines) in [
-        (v19_only, vec![("V19", v19)], vec![1], vec![2, 3, 4]),
+        (
+            v19_only,
+            [vec![("V19", requests(1, 2))], vec![("V19", changed_parts)]],
+            vec![1],
+            vec![2, 3, 4],
+        ),
         (
             v19_only.with(MipView::V14, true),
-            vec![("V14", v14), ("V19", v19)],
+            [
+                vec![("V14", requests(2, 0)), ("V19", requests(1, 2))],
+                vec![("V14+V19", changed_parts)],
+            ],
             vec![1, 3],
             vec![2, 3, 4],
         ),
@@ -115,10 +122,10 @@ fn v19_requests_the_parts_of_passing_lines_and_every_changed_part() {
                 .collect::<Vec<_>>(),
             ["P+", "L-"]
         );
-        for (position, reader) in counts.iter().enumerate() {
+        for (reader, sources) in counts.iter().zip(&sources) {
             let wanted: Vec<_> = sources
                 .iter()
-                .map(|(view, counts)| ((*view).to_owned(), counts[position]))
+                .map(|(label, counts)| ((*label).to_owned(), *counts))
                 .collect();
             assert_eq!(reader.sources, wanted, "{}", reader.reader);
         }

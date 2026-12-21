@@ -4,7 +4,7 @@
 //! ([`VIEWS`]). Every view starts with joins on `partkey`, the trie's root, whose
 //! partner reads come from the merged index (decision of 2026-11-11):
 //!
-//! * `V14 = Lineitem ⋈ Part` and `V19 = σ(Lineitem) ⋈ σ(Part)` are one DBSP join
+//! * `V14 = Lineitem ⋈ Part` and `V19 = σ(Lineitem) ⋈ Part` are one DBSP join
 //!   each: `ΔV = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP`.
 //! * `V17`, the line items far below their part's average quantity, is DBSP's
 //!   aggregate and two joins, with every state they read from the index too
