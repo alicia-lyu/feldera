@@ -7,7 +7,8 @@ Usage: python3 check_manifest.py MANIFEST [--verified]
 `measure.py` has already refused any run whose report fails `report_problems`, so a complete
 manifest passed those checks. This adds what `LINUX-HANDOFF.md` ("Pilot command", "Every view")
 asks a person to read in the sequence's `reader_counts`, which has one row per reader, labeled
-with the built views it serves (`consumers`; `V3+V10+V5+V18` for the chain they share), with the
+with the built views it serves (`consumers`; `V3+V10+V5+V18+V7+V8` for the chain they share, and
+`V3+V10+V5+V18+V7+V8+V22` for `C+`, which `V22` also reads), with the
 reader's shared counters and `sources`, each consumer's own `requests` (before the union) and
 `entries_filtered`. It checks only what real data can show; that a source's filter is its own and
 cannot hide another's is fixed by the code and tested where it lives (`reader::tests` in dbsp):
@@ -16,13 +17,20 @@ cannot hide another's is fixed by the code and tested where it lives (`reader::t
   source is a built view (or the chain);
 - each filtering source of a built view has `entries_filtered` above 0 (a 0 means the predicate
   never reached the gate, or the data held no such line): `V12`'s and `V4`'s sources of `O+`,
-  `V10`'s source of `J+`, and `V4`'s `N+`;
-- each reader that takes requests has some: `N+` and `D-` for `V4`, `S+` and `Q-` for `V18`;
+  `V10`'s and `V7`'s sources of `J+`, and `V4`'s `N+`;
+- each reader that takes requests has some: `N+` and `D-` for `V4`, `S+` and `Q-` for `V18`,
+  `N+` and `D-` for `V22` (the same names as `V4`'s, so a row is told apart by its consumers),
+  and `V22`'s source of the shared `C+`;
 - `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests and
   their filtered entries are equal.
 
 It prints one line per run (mode, qualification status, views, state above the trie pipeline) and
 exits 1 on any problem.
+
+This docstring is the one home of the pass rules; `CLAUDE.md` ("The Mac view check") and
+`LINUX-HANDOFF.md` ("Pilot command", "Every view") cite it and do not restate them. A view that adds
+a filtering source adds it to `FILTERING_SOURCES`, and a reader that must take requests to
+`REQUESTING_READERS`, and edits the list above in the same change.
 """
 
 from __future__ import annotations
@@ -35,9 +43,10 @@ from typing import Any
 
 # The sources whose filter must fire, each as (reader, source label, the view it belongs to).
 FILTERING_SOURCES = (("O+", "V12", "V12"), ("O+", "V4", "V4"), ("J+", "V10", "V10"),
-                     ("N+", "V4", "V4"))
+                     ("J+", "V7", "V7"), ("N+", "V4", "V4"))
 # The readers that must take requests, with the view that builds them.
-REQUESTING_READERS = (("N+", "V4"), ("D-", "V4"), ("S+", "V18"), ("Q-", "V18"))
+REQUESTING_READERS = (("N+", "V4"), ("D-", "V4"), ("S+", "V18"), ("Q-", "V18"), ("N+", "V22"),
+                      ("D-", "V22"), ("C+", "V22"))
 
 
 def reader_problems(report: dict[str, Any]) -> list[str]:
@@ -49,17 +58,23 @@ def reader_problems(report: dict[str, Any]) -> list[str]:
     if not isinstance(rows, list):
         return ["the sequence has no reader_counts"]
     problems = []
-    by_reader: dict[str, dict[str, Any]] = {}
+    # A reader's name is not unique: `V4` and `V22` each have an `N+` and a `D-`, told apart by
+    # their consumers.
+    seen: set[tuple[Any, Any]] = set()
     for row in rows:
-        if row.get("reader") in by_reader:
+        identity = (row.get("reader"), row.get("consumers"))
+        if identity in seen:
             problems.append(f"reader {row.get('reader')} is reported twice")
-        by_reader[row.get("reader")] = row
-    for row in by_reader.values():
+        seen.add(identity)
         problems += source_problems(row, views)
 
     def counts(reader: str, label: str) -> dict[str, int] | None:
-        """The counts of one source of a reader, or `None` (reported) if it has none."""
-        source = (by_reader.get(reader, {}).get("sources") or {}).get(label)
+        """The counts of one source of a reader, or `None` (reported) if it has none. The source
+        is found by its label, which names its view or, for the chain, its views."""
+        source = next((row["sources"][label] for row in rows
+                       if row.get("reader") == reader
+                       and isinstance(row.get("sources"), dict) and label in row["sources"]),
+                      None)
         if not isinstance(source, dict):
             problem = f"{reader} has no source {label}"
             if problem not in problems:
