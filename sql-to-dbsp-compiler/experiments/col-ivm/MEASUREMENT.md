@@ -637,6 +637,20 @@ State above the boundary, reconstructed:
 
 The value rows of a trace of several files are lower bounds, not distinct counts ([decided 2026-12-19](DECISIONS.md#2026-12-19-trace-counts-assume-values-may-repeat)). The materialized views' integrals: `V7` 0.002 GB, `V8` 0.003 GB. Native: `V7` adds seven traces, about 0.007 GB, and `V8` eight, about 0.024 GB (largest `LP ⋈ NS` 0.009, `LP` 0.007, Lineitem by `l_partkey` 0.005); the two share `NS = N ⋈ S` and Supplier by `s_nationkey`. The native views have 17,973 rows (`V7`) and 18,043 (`V8`).
 
+**Run files of the whole image** (bytes of each checkpoint's run files, by trace; the parts follow each trace's writer and reader in `sizes.md`):
+
+| Part | Native | Reconstructed |
+| --- | ---: | ---: |
+| Base tables (the same in both; Part is new) | 15,396,352 | 15,396,352 |
+| Materialized views | 21,988,864 | 21,995,520 |
+| Operator state of the views | 66,034,176 | 9,058,816 |
+| The merged index (2 files) | none | 6,811,136 |
+| Excluded traces (four) | 4,332,544 | none |
+| **Total** | **107,751,936** | **53,261,824** |
+| **Total without the excluded traces** | **103,419,392** | 53,261,824 |
+
+Against version 32's third run (native 71,693,824 without the excluded traces, reconstructed 43,394,560), `V7` and `V8` add 31,725,568 bytes natively and 9,867,264 reconstructed. Reconstructed's operator state is `W_s`, `W_p`, Supplier's and Part's traces; no new trace is excluded.
+
 **Surprises of the first run, none about the views.** (1) The local dbgen build writes no trailing `|`, so the `.tbl` reader of the inventory takes either form. (2) A delay operator's state is a `z1-*.dat` file, not a run file, so `image_space.py` never lists Nation's integral; the inventory lists such files separately.
 
 ## Definitions
