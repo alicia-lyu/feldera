@@ -383,6 +383,14 @@ The user chose Q22 on 2026-12-21 and approved the plan the same day. It is the f
 - **Open:** the reader names `OrderCountsAfter` and `OrderingCustomersBefore`.
 - **Measurement version 35.** See [MEASUREMENT.md](MEASUREMENT.md).
 
+### 2026-12-22: The version 35 pilots: clustered customers, K = 10, 100 and 1,000
+
+The user chose on 2026-12-22 the runs of a new Linux host (available until 2026-12-26), at version 35 with all nine views:
+
+- **The matrix.** stock and budgets-m64 × {dbgen, uuid} × K = {10, 100, 1,000}, clustered customers only: 12 of the 24 combinations of the full cross, one timed pilot each, 3 pairs, on new images `images-v35` and `images-v35-uuid`. The user trimmed the scattered arm. K = 100 and 1,000, left open on [2026-12-04](#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), run for the first time.
+- **The `--diagnostics` reruns** of the four K = 10 pilots follow, in an 8 GiB cgroup with the memory target and cache unchanged. This settles the limit proposed on [2026-12-09](#2026-12-09-the-version-28-cross-runs-clustered-customers-only).
+- **Not run:** `--runs 3`, the hard-disk probe, and the image sets that isolate one view's cost. They stay open.
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).
