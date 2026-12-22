@@ -12,7 +12,7 @@ use crate::{
     OrdersByCustkeyOrderkeyPayload, Payload,
 };
 use dbsp::trace::merged_index::Pass;
-use dbsp::utils::{Tup1, Tup2, Tup4};
+use dbsp::utils::{Tup1, Tup2, Tup5};
 use dbsp::{circuit::CircuitConfig, OutputHandle, Runtime};
 use proptest::{prelude::*, test_runner::TestCaseError};
 
@@ -139,7 +139,7 @@ fn circuit_delta(state: &ColViews, driving: DrivingDeltas) -> BTreeMap<V18Row, i
             orders.map_index(|(key, columns)| {
                 (
                     Tup1::new(key.0),
-                    Tup4::new(key.1, columns.0, columns.1, columns.3),
+                    Tup5::new(key.1, columns.0, columns.1, columns.3, columns.4.clone()),
                 )
             });
         let joined = join_orders_customers(&orders_by_custkey, &customers, build_state.clone());

@@ -24,14 +24,18 @@ use dbsp::{
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use super::*;
-use crate::test_support::{requests_of, run};
+use crate::test_support::{requests_of, run, tuples};
 use crate::{
+    col_chain::unfold_order_by_custkey,
     col_transaction::{ColQuery, ColTransaction},
     col_views::SourceSnapshot,
     narrow::{
         q12_lines_requests, q12_orders_requests, q4_orders_requests, restrict_to_requests, rows,
         Q12LineValue, Q4LineValue,
     },
+    narrow_readers::chain_orders_requests,
+    prefix_custkey,
+    q3::{ChainColumnsCol, ChainOrderRow},
     CustomerByCustkeyKey, CustomerByCustkeyPayload, LineitemByCustkeyOrderkeyLinenumberKey,
     LineitemByCustkeyOrderkeyLinenumberPayload, OrdersByCustkeyOrderkeyKey,
     OrdersByCustkeyOrderkeyPayload, StoredPayload,
@@ -216,9 +220,39 @@ impl ReaderDefinition for OldChainLinesBefore {
     }
 }
 
-/// The four separate readers as one query. `chain_requests` are the orders at which the chain's
+/// V13's `O⁻` for the saturation, as a reader of its own: the orders before at the customers of
+/// `ΔO`. The chain's `O⁻` (driven by `ΔC`) is the first term's.
+struct OldQ13OrdersBefore;
+
+impl ReaderDefinition for OldQ13OrdersBefore {
+    type Index = Definition;
+    type Key = Tup1<i64>;
+    type Val = ChainOrderRow;
+    type Class = JoinPartner;
+    type DeltaKey = Tup1<i64>;
+    type DeltaVal = ChainOrderRow;
+    const PARTNER_STREAM: Option<u8> = Some(ORDERS);
+    const STATE: PartnerState = PartnerState::Before;
+    const REQUEST_DEPTH: usize = 1;
+    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(ORDERS);
+
+    fn unfold(key: &Key, payload: &Payload) -> Result<(Self::Key, Self::Val), String> {
+        unfold_order_by_custkey::<ChainColumnsCol>(key, payload)
+    }
+
+    fn unfold_delta(
+        key: &Key,
+        payload: &Payload,
+    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
+        unfold_order_by_custkey::<ChainColumnsCol>(key, payload)
+    }
+}
+
+/// The five separate readers as one query. `chain_requests` are the orders at which the chain's
 /// `ΔJ` has a row, which the old hook requested one by one in key order.
 struct Oracle {
+    chain_orders: Reader<OrdersBefore>,
+    q13_orders: Reader<OldQ13OrdersBefore>,
     q12_orders: Reader<OldQ12OrdersAfter>,
     q4_orders: Reader<OldQ4OrdersAfter>,
     q12_lines: Reader<OldQ12LinesBefore>,
@@ -229,6 +263,8 @@ struct Oracle {
 impl Oracle {
     fn new(chain_requests: BTreeSet<Vec<u8>>) -> Self {
         Self {
+            chain_orders: Reader::new().unwrap(),
+            q13_orders: Reader::new().unwrap(),
             q12_orders: Reader::new().unwrap(),
             q4_orders: Reader::new().unwrap(),
             q12_lines: Reader::new().unwrap(),
@@ -241,6 +277,8 @@ impl Oracle {
 impl ColQuery for Oracle {
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         vec![
+            &mut self.chain_orders,
+            &mut self.q13_orders,
             &mut self.q12_orders,
             &mut self.q4_orders,
             &mut self.q12_lines,
@@ -249,6 +287,8 @@ impl ColQuery for Oracle {
 
     fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
         vec![
+            &mut self.chain_orders,
+            &mut self.q13_orders,
             &mut self.q12_orders,
             &mut self.q4_orders,
             &mut self.q12_lines,
@@ -391,7 +431,10 @@ fn nodes_of<V>(rows: &[(OrderNode, V, i64)]) -> BTreeSet<OrderNode> {
 /// The shared readers keep the union of the separate readers' rows, source by source.
 #[test]
 fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
-    let (old, dlt) = transaction();
+    let (old, mut dlt) = transaction();
+    // A new order of customer 2, who has no `ΔC` row: V13's saturation reads customer 2's orders
+    // before, which the chain does not request.
+    dlt.push(order(2, 60, "6-CLERK", 1));
     for pass in [Pass::Seek, Pass::Step] {
         // The shared scan, every view built.
         let state = ColViews::default();
@@ -419,7 +462,9 @@ fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
         transaction
             .scan(pass, &mut [&mut oracle], &mut no_shared_readers, &mut [])
             .unwrap();
-        let (q12_orders, q4_orders, q12_lines, chain_lines) = (
+        let (chain_orders, q13_orders, q12_orders, q4_orders, q12_lines, chain_lines) = (
+            oracle.chain_orders.into_sealed().unwrap(),
+            oracle.q13_orders.into_sealed().unwrap(),
             oracle.q12_orders.into_sealed().unwrap(),
             oracle.q4_orders.into_sealed().unwrap(),
             oracle.q12_lines.into_sealed().unwrap(),
@@ -451,6 +496,60 @@ fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
             .collect();
         assert_eq!(nodes_of(&shared_orders), union, "{pass:?}: O+ nodes");
         assert!(!union.is_empty());
+
+        // `O⁻`: the chain's source (driven by `ΔC`) and V13's two (`ΔC` and `ΔO`).
+        let shared_orders_before = tuples(&shared.orders_before.partner());
+        let at = |requests: &[Vec<u8>]| -> Vec<_> {
+            shared_orders_before
+                .iter()
+                .filter(|(customer, ..)| requests.contains(&prefix_custkey(customer.0)))
+                .cloned()
+                .collect()
+        };
+        let chain_orders_requests = chain_orders_requests(shared);
+        assert_eq!(chain_orders_requests, requests_of(&chain_orders));
+        assert_eq!(
+            at(&chain_orders_requests),
+            tuples(&chain_orders.partner()),
+            "{pass:?}: the chain's O- rows"
+        );
+        let q13 = shared.q13();
+        let q13_by_orders = shared
+            .orders_before
+            .requests_of(q13.orders_by_orders)
+            .iter()
+            .map(<[u8]>::to_vec)
+            .collect::<Vec<_>>();
+        assert_eq!(q13_by_orders, requests_of(&q13_orders));
+        assert_eq!(
+            at(&q13_by_orders),
+            tuples(&q13_orders.partner()),
+            "{pass:?}: V13's saturation O- rows"
+        );
+        assert_eq!(
+            shared
+                .orders_before
+                .requests_of(q13.orders_by_customers)
+                .iter()
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>(),
+            chain_orders_requests,
+            "V13's first term asks as the chain does"
+        );
+        // And nothing else: the rows are those of the two readers' customers.
+        let customers_of = |rows: &[(Tup1<i64>, ChainOrderRow, i64)]| -> BTreeSet<i64> {
+            rows.iter().map(|(customer, ..)| customer.0).collect()
+        };
+        let union: BTreeSet<i64> = customers_of(&tuples(&chain_orders.partner()))
+            .into_iter()
+            .chain(customers_of(&tuples(&q13_orders.partner())))
+            .collect();
+        assert_eq!(
+            customers_of(&shared_orders_before),
+            union,
+            "{pass:?}: O- customers"
+        );
+        assert!(!q13_by_orders.is_empty() && !union.is_empty());
 
         // `L⁻`: V12's source and the chain's.
         let shared_lines = rows(&shared.lines_before.partner());
