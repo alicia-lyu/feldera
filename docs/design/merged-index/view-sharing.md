@@ -35,7 +35,7 @@ The two reads may differ in everything else:
 - **Each source keeps its own `Requests` list.** `Requests::push` needs ascending order, but a stream source fills its list at capture and a hook source fills during the scan. The routing asks each list and takes the union.
 - **A source is a thin layer over one record set.** The reader holds one partner batch, built once and sealed into one `Arc`, and every view's join reads a snapshot of that same `Arc`, at its own delta's keys; no row is duplicated. A source adds only its request list, its filter (a function pointer to its view's `requests_row`, fixed when the source is added) and its counts (`SourceCounts`: `requests` and `entries_filtered`). A filter drops only its own view's requests, so one view's filter cannot hide another's, and routing keeps an entry if any source requests it. This is tested where it lives (`reader::tests` in DBSP: `a_shared_reader_with_two_stream_sources_keeps_the_union_of_two_readers` and its proptest, `a_stream_source_and_a_join_source_are_answered_as_a_union`, `the_contract_check_accepts_the_requests_of_every_source_and_no_others`), not read from a report.
 
-Code: `PartnerDefinition`, `RequestSource`, and `SharedReader` in `crates/dbsp/src/trace/merged_index/reader/shared.rs` ([its CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md#shared-readers-readershared-rs)). Every `ReaderDefinition` is both a partner side and one source by a blanket impl, so a reader with one source works unchanged.
+Code: `PartnerDefinition`, `RequestSource`, and `SharedReader` in `crates/dbsp/src/trace/merged_index/reader/shared.rs` ([its CLAUDE.md](../../../crates/dbsp/src/trace/merged_index/CLAUDE.md#shared-readers-readersharedrs)). Every `ReaderDefinition` is both a partner side and one source by a blanket impl, so a reader with one source works unchanged.
 
 A reader whose rows the hook builds (`PARTNER_STREAM = None`) never shares its partner side with another read, because its rows form a relation that only its hook defines. Its request side may still be a list of sources, one per consumer of that hook: the chain's `J⁺` has one source for V3 and V5 together (every line) and V10's (the returned lines).
 
@@ -56,11 +56,12 @@ The chain's `O⁻` (Orders before, depth 1) and the `O⁺` reader (Orders after,
 
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
+| `C⁺` | Customer, `After`, 1 | The chain (V3, V10, V5, V18, V7, V8): a stream source on `ΔO`. V22: its own stream source on `ΔO`, with the same requests (since 2026-12-21). |
 | `O⁺` | Orders, `After`, 2 | V12: a stream source on `ΔL` with Q12's σ. V4: a stream source on `ΔL` with the late-line predicate. |
-| `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5, V18): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
-| `J⁺` (request side only) | built by the chain's hook | V3, V5 and V18: one stream source on `ΔL`, every line. V10: a stream source on `ΔL` with V10's σ. |
+| `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5, V18, V7, V8): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
+| `J⁺` (request side only) | built by the chain's hook | V3, V5, V18 and V8: one stream source on `ΔL`, every line (V8's σ tests the order's date, which no line source sees, so it applies above `ΔW`). V10: a stream source on `ΔL` with V10's σ. V7: a stream source on `ΔL` with V7's σ on `l_shipdate`. |
 
-The chain's `C⁺` and `O⁻`, V4's `N⁺` and `D⁻`, and V18's `S⁺` and `Q⁻`, have no second consumer.
+The chain's `O⁻`, V4's `N⁺` and `D⁻`, V18's `S⁺` and `Q⁻`, and V22's `N⁺` and `D⁻`, have no second consumer.
 
 ### MI_P's shared readers
 
@@ -78,15 +79,17 @@ Native shares too. V14, V17, V19 and V20 read one Part index and V14 and V17 one
 
 ### V5 shares V3's every-line source
 
-Decided 2026-12-16: V3 and V5 name the same static source on `J⁺` (`q3::LINE_CONSUMERS`), because both ask for every line's order. A source makes requests at a node and does not record its consumer, so two identical sources would only repeat the same prefixes. The cost is that `sources` (`requests_by_view` before version 33) on `J⁺` has two keys, `V3+V5` and `V10`, and no per-view count for V3 and V5 apart. With V3 or V5 built the line gate is none; V10 alone still gets σ.
+Decided 2026-12-16: V3 and V5 name the same static source on `J⁺` (`q3::LINE_CONSUMERS`), because both ask for every line's order. A source makes requests at a node and does not record its consumer, so two identical sources would only repeat the same prefixes. The cost is that `sources` on `J⁺` has two keys, `V3+V5` and `V10`, and no per-view count for V3 and V5 apart. With V3 or V5 built the line gate is none; V10 alone still gets σ.
 
 ### V18 shares the every-line source
 
-Decided 2026-12-18 (the V18 plan, [col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-18-q18-is-the-sixth-view)): V18's row in `q3::LINE_CONSUMERS` names the same `EVERY_LINE` as V3 and V5, because V18 asks for the order of every line of `ΔL` too. `sources` on `J⁺` then has the keys `V3+V5+V18` and `V10`; the Mac pilot of 2026-12-18 reported 10 requests for the first and 4 for `V10`'s. The line gate is none whenever V3, V5 or V18 is built.
+Decided 2026-12-18 (the V18 plan, [col-ivm/DECISIONS.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/DECISIONS.md#2026-12-18-q18-is-the-sixth-view)): V18's row in `q3::LINE_CONSUMERS` names the same `EVERY_LINE` as V3 and V5, because V18 asks for the order of every line of `ΔL` too. `sources` on `J⁺` then has the keys `V3+V5+V18` and `V10`; the Mac pilot of 2026-12-18 reported 10 requests for the first and 4 for `V10`'s. The line gate is none whenever V3, V5, V18 or V8 is built.
 
-### Open: combine the line gate when a second chain consumer has a line predicate
+### The line gate is the OR of the predicates
 
-The chain's gate holds one plain-function predicate: V10's σ, applied only when V10 is the sole consumer. Q7 (`l_shipdate`) and Q8 would bring a second predicate. Then the gate must be the OR of the predicates, and `q3::or_of_predicates` panics, pointing here, until it is. When that lands, also consider whether Q7 and Q8 share V5's stored `W` ([pipeline-boundary.md](pipeline-boundary.md#what-q5-q7-q8-and-q21-inherit)). This is a to-do, not a decision.
+Decided 2026-12-21 (adding V7 and V8): the chain's gate on `ΔL` is the OR of the built consumers' predicates (`q3::LineGate`, built by `q3::line_gate`), which is also the union of the requests of `J⁺`'s sources. Each source keeps its own predicate, since version 33 made the sources independent (each has its own request list and filter), so the gate adds nothing a source does not ask for. With V3, V5, V18 or V8 built the gate is none, because they ask for every line's order; V10 alone gets σ_returnflag, V7 alone σ_shipdate, and V10 with V7 either. `sources` on `J⁺` then has the keys `V3+V5+V18+V8`, `V10` and `V7`. `q3::or_of_predicates` no longer panics.
+
+The stored `W_s`, which V5, V7, and V8 share, carries the chain's rows. When V7 is stored beside V10, whose returned lines the chain also emits, `q3::stored_w_gate` narrows what enters `W_s` to the OR of the stored views' predicates; otherwise it is none ([pipeline-boundary.md](pipeline-boundary.md#the-boundary-join)). V7 and V8 share V5's stored `W` as the sharing rule requires.
 
 ## The view set
 
@@ -96,6 +99,6 @@ The union of columns is static, so it does not narrow for a subset. Native's vie
 
 ## Counters
 
-A shared reader's work is shared, so it is not split by view. `reader_counts` reports one row per reader, labeled with the views it serves, such as `O+` under `V12+V4`. Its `requests` (the union of the sources), `keys_kept`, and `values_taken` are never divided among the views. Only `sources` is split (measurement version 33; decided 2026-12-19): for each consumer's own source, the requests it makes before the union and the entries its own filter dropped, exact because each source keeps its own list and its own filter. A row has no `entries_filtered` of its own, since it is the sum of its sources'; the manifest check asks that each filtering source's filter fired, not that one view's filter did not hide another's, which the structure rules out. A consumer is a source, not a view, so the chain's source on `L⁻` is reported once as `V3+V10+V5+V18`. One view's cost still comes from the build-time view set.
+A shared reader's work is shared, so it is not split by view. `reader_counts` reports one row per reader, labeled with the views it serves, such as `O+` under `V12+V4`. Its `requests` (the union of the sources), `keys_kept`, and `values_taken` are never divided among the views. Only `sources` is split (measurement version 33; decided 2026-12-19): for each consumer's own source, the requests it makes before the union and the entries its own filter dropped, exact because each source keeps its own list and its own filter. A row has no `entries_filtered` of its own, since it is the sum of its sources'; the manifest check asks that each filtering source's filter fired, not that one view's filter did not hide another's, which the structure rules out. A consumer is a source, not a view, so the chain's source on `L⁻` is reported once as `V3+V10+V5+V18`. One view's cost still comes from the build-time view set. The report's field definitions are in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields), and the manifest rules in `check_manifest.py`'s docstring.
 
 Measurement version 30 brings this to the Q3 driver: the reconstructed image sources change, so its images are rebuilt; native is unchanged; reader counts and run counters do not compare with version 29's ([col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)).

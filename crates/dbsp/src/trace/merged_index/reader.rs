@@ -78,7 +78,7 @@ use crate::{
 use super::{
     KeyTrie, MergedIndexBatch, MergedIndexDefinition, ScanSession,
     run_merge::DecodedEntry,
-    session::{Decoded, split_key},
+    session::{Decoded, Undecoded, split_key},
 };
 
 /// The unfolded key type of the index a reader serves.
@@ -1078,7 +1078,17 @@ pub fn build_deltas<D: MergedIndexDefinition>(
 /// were decoded by the capture and are only shown.
 pub struct Position<'s, 'a, D: MergedIndexDefinition> {
     session: &'s mut ScanSession<'a, D>,
-    decoded: Option<Decoded<'a, D::Payload>>,
+    old: OldRead<'a, D::Payload>,
+}
+
+/// How far a position's payloads of `Old` have been read.
+enum OldRead<'a, P> {
+    /// Not yet.
+    Nothing,
+    /// Read, for their weights, but not decoded.
+    Undecoded(Undecoded),
+    /// Read and decoded.
+    Decoded(Decoded<'a, P>),
 }
 
 impl<'s, 'a, D: MergedIndexDefinition> Position<'s, 'a, D> {
@@ -1086,7 +1096,7 @@ impl<'s, 'a, D: MergedIndexDefinition> Position<'s, 'a, D> {
     pub fn at(session: &'s mut ScanSession<'a, D>) -> Self {
         Self {
             session,
-            decoded: None,
+            old: OldRead::Nothing,
         }
     }
 
@@ -1114,10 +1124,29 @@ impl<'s, 'a, D: MergedIndexDefinition> Position<'s, 'a, D> {
     /// `Dlt`'s. The first call reads `Old`'s from the index (and counts the
     /// decodes); later calls return the same.
     pub fn decoded(&mut self) -> Result<&Decoded<'a, D::Payload>, String> {
-        if self.decoded.is_none() {
-            self.decoded = Some(self.session.take_and_decode()?);
+        self.old = match std::mem::replace(&mut self.old, OldRead::Nothing) {
+            OldRead::Nothing => OldRead::Decoded(self.session.take_and_decode()?),
+            OldRead::Undecoded(undecoded) => OldRead::Decoded(self.session.decode(undecoded)?),
+            decoded @ OldRead::Decoded(_) => decoded,
+        };
+        match &self.old {
+            OldRead::Decoded(decoded) => Ok(decoded),
+            _ => unreachable!("the payloads were decoded above"),
         }
-        Ok(self.decoded.as_ref().expect("decoded was just set"))
+    }
+
+    /// The net weight of `Old` at the position (zero if `Old` lacks the key,
+    /// or if its runs cancel there), read without decoding a payload. A
+    /// later [`Self::decoded`] decodes them then, once, as it would have.
+    pub fn old_weight(&mut self) -> Result<ZWeight, String> {
+        if let OldRead::Nothing = self.old {
+            self.old = OldRead::Undecoded(self.session.take_undecoded()?);
+        }
+        Ok(match &self.old {
+            OldRead::Nothing => unreachable!("the payloads were read above"),
+            OldRead::Undecoded(undecoded) => undecoded.weight(),
+            OldRead::Decoded(decoded) => decoded.old.iter().map(|(_, weight)| weight).sum(),
+        })
     }
 }
 

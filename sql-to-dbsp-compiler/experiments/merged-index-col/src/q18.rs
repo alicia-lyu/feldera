@@ -27,7 +27,7 @@
 //! ΔV18 = ΔQ ⋈ J⁺ + Q⁻ ⋈ ΔJ
 //! ```
 //!
-//! The aggregate is the per-order aggregate that V4 also uses ([`crate::per_order`]), with a
+//! The aggregate is the per-order aggregate that V4 also uses ([`crate::per_node`]), with a
 //! decimal sum as its total. Its readers:
 //!
 //! | Reader | Replaces | Requested by | State | Built by |
@@ -49,7 +49,7 @@
 //! orders of `ΔJ`, and [`Q18Query::steps`] reads that decision from the chain's source), and
 //! requests it for `Q⁻`. At each line it adds `l_quantity` to the order's sum before and after.
 //! When the order ends, it pushes `S⁺`'s row with the after total and `Q⁻`'s row with the before
-//! sum, in the way of V4's hook ([`crate::per_order::OrderAccumulator`]).
+//! sum, in the way of V4's hook ([`crate::per_node::NodeAccumulator`]).
 
 use dbsp::{
     circuit::RootCircuit,
@@ -66,9 +66,9 @@ use super::{
     col_scan::{LinesByNodeVector, OrderNode, SharedReaders},
     col_transaction::ColQuery,
     col_views::{ColViews, NamedReaderCounts},
-    per_order::{
-        aggregate_then_join, OrderAccumulator, OrderOutputBefore, OrderOutputs, OrderTotalAfter,
-        OrderTotals, PerOrderAggregate, PerOrderReaders,
+    per_node::{
+        aggregate_then_join, NodeAccumulator, NodeOutputBefore, NodeOutputs, NodeTotalAfter,
+        NodeTotals, OrderLevel, PerNodeAggregate, PerNodeReaders,
     },
     q3::{ChainJoined, JoinedByCustkeyOrderkeyVector},
     CustomerOrdersLineitemDefinition as Definition,
@@ -84,10 +84,10 @@ pub type QuantitySum = SqlDecimal<38, 2>;
 pub type QuantityTotal = Tup3<QuantitySum, i64, i64>;
 
 /// The aggregate's input integral, as native keeps it: key-only records weighed by the total.
-pub type QuantityTotals = OrderTotals<Q18Aggregate>;
+pub type QuantityTotals = NodeTotals<Q18Aggregate>;
 
 /// The orders that had a line before, with their sum, as `Q⁻` holds them.
-pub type QuantitySums = OrderOutputs<Q18Aggregate>;
+pub type QuantitySums = NodeOutputs<Q18Aggregate>;
 
 /// A row of `V18`: `(c_custkey, c_name, o_orderkey, o_orderdate, o_totalprice, sum_quantity,
 /// order_quantity)`.
@@ -107,7 +107,8 @@ pub fn weigh_quantity(quantity: &Quantity) -> QuantityTotal {
 /// Q18's per-order aggregate: the sum of the quantities of an order's lines.
 pub struct Q18Aggregate;
 
-impl PerOrderAggregate for Q18Aggregate {
+impl PerNodeAggregate for Q18Aggregate {
+    type Level = OrderLevel;
     type Total = QuantityTotal;
     type Output = QuantitySum;
     const TOTALS: &'static str = "Q18 S⁺";
@@ -128,18 +129,18 @@ impl PerOrderAggregate for Q18Aggregate {
 }
 
 /// `S⁺`: the quantity sums after the transaction, driven by the lines of `ΔL`.
-pub type QuantitySumsAfter = OrderTotalAfter<Q18Aggregate>;
+pub type QuantitySumsAfter = NodeTotalAfter<Q18Aggregate>;
 
 /// `Q⁻`: the sums before the transaction. The upsert reads it at the aggregate's groups and the
 /// join at the keys of `ΔJ`; one reader for both.
-pub type QuantitySumsBefore = OrderOutputBefore<Q18Aggregate>;
+pub type QuantitySumsBefore = NodeOutputBefore<Q18Aggregate>;
 
 // ---- Q18 as one query of COL's scan ----
 
 /// Q18 as a query of COL's scan: the hook of its per-order aggregate. It must run after the
 /// chain's query, whose decision about `ΔJ` it reads.
 pub(crate) struct Q18Query {
-    orders: OrderAccumulator<Q18Aggregate>,
+    orders: NodeAccumulator<Q18Aggregate>,
     /// The chain's source on the shared `L⁻`: its requests are the nodes of `ΔJ`.
     delta_joined: SourceId,
 }
@@ -148,7 +149,7 @@ impl Q18Query {
     /// `delta_joined` is the chain's source on `L⁻` ([`crate::q3::ChainQuery::lines_source`]).
     pub(crate) fn new(delta_joined: SourceId) -> Result<Self, String> {
         Ok(Self {
-            orders: OrderAccumulator::new()?,
+            orders: NodeAccumulator::new()?,
             delta_joined,
         })
     }
@@ -193,9 +194,11 @@ impl ColQuery for Q18Query {
             INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
                 let delta_joined = shared.lines_before.source_mut(self.delta_joined).requests();
                 self.orders
-                    .order_position(position, |prefix| delta_joined.contains(prefix))
+                    .node_position(position, |prefix| delta_joined.contains(prefix))
             }
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.orders.line_position(position),
+            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => {
+                self.orders.child_position(position)
+            }
             _ => Ok(()),
         }
     }
@@ -224,7 +227,7 @@ impl Q18Readers {
 // ---- The state's partner reads and the view ----
 
 /// Where Q18's two sealed readers sit in a collected transaction.
-const Q18_READERS: PerOrderReaders<Q18Aggregate> = PerOrderReaders {
+const Q18_READERS: PerNodeReaders<Q18Aggregate> = PerNodeReaders {
     totals: |readers| &readers.q18().sums_after,
     outputs: |readers| &readers.q18().sums_before,
 };
@@ -236,7 +239,7 @@ impl ColViews {
         &self,
         delta: &SpineSnapshot<QuantityTotals>,
     ) -> Result<SpineSnapshot<QuantityTotals>, String> {
-        self.order_totals_after(Q18_READERS, delta)
+        self.node_totals_after(Q18_READERS, delta)
     }
 
     /// Q18's `Q⁻` for the aggregate's upsert: the sums before the transaction, at the keys of the
@@ -245,7 +248,7 @@ impl ColViews {
         &self,
         keys: &UpsertedKeys<'_, OrderNode>,
     ) -> Result<SpineSnapshot<QuantitySums>, String> {
-        self.order_outputs_before_at_groups(Q18_READERS, keys)
+        self.node_outputs_before_at_groups(Q18_READERS, keys)
     }
 
     /// Q18's `Q⁻` for the join: the same reader at the nodes of `ΔJ`.
@@ -253,7 +256,7 @@ impl ColViews {
         &self,
         delta: &SpineSnapshot<JoinedByCustkeyOrderkeyVector>,
     ) -> Result<SpineSnapshot<QuantitySums>, String> {
-        self.order_outputs_before(Q18_READERS, delta)
+        self.node_outputs_before(Q18_READERS, delta)
     }
 }
 

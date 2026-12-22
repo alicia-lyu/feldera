@@ -1828,6 +1828,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "col-ivm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arcstr",
+ "compare",
+ "crossbeam",
+ "dbsp",
+ "dbsp_adapters",
+ "derive_more 1.0.0",
+ "erased-serde",
+ "feldera-adapterlib",
+ "feldera-macros",
+ "feldera-size-of",
+ "feldera-sqllib",
+ "feldera-storage",
+ "feldera-types",
+ "libc",
+ "merged-index-col",
+ "paste",
+ "q3-base-circuit",
+ "q3-trie-view-circuit",
+ "q3-view-circuit",
+ "rkyv",
+ "serde",
+ "serde_json",
+ "tikv-jemallocator",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5139,7 +5169,11 @@ name = "merged-index-col"
 version = "0.1.0"
 dependencies = [
  "dbsp",
+ "derive_more 1.0.0",
+ "feldera-macros",
+ "feldera-size-of",
  "feldera-sqllib",
+ "rkyv",
  "serde",
 ]
 
@@ -6169,36 +6203,6 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "col-ivm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arcstr",
- "compare",
- "crossbeam",
- "dbsp",
- "dbsp_adapters",
- "derive_more 1.0.0",
- "erased-serde",
- "feldera-adapterlib",
- "feldera-macros",
- "feldera-size-of",
- "feldera-sqllib",
- "feldera-storage",
- "feldera-types",
- "libc",
- "merged-index-col",
- "paste",
- "q3-base-circuit",
- "q3-trie-view-circuit",
- "q3-view-circuit",
- "rkyv",
- "serde",
- "serde_json",
- "tikv-jemallocator",
 ]
 
 [[package]]

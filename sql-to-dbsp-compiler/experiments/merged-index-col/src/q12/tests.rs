@@ -678,8 +678,14 @@ fn the_shared_scans_readers_equal_each_views_separate_collection() {
             );
             // The chain's readers are the chain's alone, and its source of `L⁻` asks the same.
             assert_eq!(
-                reader_state(&shared.chain().customers),
-                reader_state(&chain_alone.chain().customers)
+                (
+                    crate::narrow_readers::chain_customers_requests(shared),
+                    tuples(&shared.customers_after.partner())
+                ),
+                (
+                    crate::narrow_readers::chain_customers_requests(chain_alone),
+                    tuples(&chain_alone.customers_after.partner())
+                )
             );
             assert_eq!(
                 reader_state(&shared.chain().orders),
