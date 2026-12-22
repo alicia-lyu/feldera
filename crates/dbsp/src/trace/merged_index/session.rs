@@ -130,6 +130,21 @@ impl AddAssign for SessionCounts {
 /// The payloads at one position, decoded: `Old`'s, with their weights summed
 /// over the runs, and `Dlt`'s, which were decoded by the capture and are only
 /// borrowed here.
+/// The payloads of `Old` at one position, read but not decoded: their stored
+/// bytes, with their weights summed over the runs ([`ScanSession::take_undecoded`]).
+#[derive(Debug, Eq, PartialEq)]
+pub struct Undecoded {
+    stream_id: u8,
+    old: Vec<(Vec<u8>, ZWeight)>,
+}
+
+impl Undecoded {
+    /// The net weight of `Old` at the position: the sum of its payloads' weights.
+    pub fn weight(&self) -> ZWeight {
+        self.old.iter().map(|(_, weight)| weight).sum()
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Decoded<'a, P> {
     pub old: Vec<(P, ZWeight)>,
@@ -270,6 +285,41 @@ impl<'a, D: MergedIndexDefinition> ScanSession<'a, D> {
             Ok::<(), String>(())
         })?;
         Ok(decoded)
+    }
+
+    /// Reads the position's payloads of `Old` without decoding them: each
+    /// distinct payload's stored bytes, copied, with its weight summed over the
+    /// runs. A caller that needs only the weights (a count of the entries)
+    /// stops here; [`Self::decode`] decodes the payloads later, if a party
+    /// asks for them. A second call at the same position finds nothing.
+    pub fn take_undecoded(&mut self) -> Result<Undecoded, String> {
+        let key = self.key().ok_or("take_undecoded outside a group's range")?;
+        let (_, stream_id) = split_key(key)?;
+        let mut old = Vec::new();
+        self.old.take(|taken, weight| {
+            if let Taken::Old(payload) = taken {
+                old.push((payload.downcast_checked::<Vec<u8>>().clone(), weight));
+            }
+            Ok::<(), String>(())
+        })?;
+        Ok(Undecoded { stream_id, old })
+    }
+
+    /// Decodes the payloads that [`Self::take_undecoded`] read at the current
+    /// position (one counted decode per payload), with `Dlt`'s values there:
+    /// the same as [`Self::take_and_decode`] would have returned.
+    pub fn decode(&mut self, undecoded: Undecoded) -> Result<Decoded<'a, D::Payload>, String> {
+        let mut old = Vec::with_capacity(undecoded.old.len());
+        for (bytes, weight) in &undecoded.old {
+            self.counts.payload_decodes_old += 1;
+            old.push((D::decode_payload(undecoded.stream_id, bytes)?, *weight));
+        }
+        let dlt = self
+            .dlt_values()
+            .iter()
+            .map(|(payload, weight)| (payload, *weight))
+            .collect();
+        Ok(Decoded { old, dlt })
     }
 
     /// Steps `Old` past its current position.

@@ -9,6 +9,8 @@ mod q12_reference;
 #[cfg(test)]
 mod q18_reference;
 #[cfg(test)]
+mod q22_reference;
+#[cfg(test)]
 mod q4_reference;
 #[cfg(test)]
 mod q5_reference;
@@ -477,6 +479,35 @@ impl Q18Row {
     }
 }
 
+/// A row of `V22`, Q22's view: the three columns of the workbook's `q22_view.sql`, a customer with
+/// no order.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q22Row {
+    customer_key: i64,
+    phone: String,
+    balance_cents: i64,
+}
+
+impl ViewRow for Q22Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            customer_key: integer(row, "c_custkey")?,
+            phone: string(row, "c_phone")?,
+            balance_cents: cents(row, "c_acctbal")?,
+        })
+    }
+}
+
+impl Q22Row {
+    fn new(c: &Customer) -> Self {
+        Self {
+            customer_key: c.key,
+            phone: c.phone.clone(),
+            balance_cents: c.balance_cents,
+        }
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     nations: HashMap<i64, Nation>,
@@ -575,6 +606,21 @@ impl Reference {
             result.insert(Q18Row::new(customer, order, quantity), 1);
         }
         result
+    }
+
+    /// `V22`: the customers that no order names (a `NOT EXISTS`). An order whose customer is
+    /// missing names nobody and changes nothing.
+    fn evaluate_q22(&self) -> BTreeMap<Q22Row, i64> {
+        let ordering: HashSet<i64> = self
+            .orders
+            .values()
+            .map(|order| order.customer_key)
+            .collect();
+        self.customers
+            .values()
+            .filter(|customer| !ordering.contains(&customer.key))
+            .map(|customer| (Q22Row::new(customer), 1))
+            .collect()
     }
 
     /// `V5`: every line joined with its order and customer, and with the supplier named by
@@ -1508,6 +1554,10 @@ struct Measurements {
     v8_delta_positive: Option<i64>,
     v8_delta_negative: Option<i64>,
     v8_view_rows: Option<i64>,
+    /// The same three, for `V22`.
+    v22_delta_positive: Option<i64>,
+    v22_delta_negative: Option<i64>,
+    v22_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions: one row per reader, keyed by the
     /// views it serves and its name (reconstructed mode; measurement versions 27 and 30).
     #[cfg(feature = "merged-index")]
@@ -1617,6 +1667,10 @@ fn transact_inner(
     let before_q8 = state
         .as_ref()
         .map(|state| views::evaluate_built(View::V8, state, Reference::evaluate_q8))
+        .unwrap_or_default();
+    let before_q22 = state
+        .as_ref()
+        .map(|state| views::evaluate_built(View::V22, state, Reference::evaluate_q22))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -1867,6 +1921,14 @@ fn transact_inner(
             *stats.v8_delta_positive.get_or_insert(0) += positive;
             *stats.v8_delta_negative.get_or_insert(0) += negative;
             stats.v8_view_rows = Some(after_q8.values().sum());
+        }
+        if View::V22.is_built() {
+            let after_q22 = state.evaluate_q22();
+            let (positive, negative) =
+                check_view(pipeline, View::V22.name(), &before_q22, &after_q22)?;
+            *stats.v22_delta_positive.get_or_insert(0) += positive;
+            *stats.v22_delta_negative.get_or_insert(0) += negative;
+            stats.v22_view_rows = Some(after_q22.values().sum());
         }
     } else {
         let cleanup_started = Instant::now();
@@ -4171,7 +4233,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 34,
+        "measurement_version": 35,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -5086,9 +5148,13 @@ mod general_delta_tests {
             // Q10 reads the customer's name and nation, and V3 its segment: a change of any of
             // them replaces the row. The nation is one of the three that loaded first (the
             // customer's nation may change, Nation itself never does).
+            let variant = generator.below(2);
+            // Q22 reads the customer's phone and balance: a replaced customer may change both.
             let new = Customer {
-                name: format!("Customer#{key}-{}", generator.below(2)),
+                name: format!("Customer#{key}-{variant}"),
                 nation_key: generator.below(3) as i64,
+                phone: format!("{}-989-741-2988", 20 + variant),
+                balance_cents: 71_156 + 100 * variant as i64,
                 ..customer(key, segment)
             };
             match (generator.below(4), old) {
@@ -5212,6 +5278,7 @@ mod general_delta_tests {
         let (mut v18_nonempty, mut v18_changed) = (0, 0);
         let (mut v7_nonempty, mut v7_changed) = (0, 0);
         let (mut v8_nonempty, mut v8_changed) = (0, 0);
+        let (mut v22_nonempty, mut v22_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
@@ -5246,6 +5313,7 @@ mod general_delta_tests {
                 v18_nonempty += usize::from(stats.v18_view_rows.is_some_and(|rows| rows > 0));
                 v7_nonempty += usize::from(stats.v7_view_rows.is_some_and(|rows| rows > 0));
                 v8_nonempty += usize::from(stats.v8_view_rows.is_some_and(|rows| rows > 0));
+                v22_nonempty += usize::from(stats.v22_view_rows.is_some_and(|rows| rows > 0));
             }
             assert_eq!(stats.transactions, 31);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
@@ -5255,6 +5323,7 @@ mod general_delta_tests {
             v18_changed += usize::from(stats.v18_delta_positive.is_some_and(|rows| rows > 0));
             v7_changed += usize::from(stats.v7_delta_positive.is_some_and(|rows| rows > 0));
             v8_changed += usize::from(stats.v8_delta_positive.is_some_and(|rows| rows > 0));
+            v22_changed += usize::from(stats.v22_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
@@ -5272,6 +5341,8 @@ mod general_delta_tests {
         assert!(v7_changed > 0, "V7 never changed");
         assert!(v8_nonempty > 0, "V8 was never populated");
         assert!(v8_changed > 0, "V8 never changed");
+        assert!(v22_nonempty > 0, "V22 was never populated");
+        assert!(v22_changed > 0, "V22 never changed");
         Ok(())
     }
 }
@@ -5450,15 +5521,15 @@ mod reconstructed_tests {
         // Supplier's trace and Part's: each partner stream has one.
         assert_eq!(graph.matches("shard_accumulate_trace").count(), 2);
         assert!(graph.contains("JoinTrace"));
-        // The five joins read their partners from readers: the chain's two, which `V3`, `V10` and
-        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, and `V18`'s; `V4`'s and
-        // `V18`'s aggregates read their two integrals from readers.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 5);
+        // The six joins read their partners from readers: the chain's two, which `V3`, `V10` and
+        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, `V18`'s, and `V22`'s left
+        // join; `V4`'s, `V18`'s and `V22`'s aggregates read their two integrals from readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 6);
         assert_eq!(
             graph
                 .matches("aggregate_linear_with_snapshot_readers")
                 .count(),
-            2
+            3
         );
         let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!base_graph.contains("JoinTrace"));
@@ -6087,7 +6158,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 34);
+        assert_eq!(output["measurement_version"], 35);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -6273,7 +6344,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 34);
+        assert_eq!(output["measurement_version"], 35);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -7130,7 +7201,13 @@ mod native_worked_transaction_tests {
     /// bushy plans over the nation, supplier, part and region tables), not itemized by operator or
     /// by view; the difference of the pinned totals is its only source, so it is observed, not
     /// derived.
-    const OPERATOR_TALLY: [OperatorReads; 11] = [
+    ///
+    /// The view circuit also maintains `V22` since measurement version 35. The last row is the
+    /// reads that the totals gained when `V22` joined the circuit (the same transaction: native's
+    /// `MIN` aggregate over `Orders` by customer, and the left join from `Customer`), not
+    /// itemized by operator; the difference of the pinned totals is its only source, so it is
+    /// observed, not derived.
+    const OPERATOR_TALLY: [OperatorReads; 12] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -7197,6 +7274,12 @@ mod native_worked_transaction_tests {
             values: 34,
             weights: 32,
         },
+        OperatorReads {
+            probes: 4,
+            keys: 8,
+            values: 15,
+            weights: 18,
+        },
     ];
 
     /// The tally's sums: what native reads in all.
@@ -7251,17 +7334,17 @@ mod native_worked_transaction_tests {
         assert_eq!(
             tally_totals(),
             Totals {
-                probes: 31,
-                keys: 82,
-                values: 148,
-                weights: 138
+                probes: 35,
+                keys: 90,
+                values: 163,
+                weights: 156
             }
         );
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
-    /// memory reads and nothing is decoded. The 31 probes are seeks; the tally's sums are 31
-    /// seeks and 82 key, 148 value, and 138 weight reads.
+    /// memory reads and nothing is decoded. The 35 probes are seeks; the tally's sums are 35
+    /// seeks and 90 key, 163 value, and 156 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -7269,10 +7352,10 @@ mod native_worked_transaction_tests {
         assert_eq!(
             reads,
             RunReads {
-                seeks: 31,
-                memory_key_reads: 82,
-                memory_value_reads: 148,
-                memory_weight_reads: 138,
+                seeks: 35,
+                memory_key_reads: 90,
+                memory_value_reads: 163,
+                memory_weight_reads: 156,
                 ..RunReads::default()
             }
         );
@@ -7283,11 +7366,11 @@ mod native_worked_transaction_tests {
     /// default arm, because the cursors make the same probes and passes. What differs is where
     /// the reads go, which the test prints and does not force: the runtime's pressure puts the
     /// runs wherever it does. When every run is in a file, the reads are decodes, and some
-    /// of the 31 probes are answered by a run's filter, which counts a filtered probe and no
+    /// of the 35 probes are answered by a run's filter, which counts a filtered probe and no
     /// seek; the test pins that split only then (all reads decodes). One filtered probe is ΔL's o5
     /// into J's old run, which has no entry of o5; the run counts the split, not which operator's
-    /// probe a filter answered. The run observed at version 34 had 19 seeks, 12 filtered probes,
-    /// and three memory reads (a small in-memory run), so the split is not pinned there.
+    /// probe a filter answered. The run observed at version 35 had 23 seeks, 12 filtered probes,
+    /// and one memory read of each kind (a small in-memory run), so the split is not pinned there.
     #[test]
     fn worked_transaction_pressured_arm() -> Result<()> {
         let (reads, pressures, _files) = run_arm(Arm::Pressured)?;
@@ -7300,11 +7383,11 @@ mod native_worked_transaction_tests {
         if memory_reads == 0 {
             // The split between seeks and filtered probes depends on the runs' layout, so only
             // its sum and the decodes are pinned (version 32 observed 15 seeks and 10 filtered
-            // probes of 25; version 34 has 31 probes in all).
-            assert_eq!(reads.seeks + reads.filtered_probes, 31);
+            // probes of 25; version 35 has 35 probes in all).
+            assert_eq!(reads.seeks + reads.filtered_probes, 35);
             assert_eq!(
                 (reads.key_decodes, reads.value_decodes, reads.weight_decodes),
-                (82, 148, 138)
+                (90, 163, 156)
             );
         }
         Ok(())

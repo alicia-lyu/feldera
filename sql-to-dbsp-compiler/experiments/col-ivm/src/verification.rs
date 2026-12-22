@@ -178,6 +178,7 @@ struct ViewStates {
     v18: BTreeMap<Q18Row, i64>,
     v7: BTreeMap<Q7Row, i64>,
     v8: BTreeMap<Q8Row, i64>,
+    v22: BTreeMap<Q22Row, i64>,
 }
 
 impl ViewStates {
@@ -191,6 +192,7 @@ impl ViewStates {
             v18: views::evaluate_built(View::V18, reference, Reference::evaluate_q18),
             v7: views::evaluate_built(View::V7, reference, Reference::evaluate_q7),
             v8: views::evaluate_built(View::V8, reference, Reference::evaluate_q8),
+            v22: views::evaluate_built(View::V22, reference, Reference::evaluate_q22),
         }
     }
 }
@@ -448,6 +450,9 @@ fn check_collected_readers(
     }
     if View::V18.is_built() {
         check_q18_readers(q3, &old, &new)?;
+    }
+    if View::V22.is_built() {
+        check_q22_readers(q3, &old, &new)?;
     }
     Ok(())
 }
@@ -799,6 +804,79 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
     assert_eq!(
         tuples(
             &q3.q4_late_orders_before(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_before
+    );
+    Ok(())
+}
+
+/// Q22's two readers against brute force over the two index states. `N⁺` is read at the customers
+/// of `ΔO`, the customers that an order of the delta names, and `D⁻` at those and at the customers
+/// of `ΔC`: the customers whose row differs, which the join's driving delta keys.
+#[cfg(feature = "merged-index")]
+fn check_q22_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    let customers_of_delta_orders: BTreeSet<i64> =
+        differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+    let customers_of_delta_customers: BTreeSet<i64> = old
+        .customers
+        .keys()
+        .chain(new.customers.keys())
+        .filter(|key| old.customers.get(*key) != new.customers.get(*key))
+        .copied()
+        .collect();
+    let customers_read_before: BTreeSet<i64> = customers_of_delta_orders
+        .union(&customers_of_delta_customers)
+        .copied()
+        .collect();
+    // The orders of each customer, whether or not the customer exists.
+    let order_counts = |state: &IndexState| {
+        let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
+        for (c, _) in state.orders.keys() {
+            *counts.entry(*c).or_default() += 1;
+        }
+        counts
+    };
+    let (counts_before, counts_after) = (order_counts(old), order_counts(new));
+
+    let orders_delta = weighed_keys(
+        customers_of_delta_orders
+            .iter()
+            .map(|c| (Tup1(*c), 1))
+            .collect(),
+    );
+    let read_before_delta = snapshot(
+        customers_read_before
+            .iter()
+            .map(|c| (Tup1(*c), (), 1))
+            .collect(),
+    );
+
+    // N⁺: each customer's order count after the change, at the customers of `ΔO`.
+    let expected_after: Vec<_> = customers_of_delta_orders
+        .iter()
+        .filter_map(|c| counts_after.get(c).map(|count| (Tup1(*c), *count)))
+        .collect();
+    assert_eq!(
+        weighed_key_tuples(
+            &q3.q22_order_counts_after(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_after
+    );
+
+    // D⁻: the customers that had an order before the change, at the customers of both requests.
+    let expected_before: Vec<_> = customers_read_before
+        .iter()
+        .filter(|c| counts_before.contains_key(*c))
+        .map(|c| (Tup1(*c), Some(true), 1))
+        .collect();
+    assert_eq!(
+        tuples(
+            &q3.q22_ordering_customers_before(&read_before_delta)
                 .map_err(anyhow::Error::msg)?
         ),
         expected_before
@@ -1388,6 +1466,12 @@ fn verify_output(
             verify_view(catalog, "V8", &before.v8, &after.v8, name)?,
         );
     }
+    if View::V22.is_built() {
+        entry.insert(
+            "V22".into(),
+            verify_view(catalog, "V22", &before.v22, &after.v22, name)?,
+        );
+    }
     Ok(Value::Object(entry))
 }
 
@@ -1560,6 +1644,7 @@ fn replay_with_image(
         assert_eq!(reached.v18, after_view.v18, "{name}: fixture state of V18");
         assert_eq!(reached.v7, after_view.v7, "{name}: fixture state of V7");
         assert_eq!(reached.v8, after_view.v8, "{name}: fixture state of V8");
+        assert_eq!(reached.v22, after_view.v22, "{name}: fixture state of V22");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1880,7 +1965,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 78);
+    assert_eq!(transcript.len(), 94);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -2354,7 +2439,7 @@ fn v8_is_populated_and_follows_order_dates_parts_and_suppliers() -> Result<()> {
     assert_eq!(other[0][0]["nation_name"], "PERU");
     // A part's change reaches no view but V8.
     for name in ["q8-part-arrives", "q8-part-type-changes"] {
-        for view in ["V3", "V12", "V4", "V10", "V5", "V18", "V7"] {
+        for view in ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V22"] {
             assert!(
                 transcript_rows(&transcript, name, view, "delta").is_empty(),
                 "{name}: {view}"
@@ -2437,6 +2522,65 @@ fn v18_is_populated_and_follows_the_sum_of_each_orders_quantities() -> Result<()
     Ok(())
 }
 
+/// `V22` is not empty, in either set of fixtures, and follows Q22's rule: a customer is a row
+/// while no order names it, so its first order removes it and its last order's deletion restores
+/// it, a second order and the deletion of one of two change nothing, a change of its phone or
+/// balance replaces the row only while it has no order, and an order that moves, or arrives
+/// before its customer, counts for the customer it names.
+#[test]
+fn v22_is_populated_and_follows_the_antijoin_with_orders() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V22"]["view"].as_array().unwrap().is_empty()),
+            "V22 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    let delta = |name| transcript_rows(&transcript, name, "V22", "delta");
+    // The delta's rows as `(customer, weight)`.
+    let rows = |name| -> Vec<(i64, i64)> {
+        let mut rows: Vec<_> = delta(name)
+            .iter()
+            .map(|row| {
+                (
+                    row[0]["customer_key"].as_i64().unwrap(),
+                    row[1].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+
+    assert_eq!(rows("q22-customers-arrive"), [(31, 1), (32, 1), (33, 1)]);
+    assert_eq!(rows("q22-first-order-arrives"), [(31, -1)]);
+    assert!(delta("q22-second-order-arrives").is_empty());
+    assert!(delta("q22-one-of-two-orders-deleted").is_empty());
+    assert_eq!(rows("q22-last-order-deleted"), [(31, 1)]);
+    // The phone of customer 32 replaces its row, and the new row carries the new phone.
+    let replaced = delta("q22-phone-changes");
+    assert_eq!(rows("q22-phone-changes"), [(32, -1), (32, 1)]);
+    let phones: Vec<_> = replaced
+        .iter()
+        .map(|row| row[0]["phone"].as_str().unwrap())
+        .collect();
+    assert!(phones.contains(&"14-555-0032") && phones.contains(&"27-555-0032"));
+    assert_eq!(rows("q22-order-for-33"), [(33, -1)]);
+    assert!(delta("q22-balance-changes-with-an-order").is_empty());
+    assert_eq!(rows("q22-customer-deleted"), [(32, -1)]);
+    assert!(delta("q22-customer-and-its-orders-deleted-together").is_empty());
+    assert_eq!(rows("q22-customer-arrives-with-its-orders"), [(35, 1)]);
+    assert_eq!(rows("q22-order-moves"), [(34, 1), (35, -1)]);
+    assert!(delta("q22-order-before-its-customer").is_empty());
+    assert!(delta("q22-customer-arrives-for-its-orders").is_empty());
+    assert_eq!(rows("q22-last-order-of-36-deleted"), [(36, 1)]);
+    assert_eq!(rows("q22-mixed"), [(34, -1), (35, 1), (37, 1)]);
+    Ok(())
+}
+
 /// `line` with the return flag `R`, which Q10's predicate keeps.
 fn returned(order_key: i64, number: i32) -> Line {
     Line {
@@ -2459,6 +2603,21 @@ fn renamed_customer(key: i64, segment: &str) -> Customer {
         name: "renamed".into(),
         address: "elsewhere".into(),
         ..customer(key, segment)
+    }
+}
+
+/// A customer of Q22's fixtures, in nation 15, with a phone and a balance of its own: both are
+/// columns of `V22`. Customers 31 to 37 have no order until a fixture gives them one.
+fn newcomer(key: i64) -> Customer {
+    let phone = match key {
+        32 => "14-555-0032".to_owned(),
+        _ => format!("{}-555-{key:04}", 10 + key),
+    };
+    Customer {
+        phone,
+        balance_cents: 100 * key,
+        nation_key: 15,
+        ..customer(key, "BUILDING")
     }
 }
 
@@ -3419,6 +3578,188 @@ fn general_fixtures() -> Vec<Fixture> {
                     (order_on(613, 2, "1996-12-30"), true),
                 ],
                 lines: vec![(parted(613, 2, 155_191), true)],
+                ..Change::default()
+            },
+            true,
+        ),
+        // Q22's rule: a customer with no order. Customers 31, 32 and 33 arrive with no order, and
+        // each is a row of `V22`.
+        (
+            "q22-customers-arrive",
+            Change {
+                customers: vec![
+                    (newcomer(31), true),
+                    (newcomer(32), true),
+                    (newcomer(33), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The first order of customer 31 arrives: the customer leaves `V22`.
+        (
+            "q22-first-order-arrives",
+            Change {
+                orders: vec![(order(701, 31), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A second order arrives: the customer stays out, and `V22` does not change.
+        (
+            "q22-second-order-arrives",
+            Change {
+                orders: vec![(order(702, 31), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // One of two orders is deleted: the customer stays out.
+        (
+            "q22-one-of-two-orders-deleted",
+            Change {
+                orders: vec![(order(701, 31), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The last order is deleted: the customer enters `V22`.
+        (
+            "q22-last-order-deleted",
+            Change {
+                orders: vec![(order(702, 31), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The phone of a customer with no order changes: its row is replaced.
+        (
+            "q22-phone-changes",
+            Change {
+                customers: vec![
+                    (newcomer(32), false),
+                    (
+                        Customer {
+                            phone: "27-555-0032".into(),
+                            ..newcomer(32)
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Customer 33 places an order and leaves `V22`; then its balance changes, which `V22` does
+        // not see, since the customer has an order.
+        (
+            "q22-order-for-33",
+            Change {
+                orders: vec![(order(703, 33), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q22-balance-changes-with-an-order",
+            Change {
+                customers: vec![
+                    (newcomer(33), false),
+                    (
+                        Customer {
+                            balance_cents: 9_999,
+                            ..newcomer(33)
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer with no order is deleted.
+        (
+            "q22-customer-deleted",
+            Change {
+                customers: vec![(
+                    Customer {
+                        phone: "27-555-0032".into(),
+                        ..newcomer(32)
+                    },
+                    false,
+                )],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer and its only order are deleted together: it was not in `V22`, and it is not.
+        (
+            "q22-customer-and-its-orders-deleted-together",
+            Change {
+                customers: vec![(
+                    Customer {
+                        balance_cents: 9_999,
+                        ..newcomer(33)
+                    },
+                    false,
+                )],
+                orders: vec![(order(703, 33), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Customer 34 arrives with its order and stays out; customer 35 arrives with none.
+        (
+            "q22-customer-arrives-with-its-orders",
+            Change {
+                customers: vec![(newcomer(34), true), (newcomer(35), true)],
+                orders: vec![(order(704, 34), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order moves between customers: 34 enters `V22` and 35 leaves it.
+        (
+            "q22-order-moves",
+            Change {
+                orders: vec![(order(704, 34), false), (order(704, 35), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // An order arrives before its customer: nothing is a row, and when the customer arrives
+        // it stays out. Deleting the order then puts it in `V22`.
+        (
+            "q22-order-before-its-customer",
+            Change {
+                orders: vec![(order(705, 36), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q22-customer-arrives-for-its-orders",
+            Change {
+                customers: vec![(newcomer(36), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q22-last-order-of-36-deleted",
+            Change {
+                orders: vec![(order(705, 36), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Several changes in one transaction of several steps: customer 37 arrives, 34 places an
+        // order, and the order of 35 is deleted.
+        (
+            "q22-mixed",
+            Change {
+                customers: vec![(newcomer(37), true)],
+                orders: vec![(order(706, 34), true), (order(704, 35), false)],
                 ..Change::default()
             },
             true,

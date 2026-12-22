@@ -2,7 +2,7 @@
 //!
 //! The program maintains a chosen subset of `q3.sql`'s views, fixed when it is built and the same
 //! in both modes, so that one view's cost is the full set against the set without it. The Cargo
-//! features `view-v3`, `view-v12`, `view-v4`, `view-v10`, `view-v5`, `view-v18`, `view-v7` and `view-v8` (all on by
+//! features `view-v3`, `view-v12`, `view-v4`, `view-v10`, `view-v5`, `view-v18`, `view-v7`, `view-v8` and `view-v22` (all on by
 //! default) select
 //! the set. Native's circuit is generated from the same subset (`generate.sh --views`, which records it as
 //! `q3_view_circuit::VIEWS`), and the reconstructed circuit and the COL scan are built from the
@@ -24,11 +24,12 @@ use super::Reference;
     feature = "view-v5",
     feature = "view-v18",
     feature = "view-v7",
-    feature = "view-v8"
+    feature = "view-v8",
+    feature = "view-v22"
 )))]
 compile_error!(
     "the program maintains at least one view: enable `view-v3`, `view-v12`, `view-v4`, `view-v10`, \
-     `view-v5`, `view-v18`, `view-v7` or `view-v8`"
+     `view-v5`, `view-v18`, `view-v7`, `view-v8` or `view-v22`"
 );
 
 /// A view of `q3.sql`.
@@ -42,12 +43,13 @@ pub(crate) enum View {
     V18,
     V7,
     V8,
+    V22,
 }
 
 impl View {
     /// Every view, in the order of `q3.sql`, which is the order of the report and the
     /// transcripts.
-    pub(crate) const ALL: [View; 8] = [
+    pub(crate) const ALL: [View; 9] = [
         View::V3,
         View::V12,
         View::V4,
@@ -56,6 +58,7 @@ impl View {
         View::V18,
         View::V7,
         View::V8,
+        View::V22,
     ];
 
     /// The view's name in `q3.sql` and in the catalog.
@@ -69,6 +72,7 @@ impl View {
             View::V18 => "V18",
             View::V7 => "V7",
             View::V8 => "V8",
+            View::V22 => "V22",
         }
     }
 
@@ -83,6 +87,7 @@ impl View {
             View::V18 => cfg!(feature = "view-v18"),
             View::V7 => cfg!(feature = "view-v7"),
             View::V8 => cfg!(feature = "view-v8"),
+            View::V22 => cfg!(feature = "view-v22"),
         }
     }
 }
@@ -209,6 +214,7 @@ mod tests {
             (cfg!(feature = "view-v18"), "V18"),
             (cfg!(feature = "view-v7"), "V7"),
             (cfg!(feature = "view-v8"), "V8"),
+            (cfg!(feature = "view-v22"), "V22"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))

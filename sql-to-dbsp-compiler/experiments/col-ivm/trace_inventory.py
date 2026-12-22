@@ -207,16 +207,22 @@ class GeneratedCircuit:
         if index:
             source = self.describe(index.group(1))
             table = self.table_of.get(index.group(1))
+            if table is None:
+                # Re-keying an operator's output (V22's aggregate), not a table: its columns are
+                # the operator's, so the description names the operator and stops.
+                return f"{index.group(2)}({source})"
             body = text[index.end():]
             key = re.search(r"Tup\d+::new\(", body)
             value = re.search(r"Tup\d+::new\(", body[key.end():]) if key else None
-            if table is None or key is None:
+            if key is None:
                 raise ValueError(f"cannot read the closure of {stream}: {text[:200]}")
             key_arguments = self._arguments(body, key.end() - 1)
             if value is not None:
                 value_arguments = self._arguments(body, key.end() + value.end() - 1)
             elif re.search(r"->\s*(Option<\()?\(?Tup1<\w+>,\s*Tup0\b", body):
                 value_arguments = []  # the unit value, built from a static
+            elif re.search(r"\bSTATIC_\w+\.clone\(\)", body):
+                value_arguments = []  # a constant value (V22's `true`), built from a static
             else:
                 raise ValueError(f"cannot read the value of {stream}: {text[:200]}")
             where = "where; " if index.group(2) == "flat_map_index" else ""

@@ -38,7 +38,7 @@
 //! | `O⁺` (shared, [`crate::col_scan`]) | the join's read of `O` | the orders of `σ_late(ΔL)`, through [`LateLines`] | after | routing |
 //!
 //! `N⁺` and `D⁻` are Q4's own, since only its hook defines them. They are the generic readers of a
-//! per-order aggregate ([`crate::per_order`]) for Q4's counting of late lines. `O⁺` is the same read of the
+//! per-order aggregate ([`crate::per_node`]) for Q4's counting of late lines. `O⁺` is the same read of the
 //! orders after the transaction that Q12 makes, so it is one shared reader with a request source
 //! for each of the two views ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)).
 //!
@@ -81,19 +81,19 @@ use super::{
     col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector, SharedReaders},
     col_transaction::ColQuery,
     col_views::{ColViews, NamedReaderCounts},
-    per_order::{
-        aggregate_then_join, OrderAccumulator, OrderLines, OrderOutputBefore, OrderOutputs,
-        OrderTotalAfter, OrderTotals, PerOrderAggregate, PerOrderReaders,
+    per_node::{
+        aggregate_then_join, NodeAccumulator, NodeChildren, NodeOutputBefore, NodeOutputs,
+        NodeTotalAfter, NodeTotals, OrderLevel, PerNodeAggregate, PerNodeReaders,
     },
     CustomerOrdersLineitemDefinition as Definition,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
 
 /// The aggregate's input integral, as native keeps it: key-only records weighed by the count.
-pub type LateLineCounts = OrderTotals<Q4Aggregate>;
+pub type LateLineCounts = NodeTotals<Q4Aggregate>;
 
 /// The orders that had a late line, as `D⁻` holds them: `(node, ())`.
-pub type LateOrders = OrderOutputs<Q4Aggregate>;
+pub type LateOrders = NodeOutputs<Q4Aggregate>;
 
 /// Whether a line is late: committed before it was received. Q4's predicate with no substitution
 /// parameter; the same test the SQL compiler places below the aggregate of `V4` (`q3.sql`).
@@ -104,13 +104,14 @@ pub fn is_late(line: &LineRow) -> bool {
 /// Q4's per-order aggregate: a count of the late lines, whose output row has no value.
 pub struct Q4Aggregate;
 
-impl PerOrderAggregate for Q4Aggregate {
+impl PerNodeAggregate for Q4Aggregate {
+    type Level = OrderLevel;
     type Total = ZWeight;
     type Output = ();
     const TOTALS: &'static str = "Q4 N⁺";
     const OUTPUTS: &'static str = "Q4 D⁻";
 
-    const FILTERS_LINES: bool = true;
+    const FILTERS_CHILDREN: bool = true;
 
     fn takes_part(line: &LineRow) -> bool {
         is_late(line)
@@ -130,15 +131,15 @@ impl PerOrderAggregate for Q4Aggregate {
 
 /// `N⁺`: the late-line counts after the transaction, driven by the late lines of `ΔL`. It holds
 /// no stored partner: the hook builds its rows when an order ends.
-pub type LateLineCountsAfter = OrderTotalAfter<Q4Aggregate>;
+pub type LateLineCountsAfter = NodeTotalAfter<Q4Aggregate>;
 
 /// `D⁻`: the orders that had a late line before the transaction. Its requests are the orders of
 /// `σ_late(ΔL)` (the aggregate's groups) and of `ΔO` (the join's driving delta), which the hook
 /// finds in key order during the scan.
-pub type LateOrdersBefore = OrderOutputBefore<Q4Aggregate>;
+pub type LateOrdersBefore = NodeOutputBefore<Q4Aggregate>;
 
 /// Q4's request source on `O⁺`: the late lines of `ΔL`, the same request side as `N⁺`'s.
-pub type LateLines = OrderLines<Q4Aggregate>;
+pub type LateLines = NodeChildren<Q4Aggregate>;
 
 /// Whether a decoded line entry is late (the tests' brute force), by the aggregate's own test.
 #[cfg(test)]
@@ -152,7 +153,7 @@ pub(crate) fn payload_is_late(key: &crate::Key, payload: &crate::Payload) -> Res
 /// Q4 as a query of COL's scan: its per-order aggregate's hook. Its third read, `O⁺`, is a shared
 /// reader, on which Q4 registers [`LateLines`] when it is built.
 pub(crate) struct Q4Query {
-    orders: OrderAccumulator<Q4Aggregate>,
+    orders: NodeAccumulator<Q4Aggregate>,
     /// [`LateLines`] on the shared `O⁺`.
     orders_source: SourceId,
 }
@@ -161,7 +162,7 @@ impl Q4Query {
     /// Registers V4's source on `shared`'s `O⁺`.
     pub(crate) fn new(shared: &mut SharedReaders) -> Result<Self, String> {
         Ok(Self {
-            orders: OrderAccumulator::new()?,
+            orders: NodeAccumulator::new()?,
             orders_source: shared.orders_after.add_source::<LateLines>()?,
         })
     }
@@ -209,9 +210,11 @@ impl ColQuery for Q4Query {
         match stream {
             INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
                 let delta_here = !position.dlt().is_empty();
-                self.orders.order_position(position, |_| delta_here)
+                self.orders.node_position(position, |_| delta_here)
             }
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.orders.line_position(position),
+            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => {
+                self.orders.child_position(position)
+            }
             _ => Ok(()),
         }
     }
@@ -243,7 +246,7 @@ impl Q4Readers {
 // ---- The state's partner reads and the view ----
 
 /// Where Q4's two sealed readers sit in a collected transaction.
-const Q4_READERS: PerOrderReaders<Q4Aggregate> = PerOrderReaders {
+const Q4_READERS: PerNodeReaders<Q4Aggregate> = PerNodeReaders {
     totals: |readers| &readers.q4().counts,
     outputs: |readers| &readers.q4().late_orders,
 };
@@ -255,7 +258,7 @@ impl ColViews {
         &self,
         delta: &SpineSnapshot<LateLineCounts>,
     ) -> Result<SpineSnapshot<LateLineCounts>, String> {
-        self.order_totals_after(Q4_READERS, delta)
+        self.node_totals_after(Q4_READERS, delta)
     }
 
     /// Q4's `D⁻` for the aggregate's upsert: the orders that had a late line before the
@@ -264,7 +267,7 @@ impl ColViews {
         &self,
         keys: &UpsertedKeys<'_, OrderNode>,
     ) -> Result<SpineSnapshot<LateOrders>, String> {
-        self.order_outputs_before_at_groups(Q4_READERS, keys)
+        self.node_outputs_before_at_groups(Q4_READERS, keys)
     }
 
     /// Q4's `D⁻` for the join: the same reader at the orders of `ΔO`.
@@ -272,7 +275,7 @@ impl ColViews {
         &self,
         delta: &SpineSnapshot<OrdersByNodeVector>,
     ) -> Result<SpineSnapshot<LateOrders>, String> {
-        self.order_outputs_before(Q4_READERS, delta)
+        self.node_outputs_before(Q4_READERS, delta)
     }
 }
 

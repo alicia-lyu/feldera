@@ -512,6 +512,65 @@ where
             .typed()
     }
 
+    /// [`Self::left_join_flatmap`] with caller-supplied state instead of
+    /// traces ([`Stream::dyn_left_join_with_snapshot_readers`]). It reads the
+    /// other expansion of the join, `ΔL ⋈ R⁻ + L⁺ ⋈ ΔR`, so the right side is
+    /// read before the step and the left side after it.
+    ///
+    /// `read_right_before_at_left` sees the complete left delta and
+    /// `read_right_before_at_right` the complete right delta; both return the
+    /// right side's state before this update. `read_left_after` sees the
+    /// complete saturated right delta and returns the left side's state
+    /// after this update. Each must hold at least the requesting delta's keys.
+    #[track_caller]
+    pub fn left_join_flatmap_with_snapshot_readers<F, V2, OV, It, RRL, RRR, RL>(
+        &self,
+        other: &Stream<RootCircuit, OrdIndexedZSet<K, Option<V2>>>,
+        read_right_before_at_left: RRL,
+        read_right_before_at_right: RRR,
+        read_left_after: RL,
+        join: F,
+    ) -> Stream<RootCircuit, OrdZSet<OV>>
+    where
+        V2: DBData,
+        OV: DBData,
+        F: Fn(&K, &V, &Option<V2>) -> It + Clone + 'static,
+        It: IntoIterator<Item = OV> + 'static,
+        RRL: Fn(&SpineSnapshot<OrdIndexedZSet<K, V>>) -> SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>
+            + 'static,
+        RRR: Fn(
+                &SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>,
+            ) -> SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>
+            + 'static,
+        RL: Fn(&SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>) -> SpineSnapshot<OrdIndexedZSet<K, V>>
+            + 'static,
+    {
+        let join_funcs = mk_trace_join_flatmap_funcs::<
+            OrdIndexedZSet<K, V>,
+            OrdIndexedZSet<K, Option<V2>>,
+            OrdZSet<OV>,
+            _,
+            It,
+        >(join);
+        let join_factories = JoinFactories::new::<K, V, Option<V2>, OV, ()>();
+        self.inner()
+            .dyn_left_join_with_snapshot_readers(
+                &join_factories,
+                &other.inner(),
+                Box::new(move |delta| {
+                    read_right_before_at_left(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                Box::new(move |delta| {
+                    read_right_before_at_right(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                Box::new(move |delta| {
+                    read_left_after(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                join_funcs,
+            )
+            .typed()
+    }
+
     /// An adaptive version of `left_join_flatmap` that dynamically changes its partitioning policy to avoid skew.
     #[track_caller]
     pub fn left_join_flatmap_balanced_inner<F, V2, OV, It>(

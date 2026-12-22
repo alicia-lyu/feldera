@@ -51,6 +51,16 @@ let s3: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s1.join_index_balanc
     &s2,
     move |p0: &Tup1<i64>, p1: &Tup1<i64>, p2: &Tup0| -> Option<(Tup1<i64>, Tup0)> { None },
 );
+let s4: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup1<bool>>> = s0.map_index(
+    move |p0: &Tup2<i64, i64>| -> (Tup1<i64>, Tup1<bool>) {
+        (Tup1::new((*p0).1), STATIC_flag.clone())
+    },
+);
+let s5: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Option<Tup1<bool>>>> = s4.map_index(
+    move |p0: (&Tup1<i64>, &Tup1<bool>, )| -> (Tup1<i64>, Option<Tup1<bool>>) {
+        (Tup1::new((*p0.0).0), Some(Tup1::new((*p0.1).0)))
+    },
+);
 }
 """
 
@@ -162,6 +172,13 @@ class TraceInventoryTest(unittest.TestCase):
                          "join(customer[key=c_nationkey; value=c_custkey], "
                          "customer[where; key=c_custkey; value=])")
         self.assertEqual(self.generated.stream_at(9), "s1")
+
+    def test_a_constant_value_built_from_a_static_has_no_columns(self) -> None:
+        self.assertEqual(self.generated.describe("s4"), "customer[key=c_nationkey; value=]")
+
+    def test_a_rekeyed_operator_output_is_named_by_its_operator(self) -> None:
+        self.assertEqual(self.generated.describe("s5"),
+                         "map_index(customer[key=c_nationkey; value=])")
 
     def test_an_input_whose_call_rustfmt_moved_to_the_next_line_is_still_an_input(self) -> None:
         wrapped = LIB_RS.replace(

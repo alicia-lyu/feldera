@@ -1,5 +1,5 @@
 use crate::{
-    Circuit, Position, RootCircuit, Scope, Stream,
+    Circuit, DynZWeight, Position, RootCircuit, Scope, Stream,
     algebra::{OrdIndexedZSet, OrdIndexedZSetFactories},
     circuit::{
         circuit_builder::StreamId,
@@ -13,9 +13,10 @@ use crate::{
         accumulator::AccumulateApply2,
         async_stream_operators::{StreamingBinaryOperator, StreamingBinaryWrapper},
     },
+    storage::attribution::Component,
     trace::{
         Batch, BatchReader, BatchReaderFactories, Builder, Cursor, Spine, SpineSnapshot,
-        WithSnapshot, spine_async::SpineCursor,
+        WithSnapshot, cursor::ReadOwnerCursor, with_read_owner,
     },
 };
 use async_stream::stream;
@@ -121,6 +122,52 @@ where
             .clone()
     }
 
+    /// [`Self::dyn_saturate`] with the input's state before the step supplied
+    /// by `read_before` instead of a delayed trace.
+    ///
+    /// `read_before` sees the complete delta and returns the input's
+    /// integral before this update, at least at the delta's keys. The
+    /// operator keeps no trace; an empty placeholder keeps its binary
+    /// scheduling. The callback and the reads of what it returns count for
+    /// the `RequestedSlice` read owner. Not cached: each call builds its own
+    /// operators.
+    pub fn dyn_saturate_with_snapshot_reader(
+        &self,
+        factories: &<OrdIndexedZSet<K, V> as BatchReader>::Factories,
+        read_before: SaturateSnapshotReader<K, V>,
+    ) -> Stream<RootCircuit, Option<SpineSnapshot<OrdIndexedZSet<K, V>>>> {
+        self.circuit().region("saturate_with_snapshot_reader", || {
+            let delta = self.dyn_shard_accumulate(factories).into_enabled_stream();
+            let placeholder_factories = factories.clone();
+            let empty_state = delta.apply_named("Empty saturate state", move |_| {
+                SpineSnapshot::new(placeholder_factories.clone())
+            });
+
+            let ghost = self.circuit().add_binary_operator(
+                StreamingBinaryWrapper::new(
+                    Saturate::new(factories).with_snapshot_reader(read_before),
+                ),
+                &delta,
+                &empty_state,
+            );
+            ghost.mark_sharded();
+
+            let output_factories = factories.clone();
+            let result = self.circuit().add_binary_operator(
+                AccumulateApply2::new(
+                    move |stream, saturation| {
+                        SpineSnapshot::concat(output_factories.clone(), vec![&stream, &saturation])
+                    },
+                    Location::caller(),
+                ),
+                &delta,
+                &ghost.dyn_accumulate(factories).into_enabled_stream(),
+            );
+            result.mark_sharded();
+            result
+        })
+    }
+
     pub fn dyn_saturate_balanced(
         &self,
         factories: &<OrdIndexedZSet<K, V> as BatchReader>::Factories,
@@ -172,6 +219,11 @@ where
     }
 }
 
+/// Supplies a saturated input's state before the step, given the step's
+/// complete delta ([`Stream::dyn_saturate_with_snapshot_reader`]).
+pub type SaturateSnapshotReader<K, V> =
+    Box<dyn Fn(&SpineSnapshot<OrdIndexedZSet<K, V>>) -> SpineSnapshot<OrdIndexedZSet<K, V>>>;
+
 /// This operator computes the ghost tuples. Concatenate its output with the original stream
 /// to obtain the complete saturated stream.
 struct Saturate<K, V>
@@ -180,6 +232,8 @@ where
     V: DataTrait + ?Sized,
 {
     factories: OrdIndexedZSetFactories<K, V>,
+    /// Supplies the state before the step in place of the delayed trace input.
+    snapshot_reader: Option<SaturateSnapshotReader<K, V>>,
     input_batch_stats: BatchSizeStats,
     output_batch_stats: RefCell<BatchSizeStats>,
     phantom: PhantomData<fn(&K, &V)>,
@@ -193,17 +247,23 @@ where
     pub fn new(factories: &OrdIndexedZSetFactories<K, V>) -> Self {
         Self {
             factories: factories.clone(),
+            snapshot_reader: None,
             input_batch_stats: BatchSizeStats::new(),
             output_batch_stats: RefCell::new(BatchSizeStats::new()),
             phantom: PhantomData,
         }
     }
 
+    fn with_snapshot_reader(mut self, reader: SaturateSnapshotReader<K, V>) -> Self {
+        self.snapshot_reader = Some(reader);
+        self
+    }
+
     /// True if there's at least one value with a non-zero weight in
     /// the union of the two streams.
     fn combined_key_valid(
-        delta_cursor: &mut SpineCursor<OrdIndexedZSet<K, V>>,
-        trace_cursor: &mut SpineCursor<OrdIndexedZSet<K, V>>,
+        delta_cursor: &mut impl Cursor<K, V, (), DynZWeight>,
+        trace_cursor: &mut impl Cursor<K, V, (), DynZWeight>,
     ) -> bool {
         while delta_cursor.val_valid() && trace_cursor.val_valid() {
             match delta_cursor.val().cmp(trace_cursor.val()) {
@@ -270,11 +330,18 @@ where
         let delta = delta.as_ref().map(|b| b.ro_snapshot());
 
         // We assume that delta.is_some() implies that the operator is being flushed,
-        // since the integral is always flushed in same step as delta.
-        let trace = if delta.is_some() {
-            Some(delayed_trace.ro_snapshot())
+        // since the integral is always flushed in same step as delta. A supplied
+        // reader stands in for the delayed trace; it and its batches' reads are the
+        // requested slice's.
+        let trace = delta.as_ref().map(|delta| match &self.snapshot_reader {
+            Some(reader) => with_read_owner(Component::RequestedSlice, || reader(delta)),
+            None => delayed_trace.ro_snapshot(),
+        });
+        // The state's reads are charged to one owner, as a join's partner reads are.
+        let trace_owner = if self.snapshot_reader.is_some() {
+            Component::RequestedSlice
         } else {
-            None
+            Component::PartnerTrace
         };
 
         stream! {
@@ -292,7 +359,8 @@ where
             let mut builder = <OrdIndexedZSet<K, V> as Batch>::Builder::with_capacity(&self.factories, capacity, capacity);
 
             let mut delta_cursor = delta.cursor();
-            let mut trace_cursor = trace.unwrap().cursor();
+            let trace = trace.unwrap();
+            let mut trace_cursor = ReadOwnerCursor::new(trace_owner, trace.cursor());
 
             while delta_cursor.key_valid() {
                 //println!("Saturate: key: {:?}", delta_cursor.key());

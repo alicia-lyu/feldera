@@ -42,6 +42,27 @@ not sample the partner. Its calls on the partner batch, and its reader callback,
 the `RequestedSlice` read owner. Tests: filter `supplied_snapshot_join` (also covers a delta that a
 source emits at the flush).
 
+## Left join with supplied snapshot readers
+
+`dyn_left_join_with_snapshot_readers` (`src/operator/dynamic/outer_join.rs`, typed wrapper
+`left_join_flatmap_with_snapshot_readers` in `mono.rs`) is the left-join counterpart of the join
+above, added for V22. It builds `dyn_left_join`'s operators (a saturating `JoinTrace`, a plain
+`JoinTrace`, and the saturation of the right delta) and replaces the three state reads:
+
+- **The other expansion.** Native reads `ΔL ⋈ R⁺ + L⁻ ⋈ ΔR`; this reads `ΔL ⋈ R⁻ + L⁺ ⋈ ΔR`,
+  which is equal since `L⁺ = L⁻ + ΔL`. So `R` is read only before the step and `L` only after it.
+- **Saturation keeps its rule.** A key missing from `R⁻` reads as `None` in the first term
+  (`SaturatingCursor`), and `dyn_saturate_with_snapshot_reader` (`saturate.rs`) saturates `ΔR`
+  against `R⁻` from a reader instead of a delayed trace.
+- **Three callbacks:** `R⁻` at `ΔL`'s keys, `R⁻` at `ΔR`'s keys (for the saturation), and `L⁺`
+  at the saturated `ΔR`'s keys. Each, and the reads of what it returns, count under
+  `RequestedSlice`. Native `Saturate` charges its trace reads to `PartnerTrace`, as a native join
+  does (decided 2026-12-21, `decisions.md`).
+
+Tests: filter `supplied_snapshot_left_join` (a worked example, a proptest of random deltas to both
+sides cut into several steps with readers that return only the requested keys, against native's
+`left_join_flatmap`, and the read owner).
+
 ## Shared pipeline output
 
 `Stream::shared_pipeline_output(region)` (typed `SharedPipelineOutput` in `src/mono.rs`, the two join
@@ -299,5 +320,5 @@ From the repository root, `cargo +1.96.1 test --offline -p dbsp --lib <filter>`:
 - `merged_index` and its sub-filters (see the merged-index CLAUDE.md);
 - `memtable` (the spine memtable);
 - `budgets`, `no_fill`, `memory_pressure`, `reservation`, `charged`, `compaction_jobs` (the memory model and its compaction memory);
-- `supplied_snapshot_join`, `supplied_snapshot_aggregate`, `shared_pipeline_output`, `run_reads`, `read_owner_cursor`;
+- `supplied_snapshot_join`, `supplied_snapshot_left_join`, `supplied_snapshot_aggregate`, `shared_pipeline_output`, `run_reads`, `read_owner_cursor`;
 - `init_circuits`, `separate_runtimes_miss_each_others_blocks`.

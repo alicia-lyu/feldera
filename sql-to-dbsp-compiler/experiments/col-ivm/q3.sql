@@ -178,3 +178,14 @@ JOIN Nation AS n1 ON c.c_nationkey = n1.n_nationkey
 JOIN Region AS r ON n1.n_regionkey = r.r_regionkey
 JOIN Nation AS n2 ON s.s_nationkey = n2.n_nationkey
 WHERE o.o_orderdate BETWEEN DATE '1995-01-01' AND DATE '1996-12-31';
+
+-- Q22's antijoin without its predicates (the country codes of `c_phone` and the average balance
+-- use substitution parameters and a scalar aggregate, which go to the residual query): the
+-- workbook's view, the customers that have placed no order. Calcite decorrelates the NOT EXISTS
+-- into a MIN aggregate of the constant `true` over Orders by `o_custkey`, left-joined from
+-- Customer, keeping the customers the join pads with NULL. The reconstructed circuit has the
+-- same structure, with a linear count in place of the MIN.
+CREATE MATERIALIZED VIEW V22 AS
+SELECT c_custkey, c_phone, c_acctbal
+FROM Customer
+WHERE NOT EXISTS (SELECT * FROM Orders WHERE o_custkey = c_custkey);

@@ -35,16 +35,17 @@ use dbsp::{
     trace::merged_index::{
         measure_collection, MergedIndexBatch, Pass, Published, ReaderCounts, SourceCounts,
     },
-    utils::Tup2,
+    utils::{Tup1, Tup2},
 };
 
 use crate::{
     col_deltas::{ColDeltas, DrivingDeltas},
     col_scan::{CollectedReaders, SharedReaders},
     col_transaction::{ColQuery, ColTransaction},
-    prefix_custkey_orderkey,
+    prefix_custkey, prefix_custkey_orderkey,
     q12::Q12Query,
     q18::Q18Query,
+    q22::Q22Query,
     q3::ChainQuery,
     q4::Q4Query,
 };
@@ -63,11 +64,12 @@ pub enum ColView {
     V18,
     V7,
     V8,
+    V22,
 }
 
 impl ColView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [ColView; 8] = [
+    pub const ALL: [ColView; 9] = [
         ColView::V3,
         ColView::V12,
         ColView::V4,
@@ -76,6 +78,7 @@ impl ColView {
         ColView::V18,
         ColView::V7,
         ColView::V8,
+        ColView::V22,
     ];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
@@ -89,18 +92,19 @@ impl ColView {
             ColView::V18 => "V18",
             ColView::V7 => "V7",
             ColView::V8 => "V8",
+            ColView::V22 => "V22",
         }
     }
 
-    const fn bit(self) -> u8 {
-        1 << self as u8
+    const fn bit(self) -> u16 {
+        1 << self as u16
     }
 }
 
 /// A set of [`ColView`]s: the views a transaction maintains. It is a `const` value, so a build
 /// can fix it from its Cargo features and compare it with another crate's set at compile time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ViewSet(u8);
+pub struct ViewSet(u16);
 
 impl ViewSet {
     /// The empty set, a starting point for [`ViewSet::with`].
@@ -253,6 +257,11 @@ impl Default for ColViews {
     }
 }
 
+/// The request prefix of a customer node, and its description for errors.
+pub(crate) fn customer_request(&Tup1(customer): &Tup1<i64>) -> (Vec<u8>, String) {
+    (prefix_custkey(customer), format!("customer {customer}"))
+}
+
 /// The request prefix of an order node, and its description for errors.
 pub(crate) fn order_request(&Tup2(customer, order): &Tup2<i64, i64>) -> (Vec<u8>, String) {
     (
@@ -325,17 +334,28 @@ impl ColViews {
                     Q18Query::new(chain.lines_source())
                 })
                 .transpose()?;
+            let mut q22 = views
+                .contains(ColView::V22)
+                .then(|| Q22Query::new(&mut shared))
+                .transpose()?;
             let mut queries: Vec<&mut dyn ColQuery> = Vec::new();
             queries.extend(chain.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q12.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q4.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q18.as_mut().map(|query| query as &mut dyn ColQuery));
+            queries.extend(q22.as_mut().map(|query| query as &mut dyn ColQuery));
             let scanned =
                 self.transaction
                     .scan(pass, &mut queries, &mut shared, &mut deltas.sinks())?;
             drop(queries);
-            let readers =
-                CollectedReaders::seal(chain, q12.map(Q12Query::into_collected), q4, q18, shared)?;
+            let readers = CollectedReaders::seal(
+                chain,
+                q12.map(Q12Query::into_collected),
+                q4,
+                q18,
+                q22,
+                shared,
+            )?;
             Ok::<_, String>((readers, deltas.into_driving()?, scanned))
         });
         let (readers, driving, scanned) = collected?;

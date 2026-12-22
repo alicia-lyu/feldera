@@ -18,12 +18,14 @@ def row(reader: str, consumers: str, requests: int, sources: dict) -> dict:
 
 def reconstructed_report() -> dict:
     """Every view built: `O+` is shared by V12 and V4, the chain `V3+V10+V5+V18+V7+V8` is one
-    consumer, and `J+`'s every-line source is shared by V3, V5, V18 and V8."""
+    consumer, `J+`'s every-line source is shared by V3, V5, V18 and V8, `C+` also has V22's
+    source, and V22's `N+` and `D-` have the names of V4's."""
     return {"mode": "reconstructed",
-            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8"],
+            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22"],
                               "verification": False},
             "sequence": {"reader_counts": [
-                row("C+", "V3+V10+V5+V18+V7+V8", 3, {"V3+V10+V5+V18+V7+V8": (3, 0)}),
+                row("C+", "V3+V10+V5+V18+V7+V8+V22", 6,
+                    {"V3+V10+V5+V18+V7+V8": (3, 0), "V22": (4, 0)}),
                 row("O-", "V3+V10+V5+V18+V7+V8", 3, {"V3+V10+V5+V18+V7+V8": (3, 0)}),
                 row("J+", "V3+V10+V5+V18+V7+V8", 9, {"V3+V5+V18+V8": (9, 0), "V10": (4, 6), "V7": (5, 3)}),
                 row("L-", "V3+V12+V10+V5+V18+V7+V8", 9, {"V3+V10+V5+V18+V7+V8": (9, 0), "V12": (5, 0)}),
@@ -31,18 +33,22 @@ def reconstructed_report() -> dict:
                 row("N+", "V4", 3, {"V4": (3, 3)}),
                 row("D-", "V4", 8, {"V4": (8, 0)}),
                 row("S+", "V18", 6, {"V18": (6, 0)}),
-                row("Q-", "V18", 8, {"V18": (8, 0)})]}}
+                row("Q-", "V18", 8, {"V18": (8, 0)}),
+                row("N+", "V22", 4, {"V22": (4, 0)}),
+                row("D-", "V22", 7, {"V22": (7, 0)})]}}
 
 
 def set_source(report: dict, reader: str, label: str, **fields: object) -> None:
-    """Changes fields of one source of one reader."""
+    """Changes fields of one source of one reader; the source's label tells readers of one name
+    apart (`N+` of V4 and of V22)."""
     next(r for r in report["sequence"]["reader_counts"]
-         if r["reader"] == reader)["sources"][label].update(fields)
+         if r["reader"] == reader and label in r["sources"])["sources"][label].update(fields)
 
 
-def set_row(report: dict, reader: str, **fields: object) -> None:
-    """Changes fields of one reader's row."""
-    next(r for r in report["sequence"]["reader_counts"] if r["reader"] == reader).update(fields)
+def set_row(report: dict, reader: str, consumers: str | None = None, **fields: object) -> None:
+    """Changes fields of one reader's row, the first of that name (or of those consumers)."""
+    next(r for r in report["sequence"]["reader_counts"]
+         if r["reader"] == reader and consumers in (None, r["consumers"])).update(fields)
 
 
 def manifest(report: dict, status: str = "complete") -> dict:
@@ -109,16 +115,26 @@ class CheckManifestTest(unittest.TestCase):
         report = reconstructed_report()
         for reader, view in check_manifest.REQUESTING_READERS:
             set_source(report, reader, view, requests=0)
-        set_row(report, "N+", requests=0)
+        set_row(report, "N+", "V4", requests=0)
         problems = check_manifest.reader_problems(report)
-        for reader in ("N+", "D-", "S+", "Q-"):
+        for reader in ("N+", "D-", "S+", "Q-", "C+"):
             self.assertIn(f"{reader} has no requests", problems)
+        # Each of V22's three sources is checked on its own: V4's `N+` and `D-` are not V22's.
+        report = reconstructed_report()
+        set_source(report, "N+", "V22", requests=0)
+        set_row(report, "N+", "V22", requests=0)
+        self.assertEqual(check_manifest.reader_problems(report), ["N+ has no requests"])
 
     def test_the_union_lies_between_the_largest_source_and_their_sum(self) -> None:
         report = reconstructed_report()
         set_row(report, "L-", requests=3)
         self.assertEqual(check_manifest.reader_problems(report),
                          ["L- has 3 requests, outside its sources' [9, 5]"])
+        # V22's source of `C+` counts in the union too: 4 requests, above the chain's 3.
+        report = reconstructed_report()
+        set_row(report, "C+", requests=3)
+        self.assertEqual(check_manifest.reader_problems(report),
+                         ["C+ has 3 requests, outside its sources' [3, 4]"])
         set_row(report, "L-", requests=15)
         self.assertIn("outside its sources", check_manifest.reader_problems(report)[0])
 
@@ -139,6 +155,10 @@ class CheckManifestTest(unittest.TestCase):
         report = reconstructed_report()
         report["sequence"]["reader_counts"].append(row("D-", "V4", 8, {"V4": (8, 0)}))
         self.assertIn("reader D- is reported twice", check_manifest.reader_problems(report))
+        # `V4` and `V22` each have a `D-`: two rows of one name are not a repeat.
+        self.assertEqual(
+            sum("reader D- is reported twice" == p
+                for p in check_manifest.reader_problems(reconstructed_report())), 0)
         set_row(report, "C+", sources={})
         self.assertIn("C+.sources is {}", check_manifest.reader_problems(report))
 
@@ -153,6 +173,17 @@ class CheckManifestTest(unittest.TestCase):
         set_source(report, "Q-", "V18", requests=3)
         set_row(report, "Q-", requests=3)
         self.assertEqual(check_manifest.reader_problems(report), [])
+
+    def test_v22_alone_passes_and_its_chainless_c_plus_needs_requests(self) -> None:
+        report = reconstructed_report()
+        report["configuration"]["views"] = ["V22"]
+        report["sequence"]["reader_counts"] = [
+            row("C+", "V22", 4, {"V22": (4, 0)}), row("N+", "V22", 4, {"V22": (4, 0)}),
+            row("D-", "V22", 7, {"V22": (7, 0)})]
+        self.assertEqual(check_manifest.reader_problems(report), [])
+        set_source(report, "C+", "V22", requests=0)
+        set_row(report, "C+", requests=0)
+        self.assertEqual(check_manifest.reader_problems(report), ["C+ has no requests"])
 
     def test_a_view_outside_the_set_is_not_checked_and_native_has_no_readers(self) -> None:
         report = reconstructed_report()

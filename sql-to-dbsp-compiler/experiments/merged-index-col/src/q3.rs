@@ -329,6 +329,8 @@ pub(crate) struct ChainQuery {
     line_sources: Vec<BuiltLineSource>,
     /// [`ChainJoin`] on the shared `L⁻`, which the chain's steps fill with `ΔJ`'s requests.
     lines_source: SourceId,
+    /// [`CustomersAfter`] on the shared `C⁺`, driven by `ΔO`.
+    customers_source: SourceId,
 }
 
 impl ChainQuery {
@@ -338,7 +340,7 @@ impl ChainQuery {
     }
 
     /// The chain with a source on `J⁺` for each distinct request of the consumers in `views`, and
-    /// its source on `shared`'s `L⁻`.
+    /// its sources on `shared`'s `C⁺` and `L⁻`.
     pub(crate) fn new(views: ViewSet, shared: &mut SharedReaders) -> Result<Self, String> {
         let mut chain = ColumnChain::new()?;
         let line_sources = built_line_sources(views)
@@ -356,6 +358,7 @@ impl ChainQuery {
             chain,
             line_sources,
             lines_source: shared.lines_before.add_source::<ChainJoin>()?,
+            customers_source: shared.customers_after.add_source::<CustomersAfter>()?,
         })
     }
 
@@ -375,7 +378,6 @@ impl ChainQuery {
     pub(crate) fn into_collected(self) -> Result<ChainReaders, String> {
         let readers = self.chain.into_collected()?;
         Ok(ChainReaders {
-            customers: readers.customers,
             orders: readers.orders,
             joined: readers.joined,
             line_sources: self
@@ -384,6 +386,7 @@ impl ChainQuery {
                 .map(|built| (built.label, built.id))
                 .collect(),
             lines_source: self.lines_source,
+            customers_source: self.customers_source,
         })
     }
 }
@@ -401,15 +404,16 @@ impl ColQuery for ChainQuery {
         self.chain.enter_group(prefix)
     }
 
-    /// The customer and order steps, which request `ΔJ`'s orders in `L⁻` through the chain's
-    /// source there.
+    /// The customer and order steps, which read whether `ΔO` is in the group from the chain's
+    /// source on `C⁺` and request `ΔJ`'s orders in `L⁻` through its source there.
     fn steps(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
         shared: &mut SharedReaders,
     ) -> Result<(), String> {
+        let customers = shared.customers_after.source(self.customers_source);
         let lines = shared.lines_before.source_mut(self.lines_source);
-        self.chain.steps(position, lines)
+        self.chain.steps(position, customers, lines)
     }
 }
 
@@ -417,7 +421,6 @@ impl ColQuery for ChainQuery {
 
 /// The chain's readers of one transaction, sealed by [`ColViews::collect`].
 pub(crate) struct ChainReaders {
-    pub(crate) customers: SealedReader<CustomersAfter>,
     pub(crate) orders: SealedReader<OrdersBefore>,
     pub(crate) joined: SealedSharedReader<JoinedAfter>,
     /// `J⁺`'s sources with their labels (the views that share each), to read each source's
@@ -425,6 +428,8 @@ pub(crate) struct ChainReaders {
     line_sources: Vec<(&'static str, SourceId)>,
     /// The chain's source on the shared `L⁻`.
     pub(crate) lines_source: SourceId,
+    /// The chain's source on the shared `C⁺`.
+    pub(crate) customers_source: SourceId,
 }
 
 impl ChainReaders {
@@ -442,8 +447,8 @@ impl ChainReaders {
     }
 
     /// What each reader did, reported under the views that share the chain (`label`): the work of
-    /// a shared reader is shared, so it is not split by view. The chain is one consumer of `C⁺`
-    /// and `O⁻`; `J⁺` also reports what each of its sources did, before the union, under the
+    /// a shared reader is shared, so it is not split by view. The chain is the one consumer of
+    /// `O⁻` (the shared `C⁺` is reported with the shared readers); `J⁺` also reports what each of its sources did, before the union, under the
     /// views that share the source (`V3+V5`, `V10`).
     pub(crate) fn counts(&self, label: &'static str) -> Vec<NamedReaderCounts> {
         let joined_sources = self
@@ -452,7 +457,6 @@ impl ChainReaders {
             .map(|(label, source)| (*label, self.joined.source_counts(*source)))
             .collect();
         vec![
-            NamedReaderCounts::single(label, "C+", self.customers.counts()),
             NamedReaderCounts::single(label, "O-", self.orders.counts()),
             NamedReaderCounts::new(label, "J+", self.joined.counts(), joined_sources),
         ]
@@ -468,7 +472,7 @@ impl ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<CustomerByCustkeyVector>, String> {
         self.transaction.views().partner(
-            |readers| &readers.chain().customers,
+            |readers| &readers.customers_after,
             delta,
             |Tup1(customer)| (prefix_custkey(*customer), format!("customer {customer}")),
             "C⁺",

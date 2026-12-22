@@ -90,9 +90,16 @@
 //! the chain's `J = O ⋈ C` and no `W`. `V18`'s columns and JSON match the generated circuit's
 //! (`q3.sql`).
 //!
+//! Q22's view `V22 = Customer ▷ Orders`, the customers with no order, is the ninth view
+//! (`merged_index_col::q22`). It reads `ΔC` and `ΔO` keyed by customer, and neither the chain's
+//! joins nor `W`: DBSP's aggregate (a linear count here, where native has a `MIN` of the constant
+//! `true`) over `ΔO`, then a left join from `ΔC` that keeps the customers that the aggregate has no
+//! row for. Its three partner reads are `N⁺`, `D⁻` and the chain's `C⁺`. `V22`'s columns and JSON
+//! match the generated circuit's (`q3.sql`).
+//!
 //! The circuit maintains a build-time set of these views ([`VIEWS`], user decision of 2026-12-14),
 //! selected by the Cargo features `view-v3`, `view-v12`, `view-v4`, `view-v10`, `view-v5`, `view-v18`,
-//! `view-v7` and `view-v8` (all on by default). A view outside the set has no input handle, no join and no catalog entry, and
+//! `view-v7`, `view-v8` and `view-v22` (all on by default). A view outside the set has no input handle, no join and no catalog entry, and
 //! the state the circuit is built with ([`ColViews`]) must scan the same set. All the code
 //! compiles under every set; the features decide only which views [`view`] builds.
 //!
@@ -112,7 +119,7 @@ use merged_index_col::{
     col_deltas::{line_row, CustomerDeltaVector, LineDeltaVector, OrderDeltaVector},
     col_scan::{LinesByNodeVector, OrdersByNodeVector},
     col_views::{ColView, ColViews, Collection, ViewSet},
-    q10, q12, q18,
+    q10, q12, q18, q22,
     q3::{
         join_lineitems_orders, join_orders_customers, line_gate, stored_w_gate, ChainRow,
         OrdersByCustkeyVector,
@@ -128,11 +135,12 @@ use merged_index_col::{
     feature = "view-v5",
     feature = "view-v18",
     feature = "view-v7",
-    feature = "view-v8"
+    feature = "view-v8",
+    feature = "view-v22"
 )))]
 compile_error!(
     "the circuit maintains at least one view: enable `view-v3`, `view-v12`, `view-v4`, `view-v10`, \
-     `view-v5`, `view-v18`, `view-v7` or `view-v8`"
+     `view-v5`, `view-v18`, `view-v7`, `view-v8` or `view-v22`"
 );
 
 // The row of `V10` and of the pipeline's output has twelve columns, past the tuples that DBSP
@@ -152,7 +160,8 @@ pub const VIEWS: ViewSet = ViewSet::NONE
     .with(ColView::V5, cfg!(feature = "view-v5"))
     .with(ColView::V18, cfg!(feature = "view-v18"))
     .with(ColView::V7, cfg!(feature = "view-v7"))
-    .with(ColView::V8, cfg!(feature = "view-v8"));
+    .with(ColView::V8, cfg!(feature = "view-v8"))
+    .with(ColView::V22, cfg!(feature = "view-v22"));
 
 /// The name of the circuit region that holds the trie pipeline, the operators that read the index
 /// through the scan session. It is the `label` of one cluster in the graph profile.
@@ -181,6 +190,9 @@ pub type ViewTuple4 = Tup3<i64, Date, SqlString>;
 /// order_quantity)`. The two sums are equal: the reconstructed circuit computes one.
 pub type ViewTuple18 =
     Tup7<i64, SqlString, i64, Date, SqlDecimal<15, 2>, SqlDecimal<38, 2>, SqlDecimal<38, 2>>;
+
+/// A row of `V22`: `(c_custkey, c_phone, c_acctbal)`.
+pub type ViewTuple22 = Tup3<i64, SqlString, SqlDecimal<15, 2>>;
 
 /// A row of `V10`: `(c_custkey, c_name, c_acctbal, c_address, c_phone, c_comment, n_name,
 /// o_orderkey, o_orderdate, l_linenumber, l_extendedprice, l_discount)`.
@@ -300,7 +312,7 @@ pub struct OffTrieDeltas {
 /// views' columns ([`merged_index_col::col_deltas`]), and the tables outside the index.
 #[derive(Clone)]
 pub struct TrieInputs {
-    /// `ΔC`, which only the chain (`V3`, `V10` and `V5`) reads; `None` when none is built.
+    /// `ΔC`, which only the chain's views and `V22` read; `None` when none is built.
     pub customers: Option<InputHandle<CustomerDeltaVector>>,
     pub orders: InputHandle<OrderDeltaVector>,
     pub lines: InputHandle<LineDeltaVector>,
@@ -352,6 +364,7 @@ pub struct Views {
     pub v18: Option<Stream<RootCircuit, OrdZSet<ViewTuple18>>>,
     pub v7: Option<Stream<RootCircuit, OrdZSet<ViewTuple7>>>,
     pub v8: Option<Stream<RootCircuit, OrdZSet<ViewTuple8>>>,
+    pub v22: Option<Stream<RootCircuit, OrdZSet<ViewTuple22>>>,
 }
 
 /// Builds the joins of the views in [`VIEWS`] in `circuit` and returns their input handles and
@@ -373,6 +386,8 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
         ColView::V7,
         ColView::V8,
     ]);
+    // `ΔC` is read by the chain and by `V22`, which keys it by customer for its left join.
+    let customers_built = chain_built || VIEWS.contains(ColView::V22);
     let w_built = built(&[
         ColView::V3,
         ColView::V10,
@@ -384,7 +399,7 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
     let supplier_built = built(&[ColView::V5, ColView::V7, ColView::V8]);
     let (orders_delta, orders) = circuit.add_input_stream::<OrderDeltaVector>();
     let (lines_delta, lines) = circuit.add_input_stream::<LineDeltaVector>();
-    let customers = chain_built.then(|| circuit.add_input_stream::<CustomerDeltaVector>());
+    let customers = customers_built.then(|| circuit.add_input_stream::<CustomerDeltaVector>());
     // Nation is shared by every view that joins it, so one input and one integral serve them.
     let nation = built(&[ColView::V10, ColView::V5, ColView::V7, ColView::V8])
         .then(|| circuit.add_input_stream::<NationVector>());
@@ -399,7 +414,7 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
     // pipeline from operators above a sort boundary, which keep their own ordinary traces.
     // The `map_index` re-keyings are stateless: they take each view's keys and columns out of
     // the shared driving deltas and keep no trace.
-    let (v3, v12, v4, v18, pipeline10, supplied_lines) =
+    let (v3, v12, v4, v18, v22, pipeline10, supplied_lines) =
         circuit.region(TRIE_PIPELINE_REGION, || {
             // `ΔL` and `ΔO` at their order's node `(custkey, orderkey)`, which every join reads
             // them by: the line's number joins its columns, the order's date and priority are what
@@ -411,16 +426,22 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
 
             // The chain, shared by `V3`, `V10`, and `V5`: `J = O ⋈ C`, then `ΔW = L ⋈ J`, with `ΔO` by
             // `custkey` and every column of the union.
-            let joined = customers.as_ref().map(|(customers_delta, _)| {
-                let orders_by_custkey: Stream<_, OrdersByCustkeyVector> =
+            let orders_by_custkey: Option<Stream<_, OrdersByCustkeyVector>> =
+                customers_built.then(|| {
                     orders_delta.map_index(|(key, columns)| {
                         (
                             Tup1::new(key.0),
                             Tup4::new(key.1, columns.0, columns.1, columns.3),
                         )
-                    });
-                join_orders_customers(&orders_by_custkey, customers_delta, state.clone())
-            });
+                    })
+                });
+            let joined = customers
+                .as_ref()
+                .zip(orders_by_custkey.as_ref())
+                .filter(|_| chain_built)
+                .map(|((customers_delta, _), orders_by_custkey)| {
+                    join_orders_customers(orders_by_custkey, customers_delta, state.clone())
+                });
             let chain: Option<Stream<RootCircuit, OrdZSet<ChainRow>>> =
                 joined.as_ref().filter(|_| w_built).map(|joined| {
                     join_lineitems_orders(&lines_by_node, joined, state.clone(), line_gate(VIEWS))
@@ -481,6 +502,20 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
                     },
                 )
             });
+            // `V22` reads `ΔC` and `ΔO` by customer and nothing of the chain's: its aggregate
+            // counts the orders of each customer, and its left join is from the customers.
+            let v22 = VIEWS.contains(ColView::V22).then(|| {
+                q22::view_v22(
+                    &customers.as_ref().expect("V22 reads ΔC").0,
+                    orders_by_custkey
+                        .as_ref()
+                        .expect("V22 reads ΔO by customer"),
+                    state.clone(),
+                    |customer, columns| -> ViewTuple22 {
+                        Tup3::new(customer.0, columns.4.clone(), columns.5)
+                    },
+                )
+            });
             // `V10`'s pipeline: `σ(ΔW)` over the shared chain, whose output is the pipeline's
             // `ΔW`. Nation is not read here.
             let pipeline10 = VIEWS
@@ -537,7 +572,7 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
                         )
                     })
                 });
-            (v3, v12, v4, v18, pipeline10, supplied_lines)
+            (v3, v12, v4, v18, v22, pipeline10, supplied_lines)
         });
 
     // Nation's integral serves every view above the boundary that joins Nation. Nation never
@@ -629,6 +664,7 @@ pub fn view(circuit: &mut RootCircuit, state: ColViews) -> (TrieInputs, Views) {
             v18,
             v7,
             v8,
+            v22,
         },
     )
 }
@@ -1281,6 +1317,43 @@ serialize_table_record!(ViewRecord8[9]{
 
 const VIEW_SCHEMA_8: &str = r#"{"name":"v8","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"o_orderkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"l_linenumber","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"o_orderdate","case_sensitive":false,"columntype":{"nullable":false,"type":"DATE"},"unused":false},{"name":"l_extendedprice","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"l_discount","case_sensitive":false,"columntype":{"nullable":false,"precision":4,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"p_type","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"r_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"nation","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false}],"materialized":true}"#;
 
+/// `V22` as the catalog registers it: the same record and relation as the generated circuit's.
+#[derive(Clone, Debug, Eq, PartialEq, Default, PartialOrd, Ord)]
+pub struct ViewRecord22 {
+    field0: i64,
+    field1: SqlString,
+    field2: SqlDecimal<15, 2>,
+}
+
+impl From<ViewRecord22> for ViewTuple22 {
+    fn from(t: ViewRecord22) -> Self {
+        Tup3::new(t.field0, t.field1, t.field2)
+    }
+}
+
+impl From<ViewTuple22> for ViewRecord22 {
+    fn from(t: ViewTuple22) -> Self {
+        Self {
+            field0: t.0,
+            field1: t.1,
+            field2: t.2,
+        }
+    }
+}
+
+deserialize_table_record!(ViewRecord22["v22", Variant, 3] {
+    (field0, "c_custkey", false, i64, |_| None),
+    (field1, "c_phone", false, SqlString, |_| None),
+    (field2, "c_acctbal", false, SqlDecimal<15, 2>, |_| None)
+});
+serialize_table_record!(ViewRecord22[3]{
+    field0["c_custkey"]: i64,
+    field1["c_phone"]: SqlString,
+    field2["c_acctbal"]: SqlDecimal<15, 2>
+});
+
+const VIEW_SCHEMA_22: &str = r#"{"name":"v22","case_sensitive":false,"fields":[{"name":"c_custkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"c_phone","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"c_acctbal","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false}],"materialized":true}"#;
+
 /// Builds the circuit and registers the views of [`VIEWS`] as materialized outputs, as the
 /// generated circuit does. Returns the catalog, which holds those views, and the input handles.
 pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, TrieInputs), Error> {
@@ -1340,6 +1413,13 @@ pub fn build(circuit: &mut RootCircuit, state: ColViews) -> Result<(Catalog, Tri
             Some("q3-trie-view-circuit/v8"),
             v8,
             VIEW_SCHEMA_8,
+        );
+    }
+    if let Some(v22) = views.v22 {
+        catalog.register_materialized_output_zset_persistent::<_, ViewRecord22>(
+            Some("q3-trie-view-circuit/v22"),
+            v22,
+            VIEW_SCHEMA_22,
         );
     }
     Ok((catalog, inputs))

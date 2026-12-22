@@ -128,7 +128,7 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # 33 changes the shape of `reader_counts` (decided 2026-12-19): each row's `requests_by_view` becomes
 # `sources`, each consumer's `requests` (before the union) and `entries_filtered`, and the row's
 # own `entries_filtered`, the sum of its sources', goes. The aggregate's σ and weight come from one
-# definition (`PerOrderAggregate`), so `S+` runs no request filter. No view's output changes
+# definition (`PerNodeAggregate`), so `S+` runs no request filter. No view's output changes
 # (the transcripts equal version 32's), but the index crate's sources changed, so the
 # reconstructed images are invalid and native's are not.
 # 34 adds Q7's view `V7` and Q8's view `V8` as the seventh and eighth views (decided 2026-12-21):
@@ -141,7 +141,15 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # The index's payloads are unchanged (Lineitem's payload already holds `l_partkey`), but the base
 # and view circuits' tables changed and the index crate's sources too, so both modes' images are
 # invalid.
-MEASUREMENT_VERSION = 34
+# 35 adds Q22's view `V22` as the ninth view (decided 2026-12-21): the customers with no order, the
+# first aggregate at customer depth and the first `NOT EXISTS`. `views_ms` covers nine views;
+# `reader_counts` gains V22's `N+` and `D-` (the names of V4's, told apart by their consumers) and
+# `C+` gains V22's source, so its consumers and sources include V22. V22 reads no table outside
+# COL and joins nothing above the sort boundary, so it needs no further base file and adds no
+# state above the trie pipeline. Native's plan is a MIN aggregate over Orders by customer and a
+# left join from Customer; the reconstructed circuit counts the orders linearly. The native view
+# circuit changed and the index crate's sources too, so both modes' images are invalid.
+MEASUREMENT_VERSION = 35
 # The base files a load reads, in the driver's flag order. Nation, Supplier, Region and Part lie
 # outside COL: a build with V10 needs Nation, one with V5 the first three, V7 Nation and
 # Supplier, V8 all four, and a build with none of them may omit them (`OFF_TRIE_INPUTS`).

@@ -53,10 +53,11 @@ impl RequestSource for ExpensiveLines {
     }
 }
 
-/// A COL query that is only the chain, with its source on the shared `L⁻` that the chain's steps
-/// request.
+/// A COL query that is only the chain, with its sources on the shared `C⁺` and on the shared `L⁻`
+/// that the chain's steps request.
 struct ChainOnly {
     chain: ColumnChain<ChainColumnsCol>,
+    customers_source: SourceId,
     lines_source: SourceId,
 }
 
@@ -64,6 +65,10 @@ impl ChainOnly {
     fn new(shared: &mut SharedReaders) -> Self {
         Self {
             chain: ColumnChain::new().unwrap(),
+            customers_source: shared
+                .customers_after
+                .add_source::<crate::q3::CustomersAfter>()
+                .unwrap(),
             lines_source: shared.lines_before.add_source::<ChainJoin>().unwrap(),
         }
     }
@@ -87,8 +92,11 @@ impl ColQuery for ChainOnly {
         position: &mut Position<'_, '_, Definition>,
         shared: &mut SharedReaders,
     ) -> Result<(), String> {
-        self.chain
-            .steps(position, shared.lines_before.source_mut(self.lines_source))
+        self.chain.steps(
+            position,
+            shared.customers_after.source(self.customers_source),
+            shared.lines_before.source_mut(self.lines_source),
+        )
     }
 }
 

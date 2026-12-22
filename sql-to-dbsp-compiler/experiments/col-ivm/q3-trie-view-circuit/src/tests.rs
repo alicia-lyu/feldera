@@ -1,7 +1,7 @@
 //! The circuit against a brute-force join, over transactions that the generated circuit's
 //! RF1/RF2-only readers could not take: a customer replaced, an order moved to another
 //! customer with its lines, and lines added to and removed from existing orders. Each
-//! transaction checks `V3`, `V12`, `V4`, `V10`, `V5`, `V18`, `V7` and `V8`: a line passes Q12's predicate, and is
+//! transaction checks `V3`, `V12`, `V4`, `V10`, `V5`, `V18`, `V7`, `V8` and `V22`: a line passes Q12's predicate, and is
 //! late for Q4, if its line number is odd. `V10` is checked in the tests that give lines a return
 //! flag and customers a nation, `V5` in the tests that also load suppliers and regions, and `V7`
 //! and `V8` in the tests that give lines ship dates, orders dates, and load suppliers and parts
@@ -30,8 +30,8 @@ use merged_index_col::{
 
 use super::{
     view, NationVector, OffTrieDeltas, PartVector, RegionVector, SupplierVector, TrieInputs, Tup12,
-    ViewTuple, ViewTuple10, ViewTuple12, ViewTuple18, ViewTuple4, ViewTuple5, ViewTuple7,
-    ViewTuple8, STORED_W_REGION, TRIE_PIPELINE_REGION,
+    ViewTuple, ViewTuple10, ViewTuple12, ViewTuple18, ViewTuple22, ViewTuple4, ViewTuple5,
+    ViewTuple7, ViewTuple8, STORED_W_REGION, TRIE_PIPELINE_REGION,
 };
 
 type Row = (Key, Payload, i64);
@@ -99,6 +99,19 @@ fn line(custkey: i64, orderkey: i64, linenumber: i32, price: i128, weight: i64) 
 /// A customer of `V18`'s tests: with a name.
 fn named_customer(custkey: i64, name: &str, weight: i64) -> Row {
     customer_in(custkey, name, 0, weight)
+}
+
+/// A customer of `V22`'s tests: with a phone and a balance (in hundredths).
+fn phoned_customer(custkey: i64, phone: &str, balance: i128, weight: i64) -> Row {
+    (
+        Key::CustomerByCustkey(CustomerByCustkeyKey { custkey }),
+        Payload::CustomerByCustkey(CustomerByCustkeyPayload {
+            c_phone: phone.into(),
+            c_acctbal: SqlDecimal::new(balance, 2).unwrap(),
+            ..merged_index_col::placeholder::customer()
+        }),
+        weight,
+    )
 }
 
 /// A decimal in hundredths. It prints without trailing zeros (`8` or `2.5`).
@@ -690,6 +703,29 @@ impl Model {
         result
     }
 
+    /// `V22 = C ▷ O`: each customer entry that no order entry names, as `(custkey, phone,
+    /// balance)`, with the customer's weight. An order whose customer is missing names nobody.
+    fn view22(&self) -> BTreeMap<ViewTuple22, i64> {
+        let mut orders: BTreeMap<i64, i64> = BTreeMap::new();
+        for ((key, _), weight) in &self.index {
+            if let Key::OrdersByCustkeyOrderkey(o) = key {
+                *orders.entry(o.custkey).or_default() += weight;
+            }
+        }
+        let mut result = BTreeMap::new();
+        for ((key, payload), weight) in &self.index {
+            if let (Key::CustomerByCustkey(c), Payload::CustomerByCustkey(cp)) = (key, payload) {
+                if orders.get(&c.custkey).copied().unwrap_or(0) == 0 {
+                    *result
+                        .entry(Tup3::new(c.custkey, cp.c_phone.clone(), cp.c_acctbal))
+                        .or_default() += weight;
+                }
+            }
+        }
+        result.retain(|_, weight| *weight != 0);
+        result
+    }
+
     /// `V12 = O ⋈ σ(L)` over the entries of the model, on `(custkey, orderkey)`.
     fn view12(&self) -> BTreeMap<ViewTuple12, i64> {
         let mut result = BTreeMap::new();
@@ -830,7 +866,18 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
     #[allow(clippy::type_complexity)]
     let (
         mut circuit,
-        (inputs, output, output12, output4, output10, output5, output18, output7, output8),
+        (
+            inputs,
+            output,
+            output12,
+            output4,
+            output10,
+            output5,
+            output18,
+            output7,
+            output8,
+            output22,
+        ),
     ): (
         _,
         (
@@ -843,6 +890,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             OutputHandle<OrdZSet<ViewTuple18>>,
             OutputHandle<OrdZSet<ViewTuple7>>,
             OutputHandle<OrdZSet<ViewTuple8>>,
+            OutputHandle<OrdZSet<ViewTuple22>>,
         ),
     ) = Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
         let (inputs, views) = view(circuit, build_state.clone());
@@ -856,6 +904,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             views.v18.expect("the tests build every view").output(),
             views.v7.expect("the tests build every view").output(),
             views.v8.expect("the tests build every view").output(),
+            views.v22.expect("the tests build every view").output(),
         ))
     })
     .unwrap();
@@ -868,7 +917,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
     let mut runs: Vec<Arc<MergedIndexBatch>> = Vec::new();
     let mut model = Model::default();
     for (number, (rows, off_trie)) in transactions.into_iter().enumerate() {
-        let (before, before12, before4, before10, before5, before18, before7, before8) = (
+        let (before, before12, before4, before10, before5, before18, before7, before8, before22) = (
             model.view(),
             model.view12(),
             model.view4(),
@@ -877,10 +926,11 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             model.view18(),
             model.view7(),
             model.view8(),
+            model.view22(),
         );
         model.apply(&rows);
         model.apply_off_trie(&off_trie);
-        let (after, after12, after4, after10, after5, after18, after7, after8) = (
+        let (after, after12, after4, after10, after5, after18, after7, after8, after22) = (
             model.view(),
             model.view12(),
             model.view4(),
@@ -889,6 +939,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             model.view18(),
             model.view7(),
             model.view8(),
+            model.view22(),
         );
 
         let old = SpineSnapshot::with_batches(&factories, runs.clone());
@@ -939,6 +990,11 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             rows_of(&output8.consolidate()),
             difference(&before8, &after8),
             "transaction {number}: V8"
+        );
+        assert_eq!(
+            rows_of(&output22.consolidate()),
+            difference(&before22, &after22),
+            "transaction {number}: V22"
         );
     }
 }
@@ -1125,6 +1181,64 @@ fn v18_follows_quantities_prices_names_and_owners() {
     }
     model.apply(&transactions[7]);
     assert!(model.view18().is_empty(), "the last line is gone");
+}
+
+/// `V22` has a row for each customer that no order names, so a customer's first order removes
+/// its row and its last order's deletion restores it; a second order, or the deletion of one of
+/// two, changes nothing; a change of phone or balance replaces the row only while the customer has
+/// no order; an order moves its owner's row; and an order that arrives before its customer keeps
+/// the customer out when it arrives.
+#[test]
+fn v22_follows_first_and_last_orders_phones_balances_and_moves() {
+    let transactions = vec![
+        // Two customers with no order are two rows.
+        vec![
+            phoned_customer(1, "13-100", 1_000, 1),
+            phoned_customer(2, "14-200", 2_000, 1),
+        ],
+        // The first order of customer 1: its row goes. A second changes nothing.
+        vec![order(1, 10, 5, 1)],
+        vec![order(1, 11, 5, 1)],
+        // One of the two goes: the customer stays out. The last goes: it is back.
+        vec![order(1, 10, 5, -1)],
+        vec![order(1, 11, 5, -1)],
+        // The phone of customer 2 changes (a row replaced), and, once it has an order, its balance
+        // (nothing).
+        vec![
+            phoned_customer(2, "14-200", 2_000, -1),
+            phoned_customer(2, "27-200", 2_000, 1),
+        ],
+        vec![order(2, 20, 5, 1), line(2, 20, 1, 100, 1)],
+        vec![
+            phoned_customer(2, "27-200", 2_000, -1),
+            phoned_customer(2, "27-200", 2_500, 1),
+        ],
+        // The order moves to customer 1: customer 1 leaves and customer 2 returns.
+        vec![
+            order(2, 20, 5, -1),
+            order(1, 20, 5, 1),
+            line(2, 20, 1, 100, -1),
+            line(1, 20, 1, 100, 1),
+        ],
+        // An order arrives before its customer, and the customer arrives: it stays out.
+        vec![order(3, 30, 5, 1)],
+        vec![phoned_customer(3, "15-300", 3_000, 1)],
+        vec![order(3, 30, 5, -1)],
+        // A customer and its only order go together.
+        vec![order(1, 20, 5, -1), line(1, 20, 1, 100, -1)],
+        vec![
+            phoned_customer(1, "13-100", 1_000, -1),
+            phoned_customer(2, "27-200", 2_500, -1),
+        ],
+    ];
+    check(transactions.clone());
+    let mut model = Model::default();
+    let mut sizes = Vec::new();
+    for transaction in &transactions {
+        model.apply(transaction);
+        sizes.push(model.view22().len());
+    }
+    assert_eq!(sizes, [2, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 2, 3, 1]);
 }
 
 /// The transactions of the `V10` tests. Nation 5 is BRAZIL and nation 6 is PERU. Order 10 is
@@ -1793,8 +1907,9 @@ fn the_graph_holds_one_trace_of_w_s() {
             .count(),
         2
     );
-    // Five snapshot-reader joins are the pipeline's: the chain's two, `V12`'s, `V4`'s and `V18`'s.
-    assert_eq!(graph.matches("join_with_snapshot_readers").count(), 5);
+    // Six snapshot-reader joins are the pipeline's: the chain's two, `V12`'s, `V4`'s, `V18`'s and
+    // `V22`'s left join.
+    assert_eq!(graph.matches("join_with_snapshot_readers").count(), 6);
 }
 
 /// V8's second stored `W`, `w_p` (its Supplier join's output by `l_partkey`), is one integral in a

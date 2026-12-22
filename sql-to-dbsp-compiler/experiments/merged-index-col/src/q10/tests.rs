@@ -283,7 +283,7 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
         assert_eq!(counts.entries_filtered, 2);
         // `ΔC` is customer 2's rename, so `O⁻` reads customer 2's orders, and `ΔJ` is at (2, 20),
         // so `L⁻` reads its lines. No `ΔO` exists, so `C⁺` requests nothing.
-        assert!(requests_of(&readers.chain().customers).is_empty());
+        assert!(crate::narrow_readers::chain_customers_requests(readers).is_empty());
         assert_eq!(
             requests_of(&readers.chain().orders),
             vec![crate::prefix_custkey(2)]

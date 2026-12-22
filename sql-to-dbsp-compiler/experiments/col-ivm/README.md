@@ -10,9 +10,9 @@ parameter-free predicate), `V4`, Q4's view (the orders with a late line), `V10`,
 (returned lines joined to their order, customer and nation; the first view with a table, Nation,
 outside the merged index), `V5`, Q5's view (the chain joined to Supplier, Nation and Region;
 the first view whose off-trie partner can change), and `V18`, Q18's view (one row for each order,
-with the sum of its lines' quantities), from the same tables, which hold the union of the eight views' columns. From version 34 it also maintains `V7` (Q7's view) and `V8` (Q8's view, joined to Part).
-Both modes maintain the eight views in one transaction from one scan, and a transcript entry has
-one object per view. A build may maintain a subset of the eight, the same in both modes, so that one view's cost is the full set against the set
+with the sum of its lines' quantities), from the same tables, which hold the union of the nine views' columns. From version 34 it also maintains `V7` (Q7's view) and `V8` (Q8's view, joined to Part), and from version 35 `V22` (Q22's view: the customers with no order).
+Both modes maintain the nine views in one transaction from one scan, and a transcript entry has
+one object per view. A build may maintain a subset of the nine, the same in both modes, so that one view's cost is the full set against the set
 without it ([the view set](CLAUDE.md#the-view-set)).
 
 ## Two chained circuits
@@ -26,7 +26,7 @@ cache (`Runtime::init_circuits`, measurement version 6):
   delta stream that the catalog registers for each input map, is exactly the change to the base
   relations, with complete rows for deletions.
 - **View circuit** ([q3.sql](q3.sql), crate `q3-view-circuit`). The same tables without keys (Z-set
-  inputs), `V3`, `V12`, `V4`, `V10`, `V5`, `V18`, `V7`, and `V8`. The driver feeds it the net delta, so it maintains these eight views and
+  inputs), `V3`, `V12`, `V4`, `V10`, `V5`, `V18`, `V7`, `V8`, and `V22`. The driver feeds it the net delta, so it maintains these nine views and
   nothing else.
   This is the native view circuit. The reconstructed build replaces it with the hand-written
   `q3-trie-view-circuit`, whose inputs are keyed by their full trie paths and come from `Dlt`.
