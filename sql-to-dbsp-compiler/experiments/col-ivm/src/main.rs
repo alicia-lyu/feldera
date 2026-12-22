@@ -7,6 +7,8 @@ mod q10_reference;
 #[cfg(test)]
 mod q12_reference;
 #[cfg(test)]
+mod q13_reference;
+#[cfg(test)]
 mod q18_reference;
 #[cfg(test)]
 mod q22_reference;
@@ -508,6 +510,38 @@ impl Q22Row {
     }
 }
 
+/// A row of `V13`, Q13's view: the three columns of the workbook's `q13_view.sql`, a customer with
+/// each of its orders, or with no order key and comment (`None`) if it has none.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q13Row {
+    customer_key: i64,
+    order_key: Option<i64>,
+    comment: Option<String>,
+}
+
+/// The field `name` of an output row, `None` if it is `null`.
+fn nullable<T>(
+    row: &Value,
+    name: &str,
+    read: impl FnOnce(&Value, &str) -> Result<T>,
+) -> Result<Option<T>> {
+    if field(row, name)?.is_null() {
+        Ok(None)
+    } else {
+        read(row, name).map(Some)
+    }
+}
+
+impl ViewRow for Q13Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            customer_key: integer(row, "c_custkey")?,
+            order_key: nullable(row, "o_orderkey", integer)?,
+            comment: nullable(row, "o_comment", string)?,
+        })
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     nations: HashMap<i64, Nation>,
@@ -621,6 +655,43 @@ impl Reference {
             .filter(|customer| !ordering.contains(&customer.key))
             .map(|customer| (Q22Row::new(customer), 1))
             .collect()
+    }
+
+    /// `V13`: every customer with each of its orders, and a customer with none once, with no
+    /// order key and comment (a left join). An order whose customer is missing names nobody.
+    fn evaluate_q13(&self) -> BTreeMap<Q13Row, i64> {
+        let mut orders_of: HashMap<i64, Vec<&Order>> = HashMap::new();
+        for order in self.orders.values() {
+            orders_of.entry(order.customer_key).or_default().push(order);
+        }
+        let mut result = BTreeMap::new();
+        for customer in self.customers.values() {
+            match orders_of.get(&customer.key) {
+                None => {
+                    result.insert(
+                        Q13Row {
+                            customer_key: customer.key,
+                            order_key: None,
+                            comment: None,
+                        },
+                        1,
+                    );
+                }
+                Some(orders) => {
+                    for order in orders {
+                        result.insert(
+                            Q13Row {
+                                customer_key: customer.key,
+                                order_key: Some(order.key),
+                                comment: Some(order.comment.clone()),
+                            },
+                            1,
+                        );
+                    }
+                }
+            }
+        }
+        result
     }
 
     /// `V5`: every line joined with its order and customer, and with the supplier named by
@@ -1558,6 +1629,10 @@ struct Measurements {
     v22_delta_positive: Option<i64>,
     v22_delta_negative: Option<i64>,
     v22_view_rows: Option<i64>,
+    /// The same three, for `V13`.
+    v13_delta_positive: Option<i64>,
+    v13_delta_negative: Option<i64>,
+    v13_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions: one row per reader, keyed by the
     /// views it serves and its name (reconstructed mode; measurement versions 27 and 30).
     #[cfg(feature = "merged-index")]
@@ -1671,6 +1746,10 @@ fn transact_inner(
     let before_q22 = state
         .as_ref()
         .map(|state| views::evaluate_built(View::V22, state, Reference::evaluate_q22))
+        .unwrap_or_default();
+    let before_q13 = state
+        .as_ref()
+        .map(|state| views::evaluate_built(View::V13, state, Reference::evaluate_q13))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -1929,6 +2008,14 @@ fn transact_inner(
             *stats.v22_delta_positive.get_or_insert(0) += positive;
             *stats.v22_delta_negative.get_or_insert(0) += negative;
             stats.v22_view_rows = Some(after_q22.values().sum());
+        }
+        if View::V13.is_built() {
+            let after_q13 = state.evaluate_q13();
+            let (positive, negative) =
+                check_view(pipeline, View::V13.name(), &before_q13, &after_q13)?;
+            *stats.v13_delta_positive.get_or_insert(0) += positive;
+            *stats.v13_delta_negative.get_or_insert(0) += negative;
+            stats.v13_view_rows = Some(after_q13.values().sum());
         }
     } else {
         let cleanup_started = Instant::now();
@@ -4233,7 +4320,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 35,
+        "measurement_version": 36,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -5211,6 +5298,9 @@ mod general_delta_tests {
             // Q8 filters the order's date: some orders are placed outside its range.
             new.date =
                 ["1994-12-31", "1996-01-02", "1997-01-01"][generator.below(3) as usize].to_owned();
+            // Q13 reads the order's comment, and a change of it alone changes V13 only.
+            new.comment =
+                ["special requests", "furiously quiet"][generator.below(2) as usize].to_owned();
             match (generator.below(4), old) {
                 (0, Some(old)) => change.orders.push((old.clone(), false)),
                 (0, None) => change.orders.push((new, true)),
@@ -5279,6 +5369,7 @@ mod general_delta_tests {
         let (mut v7_nonempty, mut v7_changed) = (0, 0);
         let (mut v8_nonempty, mut v8_changed) = (0, 0);
         let (mut v22_nonempty, mut v22_changed) = (0, 0);
+        let (mut v13_nonempty, mut v13_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
@@ -5314,6 +5405,7 @@ mod general_delta_tests {
                 v7_nonempty += usize::from(stats.v7_view_rows.is_some_and(|rows| rows > 0));
                 v8_nonempty += usize::from(stats.v8_view_rows.is_some_and(|rows| rows > 0));
                 v22_nonempty += usize::from(stats.v22_view_rows.is_some_and(|rows| rows > 0));
+                v13_nonempty += usize::from(stats.v13_view_rows.is_some_and(|rows| rows > 0));
             }
             assert_eq!(stats.transactions, 31);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
@@ -5324,6 +5416,7 @@ mod general_delta_tests {
             v7_changed += usize::from(stats.v7_delta_positive.is_some_and(|rows| rows > 0));
             v8_changed += usize::from(stats.v8_delta_positive.is_some_and(|rows| rows > 0));
             v22_changed += usize::from(stats.v22_delta_positive.is_some_and(|rows| rows > 0));
+            v13_changed += usize::from(stats.v13_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
@@ -5343,6 +5436,8 @@ mod general_delta_tests {
         assert!(v8_changed > 0, "V8 never changed");
         assert!(v22_nonempty > 0, "V22 was never populated");
         assert!(v22_changed > 0, "V22 never changed");
+        assert!(v13_nonempty > 0, "V13 was never populated");
+        assert!(v13_changed > 0, "V13 never changed");
         Ok(())
     }
 }
@@ -5521,10 +5616,11 @@ mod reconstructed_tests {
         // Supplier's trace and Part's: each partner stream has one.
         assert_eq!(graph.matches("shard_accumulate_trace").count(), 2);
         assert!(graph.contains("JoinTrace"));
-        // The six joins read their partners from readers: the chain's two, which `V3`, `V10` and
-        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, `V18`'s, and `V22`'s left
-        // join; `V4`'s, `V18`'s and `V22`'s aggregates read their two integrals from readers.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 6);
+        // The seven joins read their partners from readers: the chain's two, which `V3`, `V10` and
+        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, `V18`'s, and the left joins of
+        // `V22` and `V13`; `V4`'s, `V18`'s and `V22`'s aggregates read their two integrals from
+        // readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 7);
         assert_eq!(
             graph
                 .matches("aggregate_linear_with_snapshot_readers")
@@ -6158,7 +6254,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 35);
+        assert_eq!(output["measurement_version"], 36);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -6344,7 +6440,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 35);
+        assert_eq!(output["measurement_version"], 36);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -7207,7 +7303,12 @@ mod native_worked_transaction_tests {
     /// `MIN` aggregate over `Orders` by customer, and the left join from `Customer`), not
     /// itemized by operator; the difference of the pinned totals is its only source, so it is
     /// observed, not derived.
-    const OPERATOR_TALLY: [OperatorReads; 12] = [
+    ///
+    /// The view circuit also maintains `V13` since measurement version 36. Its row is likewise the
+    /// reads that the totals gained when `V13` joined the circuit (the same transaction: native's
+    /// one left join of `Customer` by customer with `Orders` by customer, no aggregate), not
+    /// itemized by operator, observed and not derived.
+    const OPERATOR_TALLY: [OperatorReads; 13] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -7280,6 +7381,12 @@ mod native_worked_transaction_tests {
             values: 15,
             weights: 18,
         },
+        OperatorReads {
+            probes: 4,
+            keys: 7,
+            values: 19,
+            weights: 17,
+        },
     ];
 
     /// The tally's sums: what native reads in all.
@@ -7334,17 +7441,17 @@ mod native_worked_transaction_tests {
         assert_eq!(
             tally_totals(),
             Totals {
-                probes: 35,
-                keys: 90,
-                values: 163,
-                weights: 156
+                probes: 39,
+                keys: 97,
+                values: 182,
+                weights: 173
             }
         );
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
-    /// memory reads and nothing is decoded. The 35 probes are seeks; the tally's sums are 35
-    /// seeks and 90 key, 163 value, and 156 weight reads.
+    /// memory reads and nothing is decoded. The 39 probes are seeks; the tally's sums are 39
+    /// seeks and 97 key, 182 value, and 173 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -7352,10 +7459,10 @@ mod native_worked_transaction_tests {
         assert_eq!(
             reads,
             RunReads {
-                seeks: 35,
-                memory_key_reads: 90,
-                memory_value_reads: 163,
-                memory_weight_reads: 156,
+                seeks: 39,
+                memory_key_reads: 97,
+                memory_value_reads: 182,
+                memory_weight_reads: 173,
                 ..RunReads::default()
             }
         );
@@ -7366,10 +7473,10 @@ mod native_worked_transaction_tests {
     /// default arm, because the cursors make the same probes and passes. What differs is where
     /// the reads go, which the test prints and does not force: the runtime's pressure puts the
     /// runs wherever it does. When every run is in a file, the reads are decodes, and some
-    /// of the 35 probes are answered by a run's filter, which counts a filtered probe and no
+    /// of the 39 probes are answered by a run's filter, which counts a filtered probe and no
     /// seek; the test pins that split only then (all reads decodes). One filtered probe is ΔL's o5
     /// into J's old run, which has no entry of o5; the run counts the split, not which operator's
-    /// probe a filter answered. The run observed at version 35 had 23 seeks, 12 filtered probes,
+    /// probe a filter answered. The run observed at version 36 had 27 seeks, 12 filtered probes,
     /// and one memory read of each kind (a small in-memory run), so the split is not pinned there.
     #[test]
     fn worked_transaction_pressured_arm() -> Result<()> {
@@ -7383,11 +7490,11 @@ mod native_worked_transaction_tests {
         if memory_reads == 0 {
             // The split between seeks and filtered probes depends on the runs' layout, so only
             // its sum and the decodes are pinned (version 32 observed 15 seeks and 10 filtered
-            // probes of 25; version 35 has 35 probes in all).
-            assert_eq!(reads.seeks + reads.filtered_probes, 35);
+            // probes of 25; version 36 has 39 probes in all).
+            assert_eq!(reads.seeks + reads.filtered_probes, 39);
             assert_eq!(
                 (reads.key_decodes, reads.value_decodes, reads.weight_decodes),
-                (90, 163, 156)
+                (97, 182, 173)
             );
         }
         Ok(())

@@ -8,7 +8,8 @@ Usage: python3 check_manifest.py MANIFEST [--verified]
 manifest passed those checks. This adds what `LINUX-HANDOFF.md` ("Pilot command", "Every view")
 asks a person to read in the sequence's `reader_counts`, which has one row per reader, labeled
 with the built views it serves (`consumers`; `V3+V10+V5+V18+V7+V8` for the chain they share, and
-`V3+V10+V5+V18+V7+V8+V22` for `C+`, which `V22` also reads), with the
+`V3+V10+V5+V18+V7+V8+V22+V13` for `C+`, which `V22` and `V13` also read, and
+`V3+V10+V5+V18+V7+V8+V13` for `O-`, which `V13` also reads), with the
 reader's shared counters and `sources`, each consumer's own `requests` (before the union) and
 `entries_filtered`. It checks only what real data can show; that a source's filter is its own and
 cannot hide another's is fixed by the code and tested where it lives (`reader::tests` in dbsp):
@@ -20,7 +21,8 @@ cannot hide another's is fixed by the code and tested where it lives (`reader::t
   `V10`'s and `V7`'s sources of `J+`, and `V4`'s `N+`;
 - each reader that takes requests has some: `N+` and `D-` for `V4`, `S+` and `Q-` for `V18`,
   `N+` and `D-` for `V22` (the same names as `V4`'s, so a row is told apart by its consumers),
-  and `V22`'s source of the shared `C+`;
+  and `V22`'s source of the shared `C+`, and `V13`'s sources of the shared `C+` and `O-` (`O-`
+  reports `V13`'s two sources, on `ΔC` and on `ΔO`, as one);
 - `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests and
   their filtered entries are equal.
 
@@ -46,7 +48,7 @@ FILTERING_SOURCES = (("O+", "V12", "V12"), ("O+", "V4", "V4"), ("J+", "V10", "V1
                      ("J+", "V7", "V7"), ("N+", "V4", "V4"))
 # The readers that must take requests, with the view that builds them.
 REQUESTING_READERS = (("N+", "V4"), ("D-", "V4"), ("S+", "V18"), ("Q-", "V18"), ("N+", "V22"),
-                      ("D-", "V22"), ("C+", "V22"))
+                      ("D-", "V22"), ("C+", "V22"), ("C+", "V13"), ("O-", "V13"))
 
 
 def reader_problems(report: dict[str, Any]) -> list[str]:
