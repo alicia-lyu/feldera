@@ -5,6 +5,10 @@
 //! `lineitem.tbl.uN`. RF2 deletes the orders that `delete.N` names, with every line
 //! item of theirs. Of the views, only V9 reads Orders; the base circuit holds it for
 //! every view set.
+//!
+//! TPC-H's refreshes leave the other tables alone. A refresh may also replace rows of
+//! Supplier, Part and Partsupp (`Upserts`), in the same transaction or on its own;
+//! `update_tables.py` writes such files.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -127,20 +131,75 @@ fn rows<T>(path: &Path, parse: impl Fn(&str) -> Result<T>) -> Result<Vec<T>> {
     Ok(rows)
 }
 
-/// One item of a refresh list, a JSON array in execution order. It is the
-/// format of the Q3 harness's lists, so that one `prepare_inputs.py` output
-/// serves both; a Q3 list that cuts refreshes into transactions is refused.
+/// One item of a refresh list, a JSON array in execution order. RF1 and RF2 have
+/// the format of the Q3 harness's lists, so that one `prepare_inputs.py` output
+/// serves both; a Q3 list that cuts refreshes into transactions is refused. The
+/// files of the other tables have dbgen's formats.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshItem {
     rf1_orders: Option<PathBuf>,
     rf1_lines: Option<PathBuf>,
     rf2: Option<PathBuf>,
+    suppliers: Option<PathBuf>,
+    parts: Option<PathBuf>,
+    partsupps: Option<PathBuf>,
 }
 
-/// A refresh, read into memory so that running it reads no file.
+impl RefreshItem {
+    /// Reads the files the item names, relative to `directory`.
+    fn read(self, directory: &Path) -> Result<Refresh> {
+        let orders = match (self.rf1_orders, self.rf1_lines, self.rf2) {
+            (Some(orders), Some(lines), None) => Some(OrderRefresh::Rf1(
+                rows(&directory.join(orders), Order::from_tbl)?,
+                rows(&directory.join(lines), Line::from_tbl)?,
+            )),
+            (None, None, Some(keys)) => Some(OrderRefresh::Rf2(
+                rows(&directory.join(keys), delete_order_key)?
+                    .into_iter()
+                    .collect(),
+            )),
+            (None, None, None) => None,
+            _ => bail!("needs either rf1_orders and rf1_lines, or rf2"),
+        };
+        if orders.is_none()
+            && self.suppliers.is_none()
+            && self.parts.is_none()
+            && self.partsupps.is_none()
+        {
+            bail!("names no file");
+        }
+        Ok(Refresh {
+            orders,
+            upserts: Upserts {
+                suppliers: optional_rows(directory, self.suppliers, Supplier::from_tbl)?,
+                parts: optional_rows(directory, self.parts, Part::from_tbl)?,
+                partsupps: optional_rows(directory, self.partsupps, Partsupp::from_tbl)?,
+            },
+        })
+    }
+}
+
+/// The rows of `file` in `directory`; none if there is no file.
+fn optional_rows<T>(
+    directory: &Path,
+    file: Option<PathBuf>,
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<Vec<T>> {
+    file.map_or(Ok(Vec::new()), |file| rows(&directory.join(file), parse))
+}
+
+/// A refresh, one transaction, read into memory so that running it reads no file.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Refresh {
+pub struct Refresh {
+    /// TPC-H's part of the refresh; `None` if it changes no order.
+    pub orders: Option<OrderRefresh>,
+    pub upserts: Upserts,
+}
+
+/// One of TPC-H's two refresh functions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OrderRefresh {
     /// RF1: the orders to insert, and their line items.
     Rf1(Vec<Order>, Vec<Line>),
     /// RF2: the keys of the orders to delete, with their line items. The rows are
@@ -148,11 +207,35 @@ pub enum Refresh {
     Rf2(BTreeSet<i64>),
 }
 
+/// Whole rows of the tables that TPC-H's refreshes leave alone. Each replaces the
+/// row with its primary key, or is new.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Upserts {
+    pub suppliers: Vec<Supplier>,
+    pub parts: Vec<Part>,
+    pub partsupps: Vec<Partsupp>,
+}
+
+impl Upserts {
+    /// The upserts as a change, which leaves the other tables alone.
+    pub fn into_change(self) -> Change {
+        Change {
+            suppliers: inserted(self.suppliers),
+            parts: inserted(self.parts),
+            partsupps: inserted(self.partsupps),
+            ..Change::default()
+        }
+    }
+}
+
 impl Refresh {
+    /// The refresh function's name, whether or not upserts go with it; `update` for
+    /// upserts alone.
     pub fn phase(&self) -> &'static str {
-        match self {
-            Self::Rf1(..) => "rf1",
-            Self::Rf2(_) => "rf2",
+        match self.orders {
+            Some(OrderRefresh::Rf1(..)) => "rf1",
+            Some(OrderRefresh::Rf2(_)) => "rf2",
+            None => "update",
         }
     }
 }
@@ -167,23 +250,10 @@ pub fn read_refreshes(path: &Path) -> Result<Vec<Refresh>> {
     items
         .into_iter()
         .enumerate()
-        .map(
-            |(number, item)| match (item.rf1_orders, item.rf1_lines, item.rf2) {
-                (Some(orders), Some(lines), None) => Ok(Refresh::Rf1(
-                    rows(&directory.join(orders), Order::from_tbl)?,
-                    rows(&directory.join(lines), Line::from_tbl)?,
-                )),
-                (None, None, Some(keys)) => Ok(Refresh::Rf2(
-                    rows(&directory.join(keys), delete_order_key)?
-                        .into_iter()
-                        .collect(),
-                )),
-                _ => bail!(
-                    "refresh {}: needs either rf1_orders and rf1_lines, or rf2",
-                    number + 1
-                ),
-            },
-        )
+        .map(|(number, item)| {
+            item.read(directory)
+                .with_context(|| format!("refresh {}", number + 1))
+        })
         .collect()
 }
 
@@ -279,10 +349,46 @@ mod tests {
         let refreshes = read_refreshes(&list)?;
         assert_eq!(refreshes.len(), 2);
         assert!(matches!(
-            &refreshes[0],
-            Refresh::Rf1(orders, lines) if orders.len() == 1 && lines.len() == 1
+            &refreshes[0].orders,
+            Some(OrderRefresh::Rf1(orders, lines)) if orders.len() == 1 && lines.len() == 1
         ));
-        assert_eq!(refreshes[1], Refresh::Rf2([1, 3].into()));
+        assert_eq!(refreshes[1].orders, Some(OrderRefresh::Rf2([1, 3].into())));
+        for refresh in &refreshes {
+            assert_eq!(refresh.upserts, Upserts::default());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_takes_upserts_beside_the_orders_or_alone() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        write(directory.path(), "delete.1", "1|\n");
+        write(directory.path(), "suppliers.1", SUPPLIER);
+        write(directory.path(), "parts.1", PART);
+        write(directory.path(), "partsupps.1", PARTSUPP);
+        let list = write(
+            directory.path(),
+            "list.json",
+            r#"[{"rf2": "delete.1", "suppliers": "suppliers.1", "parts": "parts.1",
+                 "partsupps": "partsupps.1"},
+                {"parts": "parts.1"}]"#,
+        );
+        let refreshes = read_refreshes(&list)?;
+        assert_eq!(
+            refreshes.iter().map(Refresh::phase).collect::<Vec<_>>(),
+            ["rf2", "update"]
+        );
+        let changes: Vec<_> = refreshes
+            .into_iter()
+            .map(|refresh| refresh.upserts.into_change())
+            .collect();
+        assert_eq!(changes[0].suppliers.len(), 1);
+        assert_eq!(changes[0].parts.len(), 2);
+        assert_eq!(changes[0].partsupps.len(), 2);
+        assert_eq!(changes[0].len(), 5);
+        assert_eq!(changes[1].parts, changes[0].parts);
+        assert_eq!(changes[1].len(), 2);
+        assert!(changes[1].parts.iter().all(|(_, insert)| *insert));
         Ok(())
     }
 
@@ -305,6 +411,14 @@ mod tests {
                 r#"[{"rf2": "delete.1", "transaction_orders": [1]}]"#,
             ),
             ("missing.json", r#"[{"rf2": "delete.2"}]"#),
+            (
+                "missing-part.json",
+                r#"[{"rf2": "delete.1", "parts": "parts.2"}]"#,
+            ),
+            (
+                "wrong-table.json",
+                r#"[{"rf2": "delete.1", "parts": "orders.tbl.u1", "suppliers": "delete.1"}]"#,
+            ),
         ] {
             let list = write(directory.path(), name, text);
             assert!(read_refreshes(&list).is_err(), "{name}");
