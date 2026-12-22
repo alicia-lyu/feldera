@@ -4,11 +4,12 @@
 //! `Customer ⋈ Orders ⋈ Lineitem` as two joins, `J = O ⋈ C` and `V = L ⋈ J`. Their delta rules
 //! need four partner reads, `C⁺`, `O⁻`, `J⁺`, and `L⁻`, and two of them are not stored rows:
 //! `J⁺` is built during the scan, and `L⁻` is requested by `ΔJ`, which the scan computes as a
-//! request set. [`ColumnChain`] holds the readers `O⁻` and `J⁺` and the customer and order
-//! steps that build `J⁺` and `ΔJ`. `C⁺` and `L⁻` are not the chain's: other views read the same
-//! customers (V22) and the same lines of an order (V12), so each is a shared reader that the scan
-//! owns, with a source of the chain's; the chain's steps put `ΔJ`'s requests into its source on
-//! `L⁻` ([`crate::col_scan`]). The generic routing has no notion of a
+//! request set. [`ColumnChain`] holds the reader `J⁺` and the customer and order steps that
+//! build `J⁺` and `ΔJ`. `C⁺`, `O⁻` and `L⁻` are not the chain's: other views read the same
+//! customers (V22, V13), the same orders before the transaction (V13) and the same lines of an
+//! order (V12), so each is a shared reader that the scan owns, with a source of the chain's; the
+//! chain's steps put `ΔJ`'s requests into its source on `L⁻` ([`crate::col_scan`]). The generic
+//! routing has no notion of a
 //! join, so a query's hook ([`ColQuery::steps`](crate::col_transaction::ColQuery::steps)) calls
 //! [`ColumnChain::steps`], and the scan then routes the chain's stored readers with the rest.
 //!
@@ -35,9 +36,8 @@ use std::marker::PhantomData;
 use dbsp::{
     trace::merged_index::{
         consolidate, multiply_weights, DeltaReader, DrivingDelta, JoinPartner, OrderedKey,
-        PartnerDefinition, PartnerState, Position, Reader, ReaderDefinition, RequestSource,
-        SealedReader, SealedSharedReader, SharedReader, SourceId, SourceRequests, StoredReader,
-        Weighted,
+        PartnerDefinition, PartnerState, Position, ReaderDefinition, RequestSource,
+        SealedSharedReader, SharedReader, SourceId, SourceRequests, Weighted,
     },
     utils::{Tup1, Tup2},
     DBData,
@@ -237,27 +237,24 @@ impl<S: ChainColumns> Group<S> {
     }
 }
 
-/// The chain's two readers of its own, and the steps that fill `J⁺` and request `L⁻`. The
-/// readers are public so that a query can route them with its own. `C⁺` is not the chain's: V22
-/// reads the same customers after the transaction, so it is a shared reader that the scan owns,
-/// on which the chain has a source ([`crate::col_scan`]). The driving deltas `ΔC`, `ΔO`, and `ΔL`
-/// are the transaction's ([`crate::col_deltas`]), not the chain's.
+/// The chain's one reader of its own, `J⁺`, and the steps that fill it and request `L⁻`. `C⁺` and
+/// `O⁻` are not the chain's: V22 and V13 read the same customers after the transaction, and V13
+/// reads the same orders before it, so each is a shared reader that the scan owns, on which the
+/// chain has a source ([`crate::col_scan`]). The driving deltas `ΔC`, `ΔO`, and `ΔL` are the
+/// transaction's ([`crate::col_deltas`]), not the chain's.
 pub struct ColumnChain<S: ChainColumns> {
-    pub orders: Reader<OrdersBefore<S>>,
     pub joined: SharedReader<JoinedAfter<S>>,
     group: Group<S>,
 }
 
 /// The chain's readers once the scan is over, sealed so that the joins share them.
 pub struct ChainReaders<S: ChainColumns> {
-    pub orders: SealedReader<OrdersBefore<S>>,
     pub joined: SealedSharedReader<JoinedAfter<S>>,
 }
 
 impl<S: ChainColumns> ColumnChain<S> {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            orders: Reader::new()?,
             joined: SharedReader::new()?,
             group: Group::empty(),
         })
@@ -272,22 +269,14 @@ impl<S: ChainColumns> ColumnChain<S> {
         self.joined.add_source::<L>()
     }
 
-    /// The readers that note requests in the capture of `Dlt`: `O⁻`, and each source of `J⁺`.
+    /// The readers that note requests in the capture of `Dlt`: each source of `J⁺`. The chain's
+    /// sources on the shared readers are captured with them.
     pub fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
-        let mut readers: Vec<&mut dyn DeltaReader<Definition>> = vec![&mut self.orders];
-        readers.extend(
-            self.joined
-                .sources_mut()
-                .iter_mut()
-                .map(|source| source as &mut dyn DeltaReader<Definition>),
-        );
-        readers
-    }
-
-    /// The reader of stored rows that the routing fills: `O⁻`. `J⁺` has no stored rows, and the
-    /// shared `C⁺` is routed with the shared readers.
-    pub fn stored_readers(&mut self) -> [&mut dyn StoredReader<Definition>; 1] {
-        [&mut self.orders]
+        self.joined
+            .sources_mut()
+            .iter_mut()
+            .map(|source| source as &mut dyn DeltaReader<Definition>)
+            .collect()
     }
 
     /// A touched group begins.
@@ -325,7 +314,6 @@ impl<S: ChainColumns> ColumnChain<S> {
     /// Seals the readers, so that the worker thread can share them.
     pub fn into_collected(self) -> Result<ChainReaders<S>, String> {
         Ok(ChainReaders {
-            orders: self.orders.into_sealed()?,
             joined: self.joined.into_sealed()?,
         })
     }
