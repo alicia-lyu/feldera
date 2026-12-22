@@ -179,6 +179,7 @@ struct ViewStates {
     v7: BTreeMap<Q7Row, i64>,
     v8: BTreeMap<Q8Row, i64>,
     v22: BTreeMap<Q22Row, i64>,
+    v13: BTreeMap<Q13Row, i64>,
 }
 
 impl ViewStates {
@@ -193,6 +194,7 @@ impl ViewStates {
             v7: views::evaluate_built(View::V7, reference, Reference::evaluate_q7),
             v8: views::evaluate_built(View::V8, reference, Reference::evaluate_q8),
             v22: views::evaluate_built(View::V22, reference, Reference::evaluate_q22),
+            v13: views::evaluate_built(View::V13, reference, Reference::evaluate_q13),
         }
     }
 }
@@ -453,6 +455,9 @@ fn check_collected_readers(
     }
     if View::V22.is_built() {
         check_q22_readers(q3, &old, &new)?;
+    }
+    if View::V13.is_built() {
+        check_q13_readers(q3, &old, &new)?;
     }
     Ok(())
 }
@@ -811,6 +816,82 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
     Ok(())
 }
 
+/// Q13's reads against brute force over the two index states. V13 owns no reader: its first term
+/// reads the shared `O⁻` at the customers of `ΔC`, its saturation at the customers of `ΔO`, and
+/// its second term reads the shared `C⁺` at those of `ΔO`. The batch of `O⁻` is the union of every
+/// source's rows, so it holds exactly the orders before of the customers in either delta (with V13
+/// built, every other source's customers are among them), each in `Some`.
+#[cfg(feature = "merged-index")]
+fn check_q13_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    let customers_of_delta_customers: BTreeSet<i64> = old
+        .customers
+        .keys()
+        .chain(new.customers.keys())
+        .filter(|key| old.customers.get(*key) != new.customers.get(*key))
+        .copied()
+        .collect();
+    let customers_of_delta_orders: BTreeSet<i64> =
+        differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+    let requested: BTreeSet<i64> = customers_of_delta_customers
+        .union(&customers_of_delta_orders)
+        .copied()
+        .collect();
+    let orders_delta = snapshot(requested.iter().map(|c| (Tup1(*c), (), 1)).collect());
+
+    // O⁻: the orders before the change of the customers of either delta, each in `Some`.
+    let mut expected_orders = Vec::new();
+    for ((c, o), order) in &old.orders {
+        if requested.contains(c) {
+            expected_orders.push((
+                Tup1(*c),
+                Some(Tup5(
+                    *o,
+                    date(&order.date)?,
+                    order.ship_priority,
+                    decimal(order.total_price_cents)?,
+                    SqlString::from(order.comment.as_str()),
+                )),
+                1,
+            ));
+        }
+    }
+    expected_orders.sort();
+    assert_eq!(
+        tuples(
+            &q3.q13_orders_before(&orders_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        expected_orders
+    );
+
+    // C⁺: the customers of `ΔO` after the change, the chain's shared reader with V13's source.
+    let mut expected_customers: Vec<_> = customers_of_delta_orders
+        .iter()
+        .filter(|c| new.customers.contains_key(*c))
+        .copied()
+        .collect();
+    expected_customers.sort_unstable();
+    let delta_orders = snapshot(
+        customers_of_delta_orders
+            .iter()
+            .map(|c| (Tup1(*c), (), 1))
+            .collect(),
+    );
+    let customers_read: Vec<i64> = tuples(
+        &q3.chain_customers_after(&delta_orders)
+            .map_err(anyhow::Error::msg)?,
+    )
+    .into_iter()
+    .map(|(key, ..)| key.0)
+    .filter(|c| customers_of_delta_orders.contains(c))
+    .collect();
+    assert_eq!(customers_read, expected_customers);
+    Ok(())
+}
+
 /// Q22's two readers against brute force over the two index states. `N⁺` is read at the customers
 /// of `ΔO`, the customers that an order of the delta names, and `D⁻` at those and at the customers
 /// of `ΔC`: the customers whose row differs, which the join's driving delta keys.
@@ -953,7 +1034,12 @@ fn check_q18_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Resul
                             decimal(0).unwrap(),
                             SqlString::from(""),
                         ),
-                        Tup3(Date::from_days(0), 0, decimal(0).unwrap()),
+                        Tup4(
+                            Date::from_days(0),
+                            0,
+                            decimal(0).unwrap(),
+                            SqlString::from(""),
+                        ),
                     ),
                     1,
                 )
@@ -1472,6 +1558,12 @@ fn verify_output(
             verify_view(catalog, "V22", &before.v22, &after.v22, name)?,
         );
     }
+    if View::V13.is_built() {
+        entry.insert(
+            "V13".into(),
+            verify_view(catalog, "V13", &before.v13, &after.v13, name)?,
+        );
+    }
     Ok(Value::Object(entry))
 }
 
@@ -1645,6 +1737,7 @@ fn replay_with_image(
         assert_eq!(reached.v7, after_view.v7, "{name}: fixture state of V7");
         assert_eq!(reached.v8, after_view.v8, "{name}: fixture state of V8");
         assert_eq!(reached.v22, after_view.v22, "{name}: fixture state of V22");
+        assert_eq!(reached.v13, after_view.v13, "{name}: fixture state of V13");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -1965,7 +2058,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 94);
+    assert_eq!(transcript.len(), 111);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -2439,7 +2532,7 @@ fn v8_is_populated_and_follows_order_dates_parts_and_suppliers() -> Result<()> {
     assert_eq!(other[0][0]["nation_name"], "PERU");
     // A part's change reaches no view but V8.
     for name in ["q8-part-arrives", "q8-part-type-changes"] {
-        for view in ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V22"] {
+        for view in ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V22", "V13"] {
             assert!(
                 transcript_rows(&transcript, name, view, "delta").is_empty(),
                 "{name}: {view}"
@@ -2581,6 +2674,112 @@ fn v22_is_populated_and_follows_the_antijoin_with_orders() -> Result<()> {
     Ok(())
 }
 
+/// `V13` is not empty, in either set of fixtures, and follows Q13's left join: a customer with no
+/// order is a padded row, its first order replaces that row and its last order's deletion restores
+/// it, a second order adds a row, a changed comment replaces a row, a change of a customer column
+/// V13 does not read changes nothing, an order moves between customers' rows, and an order that
+/// arrives before its customer, or stays after its customer is deleted, counts for the customer it
+/// names.
+#[test]
+fn v13_is_populated_and_follows_the_left_join_with_orders() -> Result<()> {
+    for fixtures in [rf1_rf2_fixtures, general_fixtures] {
+        let transcript = replay(fixtures(), Pass::Seek)?;
+        assert!(
+            transcript
+                .iter()
+                .any(|entry| !entry["V13"]["view"].as_array().unwrap().is_empty()),
+            "V13 is empty after every transaction"
+        );
+    }
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    // The delta's rows as `(customer, order key or None, weight)`, sorted.
+    let rows = |name| -> Vec<(i64, Option<i64>, i64)> {
+        let mut rows: Vec<_> = transcript_rows(&transcript, name, "V13", "delta")
+            .iter()
+            .map(|row| {
+                (
+                    row[0]["customer_key"].as_i64().unwrap(),
+                    row[0]["order_key"].as_i64(),
+                    row[1].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+
+    assert_eq!(
+        rows("q13-customers-arrive"),
+        [(41, None, 1), (42, None, 1), (43, None, 1)]
+    );
+    assert_eq!(
+        rows("q13-first-order-arrives"),
+        [(41, None, -1), (41, Some(801), 1)]
+    );
+    assert_eq!(rows("q13-second-order-arrives"), [(41, Some(802), 1)]);
+    assert_eq!(rows("q13-one-of-two-orders-deleted"), [(41, Some(801), -1)]);
+    assert_eq!(
+        rows("q13-last-order-deleted"),
+        [(41, None, 1), (41, Some(802), -1)]
+    );
+    assert_eq!(
+        rows("q13-order-for-42"),
+        [(42, None, -1), (42, Some(803), 1)]
+    );
+    // The comment replaces the row, and the new row carries the new comment.
+    assert_eq!(
+        rows("q13-comment-changes"),
+        [(42, Some(803), -1), (42, Some(803), 1)]
+    );
+    let comments: Vec<_> = transcript_rows(&transcript, "q13-comment-changes", "V13", "delta")
+        .iter()
+        .map(|row| row[0]["comment"].as_str().unwrap())
+        .collect();
+    assert!(comments.contains(&"special requests") && comments.contains(&"furiously quiet"));
+    assert!(transcript_rows(&transcript, "q13-customer-column-changes", "V13", "delta").is_empty());
+    assert_eq!(
+        rows("q13-customer-without-orders-deleted"),
+        [(43, None, -1)]
+    );
+    assert_eq!(
+        rows("q13-order-moves"),
+        [
+            (41, None, -1),
+            (41, Some(803), 1),
+            (42, None, 1),
+            (42, Some(803), -1)
+        ]
+    );
+    assert!(
+        transcript_rows(&transcript, "q13-order-before-its-customer", "V13", "delta").is_empty()
+    );
+    assert_eq!(
+        rows("q13-customer-arrives-for-its-orders"),
+        [(44, Some(804), 1)]
+    );
+    assert_eq!(
+        rows("q13-last-order-of-44-deleted"),
+        [(44, None, 1), (44, Some(804), -1)]
+    );
+    assert_eq!(
+        rows("q13-customer-arrives-with-its-orders"),
+        [(45, Some(805), 1), (45, Some(806), 1)]
+    );
+    assert_eq!(
+        rows("q13-customer-and-its-orders-deleted-together"),
+        [(45, Some(805), -1), (45, Some(806), -1)]
+    );
+    assert_eq!(
+        rows("q13-customer-deleted-its-order-stays"),
+        [(41, Some(803), -1)]
+    );
+    assert_eq!(
+        rows("q13-mixed"),
+        [(44, None, -1), (44, Some(807), 1), (46, None, 1)]
+    );
+    Ok(())
+}
+
 /// `line` with the return flag `R`, which Q10's predicate keeps.
 fn returned(order_key: i64, number: i32) -> Line {
     Line {
@@ -2618,6 +2817,14 @@ fn newcomer(key: i64) -> Customer {
         balance_cents: 100 * key,
         nation_key: 15,
         ..customer(key, "BUILDING")
+    }
+}
+
+/// An order of Q13's fixtures: with a comment of its own, a column of `V13`.
+fn commented(order_key: i64, customer_key: i64, comment: &str) -> Order {
+    Order {
+        comment: comment.to_owned(),
+        ..order(order_key, customer_key)
     }
 }
 
@@ -3760,6 +3967,181 @@ fn general_fixtures() -> Vec<Fixture> {
             Change {
                 customers: vec![(newcomer(37), true)],
                 orders: vec![(order(706, 34), true), (order(704, 35), false)],
+                ..Change::default()
+            },
+            true,
+        ),
+        // Q13's rule: a left join. Customers 41, 42 and 43 arrive with no order, each a padded row.
+        (
+            "q13-customers-arrive",
+            Change {
+                customers: vec![
+                    (customer(41, "BUILDING"), true),
+                    (customer(42, "BUILDING"), true),
+                    (customer(43, "BUILDING"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The first order of customer 41 replaces its padded row; a second adds a row.
+        (
+            "q13-first-order-arrives",
+            Change {
+                orders: vec![(commented(801, 41, "first"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q13-second-order-arrives",
+            Change {
+                orders: vec![(commented(802, 41, "second"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // One of the two orders is deleted: the customer keeps a row. The last restores the padded
+        // row.
+        (
+            "q13-one-of-two-orders-deleted",
+            Change {
+                orders: vec![(commented(801, 41, "first"), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q13-last-order-deleted",
+            Change {
+                orders: vec![(commented(802, 41, "second"), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The comment of an order changes: its row is replaced.
+        (
+            "q13-order-for-42",
+            Change {
+                orders: vec![(commented(803, 42, "special requests"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q13-comment-changes",
+            Change {
+                orders: vec![
+                    (commented(803, 42, "special requests"), false),
+                    (commented(803, 42, "furiously quiet"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer column that V13 does not read changes: V13 does not.
+        (
+            "q13-customer-column-changes",
+            Change {
+                customers: vec![
+                    (customer(42, "BUILDING"), false),
+                    (customer(42, "MACHINERY"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer with no order is deleted.
+        (
+            "q13-customer-without-orders-deleted",
+            Change {
+                customers: vec![(customer(43, "BUILDING"), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order of 42 moves to 41: 41 loses its padded row and 42 gains one.
+        (
+            "q13-order-moves",
+            Change {
+                orders: vec![
+                    (commented(803, 42, "furiously quiet"), false),
+                    (commented(803, 41, "furiously quiet"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // An order arrives before its customer: nothing is a row. When the customer arrives it
+        // enters with the order, and deleting the order restores its padded row.
+        (
+            "q13-order-before-its-customer",
+            Change {
+                orders: vec![(commented(804, 44, "early"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q13-customer-arrives-for-its-orders",
+            Change {
+                customers: vec![(customer(44, "BUILDING"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q13-last-order-of-44-deleted",
+            Change {
+                orders: vec![(commented(804, 44, "early"), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer arrives with its orders, and goes with them.
+        (
+            "q13-customer-arrives-with-its-orders",
+            Change {
+                customers: vec![(customer(45, "BUILDING"), true)],
+                orders: vec![
+                    (commented(805, 45, "one"), true),
+                    (commented(806, 45, "two"), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q13-customer-and-its-orders-deleted-together",
+            Change {
+                customers: vec![(customer(45, "BUILDING"), false)],
+                orders: vec![
+                    (commented(805, 45, "one"), false),
+                    (commented(806, 45, "two"), false),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A customer is deleted and its order stays: the order names nobody.
+        (
+            "q13-customer-deleted-its-order-stays",
+            Change {
+                customers: vec![(customer(41, "BUILDING"), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Several changes in one transaction of several steps: customer 46 arrives, 44 places an
+        // order, and the orphan order 803 is deleted.
+        (
+            "q13-mixed",
+            Change {
+                customers: vec![(customer(46, "BUILDING"), true)],
+                orders: vec![
+                    (commented(807, 44, "mixed"), true),
+                    (commented(803, 41, "furiously quiet"), false),
+                ],
                 ..Change::default()
             },
             true,

@@ -10,7 +10,7 @@
 //! | Delta | Key | Value: the columns of the views that read them |
 //! | --- | --- | --- |
 //! | `ΔC` | `(custkey)` | `c_mktsegment` (V3); `c_name`, `c_address`, `c_phone`, `c_acctbal`, `c_comment` (V10); `c_nationkey` (V10, V5, V7, V8) |
-//! | `ΔO` | `(custkey, orderkey)` | `o_orderdate` (V3, V4, V10, V8); `o_shippriority` (V3); `o_orderpriority` (V12, V4) |
+//! | `ΔO` | `(custkey, orderkey)` | `o_orderdate` (V3, V4, V10, V8); `o_shippriority` (V3); `o_orderpriority` (V12, V4); `o_totalprice` (V18); `o_comment` (V13) |
 //! | `ΔL` | `(custkey, orderkey, linenumber)` | `l_extendedprice`, `l_discount` (V3, V10, V5); `l_shipdate` (V3, V12, V7); `l_commitdate`, `l_receiptdate` (V12, V4); `l_shipmode` (V12); `l_returnflag` (V10); `l_suppkey` (V5, V7, V8); `l_partkey` (V8) |
 //!
 //! The union is static: it does not narrow for a subset of the views, as native's view tables in
@@ -23,7 +23,7 @@
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup10, Tup2, Tup3, Tup4, Tup7},
+    utils::{Tup1, Tup10, Tup2, Tup3, Tup5, Tup7},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -47,9 +47,9 @@ pub type CustomerColumns =
     Tup7<SqlString, SqlString, SqlString, i64, SqlString, SqlDecimal<15, 2>, SqlString>;
 
 /// The columns of an order below its keys that some view reads: `(o_orderdate, o_shippriority,
-/// o_orderpriority, o_totalprice)`. A column a further view adds goes last, so the positions of
-/// the others stay.
-pub type OrderColumns = Tup4<Date, i32, SqlString, SqlDecimal<15, 2>>;
+/// o_orderpriority, o_totalprice, o_comment)`. A column a further view adds goes last, so the
+/// positions of the others stay.
+pub type OrderColumns = Tup5<Date, i32, SqlString, SqlDecimal<15, 2>, SqlString>;
 
 /// The columns of a line item below its keys that some view reads: `(l_extendedprice,
 /// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag, l_suppkey,
@@ -174,11 +174,12 @@ impl RequestSource for OrdersDriving {
         match (key, payload) {
             (Key::OrdersByCustkeyOrderkey(key), Payload::OrdersByCustkeyOrderkey(payload)) => Ok((
                 Tup2(key.custkey, key.orderkey),
-                Tup4(
+                Tup5(
                     payload.o_orderdate,
                     payload.o_shippriority,
                     payload.o_orderpriority.clone(),
                     payload.o_totalprice,
+                    payload.o_comment.clone(),
                 ),
             )),
             other => Err(format!("expected an Orders entry, found {other:?}")),
