@@ -66,8 +66,17 @@ run_check index-tests cargo +1.96.1 test --manifest-path "${index_manifest}" --o
 run_check index-clippy cargo +1.96.1 clippy --manifest-path "${index_manifest}" \
   --offline --locked --all-targets -j2 -- -D warnings
 # bash -n checks only its first file, so check each script separately.
-for script in "${experiment_dir}/generate.sh" "${experiment_dir}/verify.sh" "${index_dir}/generate.sh"; do
+for script in "${experiment_dir}/generate.sh" "${experiment_dir}/verify.sh" \
+              "${experiment_dir}/view_check.sh" "${index_dir}/generate.sh"; do
   run_check "shell-syntax-$(basename "$(dirname "${script}")")-$(basename "${script}" .sh)" bash -n "${script}"
 done
+# The small-scale check needs dbgen and release builds, so the gate runs only the tests of the
+# col-ivm scripts it reuses, and compiles the runner.
+run_check view-check-scripts python3 -m unittest discover -s "${experiment_dir}/../col-ivm" \
+  -p 'test_trace_inventory.py'
+run_check view-check-sizes python3 -m unittest discover -s "${experiment_dir}/../col-ivm" \
+  -p 'test_image_space.py'
+run_check runner-syntax python3 -m py_compile "${experiment_dir}/measure.py"
+run_check inventory-json python3 -m json.tool "${experiment_dir}/expected_traces.json"
 run_check whitespace git -C "${experiment_dir}" diff --check -- . ../merged-index-p
 echo "Both builds agree with the reference, and their transcripts are byte-identical."

@@ -317,6 +317,22 @@ class TraceInventoryTest(unittest.TestCase):
         self.assertEqual(result.problems, [])
         self.assertEqual(result.state_above_region, ["i integrate"])
 
+    def test_a_circuit_without_a_region_says_so_and_may_not_have_one(self) -> None:
+        expected = {"modes": {"reconstructed": {"trie_pipeline_region": False, "traces": []}}}
+        plain = image_space.Graph({"nodes": {"id": "n", "label": "root", "nodes": [
+            node("nn21", "Map @ q/s/lib.rs:1:1")]}, "edges": []})
+        result = trace_inventory.Result()
+        trace_inventory.check_region("reconstructed", expected, plain, result)
+        self.assertEqual(result.problems, [])
+        result = trace_inventory.Result()
+        trace_inventory.check_region("reconstructed", expected, self.region_graph(False), result)
+        self.assertEqual(len(result.problems), 1)
+        self.assertIn("says it has none", result.problems[0])
+        # Without the flag a graph with no region fails, so a renamed region cannot pass.
+        del expected["modes"]["reconstructed"]["trie_pipeline_region"]
+        with self.assertRaisesRegex(ValueError, "no region named trie_pipeline"):
+            trace_inventory.check_region("reconstructed", expected, plain, trace_inventory.Result())
+
     def test_the_integral_of_the_stored_w_region_is_its_own_class(self) -> None:
         graph_ = image_space.Graph({"nodes": {"id": "n", "label": "root", "nodes": [
             cluster("p", "trie_pipeline @ q/s/lib.rs:5:5", [node("nn21", "Map @ x.rs:1:1")]),

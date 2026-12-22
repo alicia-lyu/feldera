@@ -18,7 +18,9 @@ Each IMAGE_DIR is one image of `measure.py --build-images` (`native-A` or `merge
    file that the checkpoint's `dependencies.json` lists but storage lacks is an error.
 3. With `--runs`, a pilot's `runs/` directory, each operator trace is labelled from the profile
    graph of the first run of the image's mode (`run-1-<mode>/driver.base.graph.json` for
-   circuit 0, `driver.q3.graph.json` for circuit 1): graph node `nn<node>` is the trace, and the
+   circuit 0, `driver.q3.graph.json` for circuit 1; MI_P's pilot, `q14-ivm-baseline/measure.py
+   run`, writes `run-1-native` and `run-1-reconstructed` with `report.base.graph.json` and
+   `report.view.graph.json`, `LAYOUTS`): graph node `nn<node>` is the trace, and the
    label names the operators that write it and those that read it, through the accumulate,
    delay and recorder operators between them. An operator's label keeps its source location,
    so `Map @ q/s/lib.rs:512:94` points at the line of the generated `lib.rs` that defines the
@@ -58,8 +60,15 @@ DEFAULT_LAYER_BLOCKS = (Path(__file__).resolve().parent / "target" / "release" /
 PLUMBING = {"Z1 (trace)", "AccumulateTraceAppend", "AccumulateDelayTrace",
             "AccumulateUntimedTraceAppend", "AccumulateZ1Trace", "UntimedTraceAppend",
             "Accumulator", "Recorder"}
-RUN_DIRECTORIES = {"native": "run-1-native", "reconstructed": "run-1-merged-index"}
-GRAPH_FILES = {0: "driver.base.graph.json", 1: "driver.q3.graph.json"}
+# Where a pilot keeps the first run of each mode and the graphs of circuits 0 and 1: Q3's
+# `measure.py --images`, then MI_P's `q14-ivm-baseline/measure.py run`. Both name the native run
+# alike, so a layout is told apart by its graph files.
+LAYOUTS = (
+    {"runs": {"native": "run-1-native", "reconstructed": "run-1-merged-index"},
+     "graphs": {0: "driver.base.graph.json", 1: "driver.q3.graph.json"}},
+    {"runs": {"native": "run-1-native", "reconstructed": "run-1-reconstructed"},
+     "graphs": {0: "report.base.graph.json", 1: "report.view.graph.json"}},
+)
 
 
 @dataclass
@@ -227,15 +236,16 @@ class Graph:
 
 
 def load_graphs(runs: Path, mode: str) -> dict[int, Graph]:
-    run = runs / RUN_DIRECTORIES[mode]
-    graphs = {}
-    for circuit, file_name in GRAPH_FILES.items():
-        path = run / file_name
-        if path.is_file():
-            graphs[circuit] = Graph(json.loads(path.read_text()))
-    if not graphs:
-        raise ValueError(f"{run}: no profile graph ({', '.join(GRAPH_FILES.values())})")
-    return graphs
+    """The graphs of the first run of `mode`, from the first layout that has any of them."""
+    for layout in LAYOUTS:
+        run = runs / layout["runs"][mode]
+        graphs = {circuit: Graph(json.loads((run / name).read_text()))
+                  for circuit, name in layout["graphs"].items() if (run / name).is_file()}
+        if graphs:
+            return graphs
+    looked = ", ".join(f"{layout['runs'][mode]}/{name}" for layout in LAYOUTS
+                       for name in layout["graphs"].values())
+    raise ValueError(f"{runs}: no profile graph ({looked})")
 
 
 def label(trace: str, graphs: dict[int, Graph]) -> str:

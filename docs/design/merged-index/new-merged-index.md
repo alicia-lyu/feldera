@@ -157,7 +157,7 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
 
     The Q3 program's instance is in [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md#the-view-set).
 
-11. **The small-scale check and its inventory** (decided 2026-12-14, [decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-small-scale-image-check)). `col-ivm/expected_traces.json` lists, per mode, each trace of an image that the plan's traced reads imply: its role, how to find it in a pilot's profile graph (what writes it, never its size), and SQLite counts of its key and value levels over the base `.tbl` files. A new view adds its entries in the same change, read from the plan of workflow step 2:
+11. **The small-scale check and its inventory** (decided 2026-12-14, [decisions.md](decisions.md#2026-12-14-every-new-view-gets-a-small-scale-image-check)). `col-ivm/expected_traces.json` (MI_P's: `q14-ivm-baseline/expected_traces.json`) lists, per mode, each trace of an image that the plan's traced reads imply: its role, how to find it in a pilot's profile graph (what writes it, never its size), and SQLite counts of its key and value levels over the base `.tbl` files. A new view adds its entries in the same change, read from the plan of workflow step 2:
 
     - one entry per native trace the view adds, with the views that share it listed (a shared trace that the view widens changes its `found_by`, so update that entry too);
     - the native trace that only an unchanging table's delta term reads, marked `excluded`;
@@ -170,7 +170,6 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
 These are not decided. Record each answer in [decisions.md](decisions.md), or in the driver's
 own decision log if it is driver-specific.
 
-- Whether MI_P's measurement shares code with the Q3 driver. (Its index crate is `merged-index-p/`, and its first query is Q14: decision of 2026-11-19. Its readers live in that crate, on DBSP's generic `merged_index::transaction`; its Q14 view circuit and correctness driver, are in `q14-ivm-baseline/`: decisions of 2026-11-20.)
 - Decided 2026-12-14: a build-time view set. How to measure one view's cost when every view
   runs in one transaction (`views_ms` covers `V3`, `V12`, `V4`, `V10`, `V5`, and `V18`): build the program with a chosen
   subset of the views in both modes, and take the full set against the set without the view

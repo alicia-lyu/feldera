@@ -17,7 +17,9 @@ Usage: python3 trace_inventory.py --mode native|reconstructed --expected expecte
 - in reconstructed mode, any trace cluster inside the `trie_pipeline` region of the pilot's
   graph, or state outside it that the file does not list (Nation's and Region's integrals,
   Supplier's and Part's traces, and the stored `W`s, the class `stored_w`: `W_s`, shared by `V5`,
-  `V7` and `V8`, and `V8`'s `W_p`).
+  `V7` and `V8`, and `V8`'s `W_p`). A circuit built before its experiment had a region (MI_P's,
+  until Q16's view) says so with `"trie_pipeline_region": false` in its mode's section; the graph
+  must then have no such region, and every trace of the image is still matched to the file.
 
 How an entry finds its trace in the pilot's graph (`--runs`, the `runs/` directory of
 `measure.py --images`): by what writes it, never by its size. When two traces of the graph are
@@ -521,7 +523,12 @@ def describe_found_by(trace_id: str, graphs: dict[int, image_space.Graph],
 def check_region(mode: str, expected: dict[str, Any], graph: image_space.Graph,
                  result: Result) -> None:
     """Reconstructed mode: nothing inside the region, and outside it only the state the file
-    lists, by cluster name and count."""
+    lists, by cluster name and count; or, where the file says the circuit has no region, no
+    region at all."""
+    if not expected["modes"][mode].get("trie_pipeline_region", True):
+        if any(cluster_name(label) == REGION for label in graph.labels.values()):
+            result.problems.append(f"the graph has a {REGION} region, but the file says it has none")
+        return
     inside, outside = state_by_region(graph)
     if inside:
         result.problems.append(f"state inside {REGION}: {inside}")
