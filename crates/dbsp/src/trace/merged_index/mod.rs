@@ -32,7 +32,7 @@ pub use reader::{
     route,
 };
 pub use run_merge::{DecodedEntry, RunMerge, Taken};
-pub use session::{Decoded, Pass, ScanSession, SessionCounts};
+pub use session::{Decoded, Pass, ScanSession, SessionCounts, Undecoded};
 pub use transaction::{
     OwnerExpansions, OwnerReads, Published, SessionReads, SourceSnapshot, TransactionViews,
     Weighted, consolidate, measure_collection, multiply_weights, require_requested,

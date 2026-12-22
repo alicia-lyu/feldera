@@ -872,3 +872,54 @@ fn the_decoder_is_chosen_by_the_stream_id() {
         run_session::<StreamOneIndex>(&old, &touched, Pass::Seek, of_streams(&[1, 2])).unwrap_err();
     assert_eq!(error, "unknown stream 2");
 }
+
+/// A position's net weight in `Old` is read without a payload decode: summed over the runs, and
+/// zero where they cancel. A later `decoded` at the same position decodes the payloads once, as a
+/// first `decoded` would have, with `Dlt`'s values there.
+#[test]
+fn old_weight_sums_the_runs_without_a_decode_and_decoded_still_works_after_it() {
+    use super::super::reader::Position;
+
+    let old = snapshot(&[
+        (vec![row(a_key(1), 7, 2), row(a_key(2), 5, 1)], false),
+        (vec![row(a_key(1), 8, 1), row(a_key(2), 5, -1)], false),
+    ]);
+    let dlt = [decoded(a_key(1), &[(9, 1)])];
+    let touched = [group_of(1), group_of(2)];
+    let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &dlt, &touched, Pass::Seek);
+
+    // A(1): two payloads of weights 2 and 1.
+    assert!(session.next_group().is_some());
+    {
+        let mut position = Position::at(&mut session);
+        assert_eq!(position.old_weight().unwrap(), 3);
+        assert_eq!(
+            position.old_weight().unwrap(),
+            3,
+            "a second read gives the same"
+        );
+    }
+    assert_eq!(session.counts().payload_decodes_old, 0);
+    session.step();
+
+    // A(2): the runs cancel, so the weight is zero and nothing remains to decode.
+    assert!(session.next_group().is_some());
+    {
+        let mut position = Position::at(&mut session);
+        assert_eq!(position.old_weight().unwrap(), 0);
+        assert_eq!(position.decoded().unwrap().old, vec![]);
+    }
+    assert_eq!(session.counts().payload_decodes_old, 0);
+
+    // Decoding after the weight read: the same as decoding first, counted once.
+    let mut session = ScanSession::<TwoLevelsIndex>::new(&old, &dlt, &touched, Pass::Seek);
+    assert!(session.next_group().is_some());
+    let mut position = Position::at(&mut session);
+    position.old_weight().unwrap();
+    let decoded_after = position.decoded().unwrap();
+    assert_eq!(decoded_after.old, vec![(7, 2), (8, 1)]);
+    assert_eq!(decoded_after.dlt, vec![(&9, 1)]);
+    assert_eq!(position.old_weight().unwrap(), 3);
+    drop(position);
+    assert_eq!(session.counts().payload_decodes_old, 2);
+}

@@ -487,10 +487,10 @@ fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
 }
 
 /// The label of every subset of views is its built views' names in `ColView::ALL`'s order, joined
-/// with `+`: the table of `consumers` is written by hand, so this keeps it honest.
+/// with `+`.
 #[test]
 fn a_consumer_label_names_the_built_views_in_order() {
-    for mask in 0..1u8 << ColView::ALL.len() {
+    for mask in 0..1u16 << ColView::ALL.len() {
         let built: Vec<ColView> = ColView::ALL
             .into_iter()
             .enumerate()

@@ -1,15 +1,16 @@
-//! The shared chain `C ⋈ O ⋈ L` of V3, V10, and V5: its columns, its readers, its hook, and its
-//! joins.
+//! The shared chain `C ⋈ O ⋈ L` of V3, V10, V5, V18, V7, and V8: its columns, its readers, its
+//! hook, and its joins.
 //!
 //! [`ColViews`] is the driver's state of one COL transaction, which serves several views from one
 //! scan. V3 (`V3 = Customer ⋈ Orders ⋈ Lineitem`), V10 (`σ(Lineitem) ⋈ Orders ⋈ Customer` and
-//! then Nation), and V5 (`Customer ⋈ Orders ⋈ Lineitem` and then Supplier, Nation, and Region)
-//! compute the same chain `W = L ⋈ (O ⋈ C)`, so they share one
+//! then Nation), V5 (`Customer ⋈ Orders ⋈ Lineitem` and then Supplier, Nation, and Region), V7
+//! (`σ(Lineitem)`, then Supplier and Nation twice), and V8 (then Supplier, Part, Nation twice, and
+//! Region) compute the same chain `W = L ⋈ (O ⋈ C)`, so they share one
 //! [`ColumnChain`](crate::col_chain::ColumnChain) with the union of their columns
 //! ([`ChainColumnsCol`]), as native's one `Orders`-by-orderkey trace serves several views
 //! ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)). Each view takes its own
-//! columns out of `ΔW` above the chain; V10's predicate σ, and the joins of V10 and V5 with the
-//! tables outside the index, are above it.
+//! columns out of `ΔW` above the chain; the predicates of V10, V7 and V8 on `ΔW`, and the joins of
+//! V10, V5, V7 and V8 with the tables outside the index, are above it.
 //!
 //! The caller maintains the secondary index, publishes the transaction's `Old` (the snapshot
 //! before it) and `Dlt` (its signed index changes), and [`ColViews::collect`] runs COL's one scan
@@ -35,10 +36,10 @@
 //! | `J⁺` ([`JoinedAfter`], shared) | `ΔL`, through one source for each distinct request (consumers that ask alike share one) | `J`'s rows at the `(custkey, orderkey)` of those lines, after |
 //! | `L⁻` ([`LinesBeforePartner`](crate::col_scan::LinesBeforePartner), shared with V12, before) | `ΔJ`, as requests only | the line items of each order in `ΔJ`, before |
 //!
-//! `J⁺`'s sources come from the chain's consumers: V3 and V5 ask for the order of every line, V10
-//! only for the lines that pass σ. V3 and V5 ask alike, so they share one source (user decision of
-//! 2026-12-16). The gate on `J⁺`'s requests is the OR of the built consumers' predicates
-//! ([`line_gate`]). [`ChainQuery`] adds a source for each distinct request of the built consumers
+//! `J⁺`'s sources come from the chain's consumers: V3, V5, V18 and V8 ask for the order of every
+//! line, V10 and V7 only for the lines that pass their σ. The consumers that ask alike share one
+//! source (user decision of 2026-12-16). The gate on `J⁺`'s requests is the OR of the built
+//! consumers' predicates ([`line_gate`]). [`ChainQuery`] adds a source for each distinct request of the built consumers
 //! and the circuit takes its gate from the same list of consumers, so the two cannot differ.
 //!
 //! The folded keys put a customer first, then each of its orders followed by its line items, so
@@ -71,8 +72,8 @@ use super::{
     col_scan::{consumers, ChainJoin, LinesByNodeVector, SharedReaders},
     col_transaction::ColQuery,
     col_views::{order_request, ColView, ColViews, NamedReaderCounts, ViewSet},
-    prefix_custkey, q10, CustomerByCustkeyPayload, CustomerOrdersLineitemDefinition as Definition,
-    OrdersByCustkeyOrderkeyPayload,
+    prefix_custkey, q10, q7, CustomerByCustkeyPayload,
+    CustomerOrdersLineitemDefinition as Definition, OrdersByCustkeyOrderkeyPayload,
 };
 
 // A *vector* is DBSP's unit of pipelining: a weighted, key-sorted set of rows
@@ -101,12 +102,16 @@ pub type LineitemByCustkeyOrderkeyVector = LinesByNodeVector;
 
 // ---- The chain's columns, and its four reader definitions ----
 
-/// The chain of V3, V10, and V5 ([`crate::col_chain`]): the union of their columns. V3 reads the
+/// The chain of V3, V10, V5, V18, V7, and V8 ([`crate::col_chain`]): the union of their columns.
+/// V3 reads the
 /// customer's `c_mktsegment`, the order's `o_orderdate` and `o_shippriority`, and the line's
 /// `l_extendedprice`, `l_discount` and `l_shipdate`. V10 reads the customer's name, address,
 /// nation, phone, balance and comment, the order's `o_orderdate`, and the line's
 /// `l_extendedprice`, `l_discount` and `l_returnflag`. V5 reads the customer's nation, the
-/// order's `o_orderdate`, and the line's `l_extendedprice`, `l_discount` and `l_suppkey`.
+/// order's `o_orderdate`, and the line's `l_extendedprice`, `l_discount` and `l_suppkey`. V7 reads the
+/// customer's nation and the line's `l_shipdate`, `l_extendedprice`, `l_discount` and `l_suppkey`;
+/// V8 the customer's nation, the order's `o_orderdate`, and the line's `l_extendedprice`,
+/// `l_discount`, `l_suppkey` and `l_partkey`.
 pub struct ChainColumnsCol;
 
 impl ChainColumns for ChainColumnsCol {
@@ -162,7 +167,7 @@ struct LineSource {
     add_source: fn(&mut ColumnChain<ChainColumnsCol>) -> Result<SourceId, String>,
 }
 
-/// Every line's order (V3 and V5).
+/// Every line's order (V3, V5, V18 and V8).
 static EVERY_LINE: LineSource = LineSource {
     predicate: None,
     add_source: |chain| chain.add_line_source::<LinesDriving>(),
@@ -174,6 +179,12 @@ static RETURNED_LINES: LineSource = LineSource {
     add_source: |chain| chain.add_line_source::<q10::ReturnedLines>(),
 };
 
+/// The shipped lines' orders (V7).
+static SHIPPED_1995_96: LineSource = LineSource {
+    predicate: Some(q7::passes_view_predicate),
+    add_source: |chain| chain.add_line_source::<q7::ShippedLines>(),
+};
+
 /// One consumer of the chain's `J⁺`: a view that reads the chain, and the source it requests
 /// through.
 struct LineConsumer {
@@ -181,9 +192,10 @@ struct LineConsumer {
     source: &'static LineSource,
 }
 
-/// The chain's consumers, in [`ColView::ALL`]'s order: V3 and V5 ask for the order of every line,
-/// V10 only for the returned lines'.
-static LINE_CONSUMERS: [LineConsumer; 4] = [
+/// The chain's consumers, in [`ColView::ALL`]'s order: V3, V5, V18 and V8 ask for the order of
+/// every line, V10 only for the returned lines' and V7 only for the shipped lines'. (V8's σ tests
+/// the order's date, which no line source sees, so the circuit applies it above the chain.)
+static LINE_CONSUMERS: [LineConsumer; 6] = [
     LineConsumer {
         view: ColView::V3,
         source: &EVERY_LINE,
@@ -198,6 +210,14 @@ static LINE_CONSUMERS: [LineConsumer; 4] = [
     },
     LineConsumer {
         view: ColView::V18,
+        source: &EVERY_LINE,
+    },
+    LineConsumer {
+        view: ColView::V7,
+        source: &SHIPPED_1995_96,
+    },
+    LineConsumer {
+        view: ColView::V8,
         source: &EVERY_LINE,
     },
 ];
@@ -226,30 +246,65 @@ fn built_line_sources(views: ViewSet) -> Vec<(&'static LineSource, Vec<ColView>)
     sources
 }
 
-/// The OR of the sources' predicates: `None` if some source has none (it asks for every line's
-/// order) or there is no source, otherwise the one predicate.
-///
-/// The gate is a plain function, so it holds one predicate; V10's is the only one so far. A second
-/// source with a predicate needs a gate that combines them, which is the "Open" note of
-/// [view-sharing.md](../../../docs/design/merged-index/view-sharing.md).
-fn or_of_predicates<'a>(sources: impl Iterator<Item = &'a LineSource>) -> Option<LinePredicate> {
-    let predicates: Option<Vec<LinePredicate>> = sources.map(|source| source.predicate).collect();
-    match predicates?.as_slice() {
-        [] => None,
-        [only] => Some(*only),
-        _ => panic!(
-            "the chain's gate holds one predicate: combine them before a second consumer brings \
-             one (the \"Open\" note in docs/design/merged-index/view-sharing.md)"
-        ),
+/// The gate on the chain's line items: a line passes if any predicate of the list accepts it. A
+/// gate is the OR of the built consumers' predicates, which is also the union of the requests of
+/// `J⁺`'s sources.
+#[derive(Clone)]
+pub struct LineGate {
+    predicates: Vec<LinePredicate>,
+}
+
+impl LineGate {
+    /// Whether `line` passes at least one of the predicates.
+    pub fn passes(&self, line: &LineRow) -> bool {
+        self.predicates.iter().any(|predicate| predicate(line))
     }
 }
 
-/// The gate on the chain's line items: the OR of the built consumers' predicates, which is also
-/// the union of the requests of `J⁺`'s sources. `None` means no gate: V3 or V5 is built, and it
-/// asks for every line's order. With V10 alone the gate is V10's σ. The circuit applies it to `ΔL`
-/// below the chain's join and to each partner line, so that its delta keys are requested.
-pub fn line_gate(views: ViewSet) -> Option<LinePredicate> {
+/// The OR of the sources' predicates: `None` if some source has none (it asks for every line's
+/// order) or there is no source, otherwise a gate over the predicates, each once.
+fn or_of_predicates<'a>(sources: impl Iterator<Item = &'a LineSource>) -> Option<LineGate> {
+    let mut predicates: Vec<LinePredicate> = Vec::new();
+    for source in sources {
+        let predicate = source.predicate?;
+        if !predicates
+            .iter()
+            .any(|known| std::ptr::fn_addr_eq(*known, predicate))
+        {
+            predicates.push(predicate);
+        }
+    }
+    (!predicates.is_empty()).then_some(LineGate { predicates })
+}
+
+/// The gate on the chain's line items: the OR of the built consumers' predicates. `None` means no
+/// gate: V3, V5, V18 or V8 is built, and it asks for every line's order. With V10 alone the gate is
+/// V10's σ, and with V10 and V7 it is either. The circuit applies it to `ΔL` below the chain's join
+/// and to each partner line, so that its delta keys are requested.
+pub fn line_gate(views: ViewSet) -> Option<LineGate> {
     or_of_predicates(built_line_consumers(views).map(|consumer| consumer.source))
+}
+
+/// The views whose lines the circuit stores above the sort boundary (`W_s`, `shared_pipeline_output`
+/// in `q3-trie-view-circuit`): the chain consumers that join Supplier.
+const STORED_W_VIEWS: [ColView; 3] = [ColView::V5, ColView::V7, ColView::V8];
+
+/// The gate on the lines that the circuit stores in `W_s`, when it is narrower than the chain's
+/// own gate: `None` if the chain's `ΔW` already holds only what the stored views need. That is so
+/// if every built consumer of the chain is a stored view, or a stored view asks for every line
+/// (V5, V8). Otherwise (V7 stored beside V10, whose returned lines the chain also emits) it is the
+/// OR of the stored views' predicates.
+pub fn stored_w_gate(views: ViewSet) -> Option<LineGate> {
+    let chain_has_other_consumer =
+        built_line_consumers(views).any(|consumer| !STORED_W_VIEWS.contains(&consumer.view));
+    if !chain_has_other_consumer {
+        return None;
+    }
+    or_of_predicates(
+        built_line_consumers(views)
+            .filter(|consumer| STORED_W_VIEWS.contains(&consumer.view))
+            .map(|consumer| consumer.source),
+    )
 }
 
 // ---- The chain in COL's scan ----
@@ -265,7 +320,7 @@ struct BuiltLineSource {
     id: SourceId,
 }
 
-/// The chain of V3, V10, and V5 as a query of COL's scan: the chain's readers and steps with one
+/// The chain of its consumers (V3, V10, V5, V18, V7, V8) as a query of COL's scan: the chain's readers and steps with one
 /// source on `J⁺` for each distinct request of the built consumers, and `ΔJ`'s source on the
 /// shared `L⁻`.
 pub(crate) struct ChainQuery {
@@ -274,16 +329,18 @@ pub(crate) struct ChainQuery {
     line_sources: Vec<BuiltLineSource>,
     /// [`ChainJoin`] on the shared `L⁻`, which the chain's steps fill with `ΔJ`'s requests.
     lines_source: SourceId,
+    /// [`CustomersAfter`] on the shared `C⁺`, driven by `ΔO`.
+    customers_source: SourceId,
 }
 
 impl ChainQuery {
-    /// Whether the chain runs for `views`: V3, V10, or V5 is built.
+    /// Whether the chain runs for `views`: one of the chain's consumers is built.
     pub(crate) fn serves(views: ViewSet) -> bool {
         built_line_consumers(views).next().is_some()
     }
 
     /// The chain with a source on `J⁺` for each distinct request of the consumers in `views`, and
-    /// its source on `shared`'s `L⁻`.
+    /// its sources on `shared`'s `C⁺` and `L⁻`.
     pub(crate) fn new(views: ViewSet, shared: &mut SharedReaders) -> Result<Self, String> {
         let mut chain = ColumnChain::new()?;
         let line_sources = built_line_sources(views)
@@ -301,6 +358,7 @@ impl ChainQuery {
             chain,
             line_sources,
             lines_source: shared.lines_before.add_source::<ChainJoin>()?,
+            customers_source: shared.customers_after.add_source::<CustomersAfter>()?,
         })
     }
 
@@ -312,7 +370,7 @@ impl ChainQuery {
 
     /// The circuit's gate, from the sources this chain holds.
     #[cfg(test)]
-    pub(crate) fn line_gate(&self) -> Option<LinePredicate> {
+    pub(crate) fn line_gate(&self) -> Option<LineGate> {
         or_of_predicates(self.line_sources.iter().map(|built| built.source))
     }
 
@@ -320,7 +378,6 @@ impl ChainQuery {
     pub(crate) fn into_collected(self) -> Result<ChainReaders, String> {
         let readers = self.chain.into_collected()?;
         Ok(ChainReaders {
-            customers: readers.customers,
             orders: readers.orders,
             joined: readers.joined,
             line_sources: self
@@ -329,6 +386,7 @@ impl ChainQuery {
                 .map(|built| (built.label, built.id))
                 .collect(),
             lines_source: self.lines_source,
+            customers_source: self.customers_source,
         })
     }
 }
@@ -346,15 +404,16 @@ impl ColQuery for ChainQuery {
         self.chain.enter_group(prefix)
     }
 
-    /// The customer and order steps, which request `ΔJ`'s orders in `L⁻` through the chain's
-    /// source there.
+    /// The customer and order steps, which read whether `ΔO` is in the group from the chain's
+    /// source on `C⁺` and request `ΔJ`'s orders in `L⁻` through its source there.
     fn steps(
         &mut self,
         position: &mut Position<'_, '_, Definition>,
         shared: &mut SharedReaders,
     ) -> Result<(), String> {
+        let customers = shared.customers_after.source(self.customers_source);
         let lines = shared.lines_before.source_mut(self.lines_source);
-        self.chain.steps(position, lines)
+        self.chain.steps(position, customers, lines)
     }
 }
 
@@ -362,7 +421,6 @@ impl ColQuery for ChainQuery {
 
 /// The chain's readers of one transaction, sealed by [`ColViews::collect`].
 pub(crate) struct ChainReaders {
-    pub(crate) customers: SealedReader<CustomersAfter>,
     pub(crate) orders: SealedReader<OrdersBefore>,
     pub(crate) joined: SealedSharedReader<JoinedAfter>,
     /// `J⁺`'s sources with their labels (the views that share each), to read each source's
@@ -370,6 +428,8 @@ pub(crate) struct ChainReaders {
     line_sources: Vec<(&'static str, SourceId)>,
     /// The chain's source on the shared `L⁻`.
     pub(crate) lines_source: SourceId,
+    /// The chain's source on the shared `C⁺`.
+    pub(crate) customers_source: SourceId,
 }
 
 impl ChainReaders {
@@ -387,8 +447,8 @@ impl ChainReaders {
     }
 
     /// What each reader did, reported under the views that share the chain (`label`): the work of
-    /// a shared reader is shared, so it is not split by view. The chain is one consumer of `C⁺`
-    /// and `O⁻`; `J⁺` also reports what each of its sources did, before the union, under the
+    /// a shared reader is shared, so it is not split by view. The chain is the one consumer of
+    /// `O⁻` (the shared `C⁺` is reported with the shared readers); `J⁺` also reports what each of its sources did, before the union, under the
     /// views that share the source (`V3+V5`, `V10`).
     pub(crate) fn counts(&self, label: &'static str) -> Vec<NamedReaderCounts> {
         let joined_sources = self
@@ -397,7 +457,6 @@ impl ChainReaders {
             .map(|(label, source)| (*label, self.joined.source_counts(*source)))
             .collect();
         vec![
-            NamedReaderCounts::single(label, "C+", self.customers.counts()),
             NamedReaderCounts::single(label, "O-", self.orders.counts()),
             NamedReaderCounts::new(label, "J+", self.joined.counts(), joined_sources),
         ]
@@ -413,7 +472,7 @@ impl ColViews {
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<CustomerByCustkeyVector>, String> {
         self.transaction.views().partner(
-            |readers| &readers.chain().customers,
+            |readers| &readers.customers_after,
             delta,
             |Tup1(customer)| (prefix_custkey(*customer), format!("customer {customer}")),
             "C⁺",
@@ -490,10 +549,11 @@ pub fn join_lineitems_orders(
     lines: &Stream<RootCircuit, LineitemByCustkeyOrderkeyVector>,
     joined: &Stream<RootCircuit, JoinedByCustkeyOrderkeyVector>,
     state: ColViews,
-    gate: Option<LinePredicate>,
+    gate: Option<LineGate>,
 ) -> Stream<RootCircuit, OrdZSet<ChainRow>> {
     let before = state.clone();
-    let passes = move |line: &LineRow| gate.is_none_or(|gate| gate(line));
+    let passes = move |line: &LineRow| gate.as_ref().is_none_or(|gate| gate.passes(line));
+    let passes_in_join = passes.clone();
     lines
         .filter(move |(_, line)| passes(line))
         .join_index_with_snapshot_readers(
@@ -509,7 +569,7 @@ pub fn join_lineitems_orders(
                     .expect("chain L- reconstruction failed")
             },
             move |node, line, joined| {
-                passes(line).then(|| (Tup3::new(*node, joined.clone(), line.clone()), ()))
+                passes_in_join(line).then(|| (Tup3::new(*node, joined.clone(), line.clone()), ()))
             },
         )
         .map(|(row, _)| row.clone())
