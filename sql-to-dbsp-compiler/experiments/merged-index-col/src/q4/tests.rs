@@ -829,13 +829,16 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             });
         let (rows, counts) = collect_worked(views);
         for ((relation, rows), (_, whole_rows)) in rows.iter().zip(&whole) {
-            // Only the chain's views and V22 read customers, and every view but V22 reads lines.
+            // Only the chain's views, V22 and V13 read customers, and every view but V22 and V13
+            // reads lines.
             let read = match *relation {
                 "C" => CHAIN_VIEWS
                     .into_iter()
-                    .chain([ColView::V22])
+                    .chain([ColView::V22, ColView::V13])
                     .any(|view| views.contains(view)),
-                "L" => views.iter().any(|view| view != ColView::V22),
+                "L" => views
+                    .iter()
+                    .any(|view| view != ColView::V22 && view != ColView::V13),
                 _ => true,
             };
             if read {
@@ -845,15 +848,18 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             }
         }
         // Each reader is reported once, under the built views that use it.
-        use crate::col_scan::{consumers, CUSTOMERS_AFTER_VIEWS};
+        use crate::col_scan::{consumers, CUSTOMERS_AFTER_VIEWS, ORDERS_BEFORE_VIEWS};
         let chain = CHAIN_VIEWS;
         let mut expected: Vec<(&str, &str)> = Vec::new();
-        if chain.into_iter().any(|view| views.contains(view)) || views.contains(ColView::V22) {
+        let chain_built = chain.into_iter().any(|view| views.contains(view));
+        if chain_built || views.contains(ColView::V22) || views.contains(ColView::V13) {
             expected.push((consumers(views, &CUSTOMERS_AFTER_VIEWS), "C+"));
         }
-        if chain.into_iter().any(|view| views.contains(view)) {
-            let label = consumers(views, &chain);
-            expected.extend(["O-", "J+"].map(|reader| (label, reader)));
+        if chain_built || views.contains(ColView::V13) {
+            expected.push((consumers(views, &ORDERS_BEFORE_VIEWS), "O-"));
+        }
+        if chain_built {
+            expected.push((consumers(views, &chain), "J+"));
         }
         if views.contains(ColView::V12) || views.contains(ColView::V4) {
             expected.push((consumers(views, &[ColView::V12, ColView::V4]), "O+"));
@@ -929,7 +935,7 @@ fn a_shared_reader_reports_each_sources_counts_apart() {
                     row.reader
                 );
             }
-            if matches!(row.reader, "O-" | "N+" | "D-" | "S+" | "Q-") {
+            if matches!(row.reader, "N+" | "D-" | "S+" | "Q-") {
                 let own_counts = SourceCounts {
                     requests: row.counts.requests,
                     entries_filtered: row.counts.entries_filtered,
