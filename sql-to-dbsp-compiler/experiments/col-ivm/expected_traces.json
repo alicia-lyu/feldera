@@ -1,5 +1,5 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10, V5, V18, V7, V8, V22). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. A count is exact for a one-file trace and a lower bound for a trace of several files (trace_inventory.py). `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
+  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10, V5, V18, V7, V8, V22, V13). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. A count is exact for a one-file trace and a lower bound for a trace of several files (trace_inventory.py). `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
   "tables": {
     "customer": ["c_custkey", "c_name", "c_address", "c_nationkey", "c_phone", "c_acctbal", "c_mktsegment", "c_comment"],
     "orders": ["o_orderkey", "o_custkey", "o_orderstatus", "o_totalprice", "o_orderdate", "o_orderpriority", "o_clerk", "o_shippriority", "o_comment"],
@@ -63,7 +63,7 @@
           "count": {"keys": "SELECT COUNT(DISTINCT o_custkey) FROM orders", "values": "SELECT COUNT(*) FROM orders"}
         },
         {
-          "name": "v3_customer_by_custkey", "views": ["V3", "V5", "V18", "V8"], "role": "V3 C: Customer by c_custkey with V3's, V5's and V18's columns, read by the order delta (C+ from dO) and by V18's customer-order join (from dLO); V5's join of Orders and Customer reuses it",
+          "name": "v3_customer_by_custkey", "views": ["V3", "V5", "V18", "V8", "V22", "V13"], "role": "V3 C: Customer by c_custkey with V3's, V5's and V18's columns, read by the order delta (C+ from dO) and by V18's customer-order join (from dLO); V5's join of Orders and Customer reuses it, and so do the left joins of V22 and V13 (C- from the saturated dO)",
           "found_by": {"circuit": 1, "descriptor": "customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal]"},
           "count": {"keys": "SELECT COUNT(*) FROM customer", "values": "SELECT COUNT(*) FROM customer"}
         },
@@ -320,6 +320,16 @@
           "name": "view_v22", "views": ["V22"], "role": "the materialized view V22's integral",
           "found_by": {"circuit": 1, "descriptor": "view v22"},
           "count": {"keys": "SELECT COUNT(*) FROM customer WHERE NOT EXISTS (SELECT 1 FROM orders WHERE o_custkey = c_custkey)", "values": null}
+        },
+        {
+          "name": "v13_orders_by_custkey", "views": ["V13"], "role": "V13 O: Orders by o_custkey with the order's key and comment, the left join's right side, read by the customer delta (O+ from dC) and by the saturation of the order delta (O- from dO)",
+          "found_by": {"circuit": 1, "descriptor": "orders[key=o_custkey; value=o_orderkey,o_comment]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT o_custkey) FROM orders", "values": "SELECT COUNT(*) FROM orders"}
+        },
+        {
+          "name": "view_v13", "views": ["V13"], "role": "the materialized view V13's integral: every customer with each of its orders, NULL-padded",
+          "found_by": {"circuit": 1, "descriptor": "view v13"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer LEFT JOIN orders ON c_custkey = o_custkey", "values": null}
         }
       ]
     },
@@ -376,7 +386,7 @@
           "count": {"keys": "SELECT COUNT(*) FROM part", "values": "SELECT COUNT(*) FROM part"}
         },
         {
-          "name": "merged_index", "views": ["V3", "V12", "V4", "V10", "V5", "V7", "V8", "V22"], "role": "the COL merged index: one entry per customer, order and line item, shared by every view",
+          "name": "merged_index", "views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22", "V13"], "role": "the COL merged index: one entry per customer, order and line item, shared by every view",
           "found_by": {"named": "q3_manual_merged_index"},
           "count": {"keys": "SELECT (SELECT COUNT(*) FROM customer) + (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM lineitem)", "values": "SELECT (SELECT COUNT(*) FROM customer) + (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM lineitem)"}
         },
@@ -444,6 +454,11 @@
           "name": "view_v22", "views": ["V22"], "role": "the materialized view V22's integral",
           "found_by": {"circuit": 1, "descriptor": "view v22"},
           "count": {"keys": "SELECT COUNT(*) FROM customer WHERE NOT EXISTS (SELECT 1 FROM orders WHERE o_custkey = c_custkey)", "values": null}
+        },
+        {
+          "name": "view_v13", "views": ["V13"], "role": "the materialized view V13's integral: every customer with each of its orders, NULL-padded",
+          "found_by": {"circuit": 1, "descriptor": "view v13"},
+          "count": {"keys": "SELECT COUNT(*) FROM customer LEFT JOIN orders ON c_custkey = o_custkey", "values": null}
         }
       ]
     }
