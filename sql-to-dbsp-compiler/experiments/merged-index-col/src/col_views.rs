@@ -6,7 +6,8 @@
 //! crate::col_transaction::ColQuery), and keeps the queries' sealed readers for the joins. Each
 //! query owns its part of the collection: its readers ([`CollectedReaders`]), its driving deltas
 //! ([`Collection`]), and its partner reads (an `impl ColViews` in the query's module,
-//! [`crate::q3`], [`crate::q12`], [`crate::q4`], [`crate::q10`], [`crate::q18`]).
+//! [`crate::q3`], [`crate::q12`], [`crate::q4`], [`crate::q10`], [`crate::q18`],
+//! [`crate::q22`], [`crate::q13`]).
 //!
 //! The order of a transaction:
 //!
@@ -44,6 +45,7 @@ use crate::{
     col_transaction::{ColQuery, ColTransaction},
     prefix_custkey, prefix_custkey_orderkey,
     q12::Q12Query,
+    q13::Q13Query,
     q18::Q18Query,
     q22::Q22Query,
     q3::ChainQuery,
@@ -65,11 +67,12 @@ pub enum ColView {
     V7,
     V8,
     V22,
+    V13,
 }
 
 impl ColView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [ColView; 9] = [
+    pub const ALL: [ColView; 10] = [
         ColView::V3,
         ColView::V12,
         ColView::V4,
@@ -79,6 +82,7 @@ impl ColView {
         ColView::V7,
         ColView::V8,
         ColView::V22,
+        ColView::V13,
     ];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
@@ -93,6 +97,7 @@ impl ColView {
             ColView::V7 => "V7",
             ColView::V8 => "V8",
             ColView::V22 => "V22",
+            ColView::V13 => "V13",
         }
     }
 
@@ -338,12 +343,17 @@ impl ColViews {
                 .contains(ColView::V22)
                 .then(|| Q22Query::new(&mut shared))
                 .transpose()?;
+            let mut q13 = views
+                .contains(ColView::V13)
+                .then(|| Q13Query::new(&mut shared))
+                .transpose()?;
             let mut queries: Vec<&mut dyn ColQuery> = Vec::new();
             queries.extend(chain.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q12.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q4.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q18.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q22.as_mut().map(|query| query as &mut dyn ColQuery));
+            queries.extend(q13.as_mut().map(|query| query as &mut dyn ColQuery));
             let scanned =
                 self.transaction
                     .scan(pass, &mut queries, &mut shared, &mut deltas.sinks())?;
@@ -354,6 +364,7 @@ impl ColViews {
                 q4,
                 q18,
                 q22,
+                q13,
                 shared,
             )?;
             Ok::<_, String>((readers, deltas.into_driving()?, scanned))

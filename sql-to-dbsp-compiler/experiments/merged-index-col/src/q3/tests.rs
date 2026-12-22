@@ -5,12 +5,12 @@ use std::{
 
 use super::*;
 use crate::narrow::*;
-use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
+use crate::test_support::{run, snap, source, tuples, SourceRow};
 use crate::CustomerOrdersLineitemDefinition;
 use crate::{
     build_batch,
     col_scan::CollectedReaders,
-    col_views::{SessionReads, SourceSnapshot},
+    col_views::{ColView, SessionReads, SourceSnapshot, ViewSet},
     prefix_custkey, prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload, StoredPayload,
@@ -32,7 +32,7 @@ use dbsp::{
 };
 use dbsp::{
     typed_batch::SpineSnapshot,
-    utils::{Tup1, Tup2, Tup3, Tup4},
+    utils::{Tup1, Tup2, Tup3, Tup4, Tup5},
     DBData, OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -107,9 +107,19 @@ fn line_value(
 /// A state whose partner reads check their contract, as the tests and the validation runs do;
 /// the measured driver's state does not.
 fn checked_state() -> ColViews {
-    let state = ColViews::default();
+    let state = ColViews::new(without_v13());
     state.enable_contract_check();
     state
+}
+
+/// Every view but V13, whose sources add requests to the chain's `O⁻` (at the customers of `ΔO`),
+/// so these tests of the chain's own reads and of the scan's counts keep the rows and counts of
+/// the views before V13. V13's own are in `q13::tests`.
+fn without_v13() -> ViewSet {
+    ColView::ALL
+        .into_iter()
+        .filter(|view| *view != ColView::V13)
+        .fold(ViewSet::NONE, |set, view| set.with(view, true))
 }
 
 /// Publishes `old` and `dlt` and collects their groups with the `Seek` pass.
@@ -793,7 +803,7 @@ fn check_readers(
             groups(&customers_of_delta_orders)
         );
         prop_assert_eq!(
-            requests_of(&readers.chain().orders),
+            crate::narrow_readers::chain_orders_requests(readers),
             groups(&customers_of_delta_customers)
         );
         prop_assert_eq!(
@@ -825,14 +835,20 @@ fn check_readers(
                 {
                     Some((
                         Tup1(k.custkey),
-                        Tup4(k.orderkey, p.o_orderdate, p.o_shippriority, p.o_totalprice),
+                        Tup5(
+                            k.orderkey,
+                            p.o_orderdate,
+                            p.o_shippriority,
+                            p.o_totalprice,
+                            p.o_comment.clone(),
+                        ),
                         *weight,
                     ))
                 }
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(tuples(&readers.chain().orders.partner()), wanted(orders));
+        prop_assert_eq!(tuples(&readers.orders_before.partner()), wanted(orders));
 
         // `J⁺`: `J` after, at the nodes of `ΔL`.
         let joined: Vec<_> = joined_rows(&after)

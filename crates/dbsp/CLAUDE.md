@@ -46,8 +46,9 @@ source emits at the flush).
 
 `dyn_left_join_with_snapshot_readers` (`src/operator/dynamic/outer_join.rs`, typed wrapper
 `left_join_flatmap_with_snapshot_readers` in `mono.rs`) is the left-join counterpart of the join
-above, added for V22. It builds `dyn_left_join`'s operators (a saturating `JoinTrace`, a plain
-`JoinTrace`, and the saturation of the right delta) and replaces the three state reads:
+above, added for V22 and used by V13 too. It builds `dyn_left_join`'s operators (a saturating
+`JoinTrace`, a plain `JoinTrace`, and the saturation of the right delta) and replaces the three
+state reads:
 
 - **The other expansion.** Native reads `ΔL ⋈ R⁺ + L⁻ ⋈ ΔR`; this reads `ΔL ⋈ R⁻ + L⁺ ⋈ ΔR`,
   which is equal since `L⁺ = L⁻ + ΔL`. So `R` is read only before the step and `L` only after it.

@@ -149,7 +149,16 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # state above the trie pipeline. Native's plan is a MIN aggregate over Orders by customer and a
 # left join from Customer; the reconstructed circuit counts the orders linearly. The native view
 # circuit changed and the index crate's sources too, so both modes' images are invalid.
-MEASUREMENT_VERSION = 35
+# 36 adds Q13's view `V13` as the tenth view (decided 2026-12-22): every customer with each of its
+# orders (the order's key and comment), NULL-padded, a left join with no aggregate. `views_ms`
+# covers ten views; the shared `O-` becomes a reader of the chain and V13 (its sources are the
+# chain's and V13's, and the orders' column set gains `o_comment`), and `C+` gains V13's source
+# beside the chain's and V22's. V13 builds no reader of its own and reads no table outside COL.
+# Native's plan is one left join of Customer with Orders by customer; the reconstructed circuit
+# reads the other expansion, `ΔC ⋈ O⁻ + C⁺ ⋈ ΔO`. The orders table of the view circuit gained
+# `o_comment`, so the native view circuit changed and the index crate's sources too: both modes'
+# images are invalid.
+MEASUREMENT_VERSION = 36
 # The base files a load reads, in the driver's flag order. Nation, Supplier, Region and Part lie
 # outside COL: a build with V10 needs Nation, one with V5 the first three, V7 Nation and
 # Supplier, V8 all four, and a build with none of them may omit them (`OFF_TRIE_INPUTS`).
