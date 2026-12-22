@@ -56,12 +56,13 @@ The chain's `O⁻` (Orders before, depth 1) and the `O⁺` reader (Orders after,
 
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
-| `C⁺` | Customer, `After`, 1 | The chain (V3, V10, V5, V18, V7, V8): a stream source on `ΔO`. V22: its own stream source on `ΔO`, with the same requests (since 2026-12-21). |
+| `C⁺` | Customer, `After`, 1 | The chain (V3, V10, V5, V18, V7, V8): a stream source on `ΔO`. V22: its own stream source on `ΔO`, with the same requests (since 2026-12-21). V13: `q13::OrderDriving`, a stream source on `ΔO` with the same requests (since 2026-12-22). |
+| `O⁻` | Orders, `Before`, 1 | The chain (V3, V10, V5, V18, V7, V8): a stream source on `ΔC`. V13: `q13::CustomerDriving`, a stream source on `ΔC` with the same requests, and `q13::OrderDriving`, a stream source on `ΔO` (the saturation of its left join), since 2026-12-22. The value is the chain's order columns, with `o_comment` last. |
 | `O⁺` | Orders, `After`, 2 | V12: a stream source on `ΔL` with Q12's σ. V4: a stream source on `ΔL` with the late-line predicate. |
 | `L⁻` | Lineitem, `Before`, 2 | The chain (V3, V10, V5, V18, V7, V8): a hook source (`ΔJ`). V12: a stream source on `ΔO`. |
 | `J⁺` (request side only) | built by the chain's hook | V3, V5, V18 and V8: one stream source on `ΔL`, every line (V8's σ tests the order's date, which no line source sees, so it applies above `ΔW`). V10: a stream source on `ΔL` with V10's σ. V7: a stream source on `ΔL` with V7's σ on `l_shipdate`. |
 
-The chain's `O⁻`, V4's `N⁺` and `D⁻`, V18's `S⁺` and `Q⁻`, and V22's `N⁺` and `D⁻`, have no second consumer.
+V4's `N⁺` and `D⁻`, V18's `S⁺` and `Q⁻`, and V22's `N⁺` and `D⁻`, have no second consumer.
 
 ### V5 shares V3's every-line source
 

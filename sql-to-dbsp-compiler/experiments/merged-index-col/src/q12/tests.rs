@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::narrow::*;
-use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
+use crate::test_support::{run, snap, source, tuples, SourceRow};
 use crate::{
     col_views::{ColView, ColViews, ViewSet},
     prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
@@ -9,7 +9,6 @@ use crate::{
     OrdersByCustkeyOrderkeyKey, OrdersByCustkeyOrderkeyPayload, Payload,
 };
 use dbsp::trace::merged_index::Pass;
-use dbsp::trace::merged_index::{JoinPartner, ReaderDefinition, SealedReader};
 use dbsp::utils::{Tup1, Tup2, Tup5};
 use dbsp::OrdIndexedZSet;
 use feldera_sqllib::{Date, SqlString};
@@ -590,22 +589,6 @@ proptest! {
 
 // ---- One scan for several views ----
 
-/// The nodes and values a reader ended with: its requests and its partner rows.
-type ReaderState<R> = (
-    Vec<Vec<u8>>,
-    Vec<(
-        <R as ReaderDefinition>::Key,
-        <R as ReaderDefinition>::Val,
-        i64,
-    )>,
-);
-
-fn reader_state<R: ReaderDefinition<Class = JoinPartner>>(
-    reader: &SealedReader<R>,
-) -> ReaderState<R> {
-    (requests_of(reader), tuples(&reader.partner()))
-}
-
 /// The shared scan's readers equal each view's separate collection, and the shared scan decodes
 /// each payload of `Old` once for both views.
 #[test]
@@ -688,8 +671,14 @@ fn the_shared_scans_readers_equal_each_views_separate_collection() {
                 )
             );
             assert_eq!(
-                reader_state(&shared.chain().orders),
-                reader_state(&chain_alone.chain().orders)
+                (
+                    crate::narrow_readers::chain_orders_requests(shared),
+                    tuples(&shared.orders_before.partner())
+                ),
+                (
+                    crate::narrow_readers::chain_orders_requests(chain_alone),
+                    tuples(&chain_alone.orders_before.partner())
+                )
             );
             assert_eq!(
                 (
