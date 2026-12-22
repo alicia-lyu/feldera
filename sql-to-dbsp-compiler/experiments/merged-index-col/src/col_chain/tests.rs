@@ -63,6 +63,11 @@ struct ChainOnly {
 
 impl ChainOnly {
     fn new(shared: &mut SharedReaders) -> Self {
+        // The chain's source on `O⁻`, whose requests the scan routes.
+        shared
+            .orders_before
+            .add_source::<crate::q3::OrdersBefore>()
+            .unwrap();
         Self {
             chain: ColumnChain::new().unwrap(),
             customers_source: shared
@@ -80,7 +85,7 @@ impl ColQuery for ChainOnly {
     }
 
     fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
-        self.chain.stored_readers().into_iter().collect()
+        Vec::new()
     }
 
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {

@@ -26,13 +26,14 @@
 //! 3. The driving deltas are built from the decoded entries that the scan has finished with
 //!    ([`crate::col_deltas`]).
 //!
-//! The four partner reads of the delta rules are four readers. Each holds the request prefixes of
-//! its driving delta and keeps only the rows that it requests:
+//! The four partner reads of the delta rules are four readers, two of them shared with other views
+//! ([`crate::col_scan`]). Each holds the request prefixes of its driving delta and keeps only the
+//! rows that it requests:
 //!
 //! | Reader | Requests of | Keeps |
 //! | --- | --- | --- |
-//! | `C⁺` ([`CustomersAfter`], after) | `ΔO` | the customers of `ΔO`, after: `Old`'s row and `ΔC`'s rows |
-//! | `O⁻` ([`OrdersBefore`], before) | `ΔC` | the orders of each customer in `ΔC`, before |
+//! | `C⁺` ([`CustomersAfter`], after, shared with V22 and V13) | `ΔO` | the customers of `ΔO`, after: `Old`'s row and `ΔC`'s rows |
+//! | `O⁻` ([`OrdersBefore`], before, shared with V13) | `ΔC` | the orders of each customer in `ΔC`, before |
 //! | `J⁺` ([`JoinedAfter`], shared) | `ΔL`, through one source for each distinct request (consumers that ask alike share one) | `J`'s rows at the `(custkey, orderkey)` of those lines, after |
 //! | `L⁻` ([`LinesBeforePartner`](crate::col_scan::LinesBeforePartner), shared with V12, before) | `ΔJ`, as requests only | the line items of each order in `ΔJ`, before |
 //!
@@ -57,14 +58,12 @@
 
 use dbsp::{
     circuit::RootCircuit,
-    trace::merged_index::{
-        DeltaReader, Position, SealedReader, SealedSharedReader, SourceId, StoredReader,
-    },
+    trace::merged_index::{DeltaReader, Position, SealedSharedReader, SourceId, StoredReader},
     typed_batch::SpineSnapshot,
-    utils::{Tup1, Tup2, Tup3, Tup4},
+    utils::{Tup1, Tup2, Tup3, Tup4, Tup5},
     DBData, OrdIndexedZSet, OrdZSet, Stream,
 };
-use feldera_sqllib::{Date, SqlDecimal};
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use super::{
     col_chain::{self, ChainColumns, ColumnChain},
@@ -81,11 +80,11 @@ use super::{
 // of a Volcano row.
 
 /// The order's columns after its keys that the chain reads: `(o_orderdate, o_shippriority,
-/// o_totalprice)`.
-pub type ChainOrder = Tup3<Date, i32, SqlDecimal<15, 2>>;
+/// o_totalprice, o_comment)`.
+pub type ChainOrder = Tup4<Date, i32, SqlDecimal<15, 2>, SqlString>;
 /// An order as a row of `O⁻` and of the chain's `ΔO`: `(orderkey, o_orderdate, o_shippriority,
-/// o_totalprice)`.
-pub type ChainOrderRow = Tup4<i64, Date, i32, SqlDecimal<15, 2>>;
+/// o_totalprice, o_comment)`.
+pub type ChainOrderRow = Tup5<i64, Date, i32, SqlDecimal<15, 2>, SqlString>;
 /// A row of `J = O ⋈ C`: the customer's columns, then the order's.
 pub type ChainJoined = Tup2<CustomerColumns, ChainOrder>;
 /// A row of `W = L ⋈ J`: the node `(custkey, orderkey)`, `J`'s row, and the line.
@@ -125,19 +124,20 @@ impl ChainColumns for ChainColumnsCol {
     }
 
     fn order(payload: &OrdersByCustkeyOrderkeyPayload) -> Self::Order {
-        Tup3(
+        Tup4(
             payload.o_orderdate,
             payload.o_shippriority,
             payload.o_totalprice,
+            payload.o_comment.clone(),
         )
     }
 
     fn order_row(orderkey: i64, order: &Self::Order) -> Self::OrderRow {
-        Tup4(orderkey, order.0, order.1, order.2)
+        Tup5(orderkey, order.0, order.1, order.2, order.3.clone())
     }
 
     fn joined(customer: &Self::Customer, order: &Self::Order) -> Self::Joined {
-        Tup2(customer.clone(), *order)
+        Tup2(customer.clone(), order.clone())
     }
 }
 
@@ -331,6 +331,8 @@ pub(crate) struct ChainQuery {
     lines_source: SourceId,
     /// [`CustomersAfter`] on the shared `C⁺`, driven by `ΔO`.
     customers_source: SourceId,
+    /// [`OrdersBefore`] on the shared `O⁻`, driven by `ΔC`.
+    orders_source: SourceId,
 }
 
 impl ChainQuery {
@@ -340,7 +342,7 @@ impl ChainQuery {
     }
 
     /// The chain with a source on `J⁺` for each distinct request of the consumers in `views`, and
-    /// its sources on `shared`'s `C⁺` and `L⁻`.
+    /// its sources on `shared`'s `C⁺`, `O⁻` and `L⁻`.
     pub(crate) fn new(views: ViewSet, shared: &mut SharedReaders) -> Result<Self, String> {
         let mut chain = ColumnChain::new()?;
         let line_sources = built_line_sources(views)
@@ -359,6 +361,7 @@ impl ChainQuery {
             line_sources,
             lines_source: shared.lines_before.add_source::<ChainJoin>()?,
             customers_source: shared.customers_after.add_source::<CustomersAfter>()?,
+            orders_source: shared.orders_before.add_source::<OrdersBefore>()?,
         })
     }
 
@@ -378,7 +381,6 @@ impl ChainQuery {
     pub(crate) fn into_collected(self) -> Result<ChainReaders, String> {
         let readers = self.chain.into_collected()?;
         Ok(ChainReaders {
-            orders: readers.orders,
             joined: readers.joined,
             line_sources: self
                 .line_sources
@@ -387,6 +389,7 @@ impl ChainQuery {
                 .collect(),
             lines_source: self.lines_source,
             customers_source: self.customers_source,
+            orders_source: self.orders_source,
         })
     }
 }
@@ -396,8 +399,9 @@ impl ColQuery for ChainQuery {
         self.chain.capture_readers()
     }
 
+    /// `J⁺` has no stored rows; the chain's sources on the shared readers are routed with them.
     fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
-        self.chain.stored_readers().into_iter().collect()
+        Vec::new()
     }
 
     fn enter_group(&mut self, prefix: &[u8]) -> Result<(), String> {
@@ -421,7 +425,6 @@ impl ColQuery for ChainQuery {
 
 /// The chain's readers of one transaction, sealed by [`ColViews::collect`].
 pub(crate) struct ChainReaders {
-    pub(crate) orders: SealedReader<OrdersBefore>,
     pub(crate) joined: SealedSharedReader<JoinedAfter>,
     /// `J⁺`'s sources with their labels (the views that share each), to read each source's
     /// requests apart.
@@ -430,6 +433,8 @@ pub(crate) struct ChainReaders {
     pub(crate) lines_source: SourceId,
     /// The chain's source on the shared `C⁺`.
     pub(crate) customers_source: SourceId,
+    /// The chain's source on the shared `O⁻`.
+    pub(crate) orders_source: SourceId,
 }
 
 impl ChainReaders {
@@ -447,19 +452,21 @@ impl ChainReaders {
     }
 
     /// What each reader did, reported under the views that share the chain (`label`): the work of
-    /// a shared reader is shared, so it is not split by view. The chain is the one consumer of
-    /// `O⁻` (the shared `C⁺` is reported with the shared readers); `J⁺` also reports what each of its sources did, before the union, under the
-    /// views that share the source (`V3+V5`, `V10`).
+    /// a shared reader is shared, so it is not split by view. The shared `C⁺`, `O⁻` and `L⁻` are
+    /// reported with the shared readers; `J⁺` also reports what each of its sources did, before
+    /// the union, under the views that share the source (`V3+V5`, `V10`).
     pub(crate) fn counts(&self, label: &'static str) -> Vec<NamedReaderCounts> {
         let joined_sources = self
             .line_sources
             .iter()
             .map(|(label, source)| (*label, self.joined.source_counts(*source)))
             .collect();
-        vec![
-            NamedReaderCounts::single(label, "O-", self.orders.counts()),
-            NamedReaderCounts::new(label, "J+", self.joined.counts(), joined_sources),
-        ]
+        vec![NamedReaderCounts::new(
+            label,
+            "J+",
+            self.joined.counts(),
+            joined_sources,
+        )]
     }
 }
 
@@ -480,13 +487,14 @@ impl ColViews {
     }
 
     /// `O⁻`: the orders before the transaction, driven by `ΔC`: every order of each customer of
-    /// `ΔC`.
+    /// `ΔC`. The shared reader also keeps the orders of V13's sources, so the batch may hold more
+    /// customers than `delta`'s.
     pub fn chain_orders_before<V: DBData>(
         &self,
         delta: &SpineSnapshot<OrdIndexedZSet<Tup1<i64>, V>>,
     ) -> Result<SpineSnapshot<OrdersByCustkeyVector>, String> {
         self.transaction.views().partner(
-            |readers| &readers.chain().orders,
+            |readers| &readers.orders_before,
             delta,
             |Tup1(customer)| (prefix_custkey(*customer), format!("customer {customer}")),
             "O⁻",
@@ -533,7 +541,10 @@ pub fn join_orders_customers(
         |custkey, order, customer| {
             Some((
                 Tup2::new(custkey.0, order.0),
-                ChainColumnsCol::joined(customer, &Tup3(order.1, order.2, order.3)),
+                ChainColumnsCol::joined(
+                    customer,
+                    &Tup4(order.1, order.2, order.3, order.4.clone()),
+                ),
             ))
         },
     )

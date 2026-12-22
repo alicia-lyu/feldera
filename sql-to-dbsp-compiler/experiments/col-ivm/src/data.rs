@@ -404,12 +404,12 @@ impl Order {
     }
 
     /// The row of the view circuit's `Orders` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, Q4, Q10, and Q18.
+    /// Q12, Q4, Q10, Q18, and Q13.
     pub fn view_json(&self) -> Value {
         json!({"o_orderkey": self.key, "o_custkey": self.customer_key,
             "o_orderdate": self.date, "o_totalprice": decimal_string(self.total_price_cents),
             "o_orderpriority": self.priority,
-            "o_shippriority": self.ship_priority})
+            "o_shippriority": self.ship_priority, "o_comment": self.comment})
     }
 
     /// Reads a row of the base circuit's `Orders` table, as `json` writes it.
@@ -764,6 +764,7 @@ mod tests {
         assert_eq!(
             names(Order::sample().view_json()),
             [
+                "o_comment",
                 "o_custkey",
                 "o_orderdate",
                 "o_orderkey",
