@@ -105,7 +105,7 @@ Under (A1) and (A2), this computes the view change exactly, and it reads each co
 
 ### The implementation: selective routing
 
-The implementation follows buffered execution's guarantees (each kept old entry is read once, groups no delta touches are passed) but replaces its buffers with requests (decisions of 2026-11-12). It restores selective execution's requests, kept path, and ready pairs inside one touched group, and not its `Visit` ([deferred.md](deferred.md#status-on-2026-11-12-requests-apply-at-routing-skipping-stays-deferred)). One scan serves every query of the COL index. A query (`ColQuery`) contributes its readers, its driving deltas, and its steps at a position (`enter_group`, `visit`), and `ColTransaction::scan` runs the three phases once for all of them. Today the queries are Q3 (`Q3Query`, view `V3`), Q12 (`Q12Query`, view `V12`), and Q4 (`Q4Query`, view `V4`). Q3's customer and order steps are the reusable `ColumnChain`, and the reconstructed circuit builds the pipeline inside the `trie_pipeline` region, which must hold no trace ([pipeline-boundary.md](pipeline-boundary.md)).
+The implementation follows buffered execution's guarantees (each kept old entry is read once, groups no delta touches are passed) but replaces its buffers with requests (decisions of 2026-11-12). It restores selective execution's requests, kept path, and ready pairs inside one touched group, and not its `Visit` ([deferred.md](deferred.md#status-on-2026-11-12-requests-apply-at-routing-skipping-stays-deferred)). One scan serves every query of the COL index. A query (`ColQuery`) contributes its readers, its driving deltas, and its steps at a position (`enter_group`, `visit`), and `ColTransaction::scan` runs the three phases once for all of them. Today the queries are the chain (`ChainQuery`, for `V3`, `V10`, `V5` and `V18`), `Q12Query`, `Q4Query` and `Q18Query`; the walk-through below keeps the first three views, whose figures are the simplest. Q3's customer and order steps are the reusable `ColumnChain`, and the reconstructed circuit builds the pipeline inside the `trie_pipeline` region, which must hold no trace ([pipeline-boundary.md](pipeline-boundary.md)).
 
 ```text
 Phase A  capture(Dlt, readers of all queries)       one pass over Dlt, in folded-key order
@@ -113,10 +113,10 @@ Phase A  capture(Dlt, readers of all queries)       one pass over Dlt, in folded
     touched += group(d.key)
     if some reader drives d.stream, or reads it in the After state:
       decode d's payloads once                       → dlt_decoded
-      for each reader R with DRIVING_DELTA = Stream(d.stream):
-        if R keeps every row, or some row of d passes R.requests_row:
-          R.requests += prefix(d.key, R.REQUEST_DEPTH)       sorted, since Dlt is sorted
-        else: R.entries_filtered += 1
+      for each source S of a reader R, with S.DRIVING_DELTA = Stream(d.stream):
+        if S keeps every row, or some row of d passes S.requests_row:
+          S.requests += prefix(d.key, R.REQUEST_DEPTH)       sorted, since Dlt is sorted
+        else: S.entries_filtered += 1                         S's own count
 
 Phase B  scan: one RunMerge over Old's runs and dlt_decoded      a key that only Dlt holds is a position
   for g in touched:                                  untouched groups are passed, not read
@@ -147,8 +147,8 @@ What the pseudocode adds to the write-up's buffered execution:
 
 - **`Dlt` is a source of the scan.** `RunMerge` merges `Old`'s runs with the decoded entries of `Dlt`, and reports each value tagged by source (`RunMerge::take`), never adding a `Dlt` weight to an `Old` weight. `Position::in_old`, `in_dlt`, and `dlt` show which sources hold the key and `Dlt`'s decoded values, without reading `Old`.
 - **`STATE` replaces the hook's delta loading.** A reader declares `Before` (`Old`'s values) or `After` (`Old`'s and `Dlt`'s, unconsolidated), and `route` gives each keeper its state's values. A query writes no merge of `Old` with a delta (decision of 2026-12-04).
-- **Thirteen readers over four views.** `V3`: `C⁺`, `O⁻`, `J⁺`, `L⁻`. `V12`: `O⁺`, `L⁻`. `V4`: `N⁺`, `D⁻`, `O⁺`. `V10`: `C⁺`, `O⁻`, `J⁺`, `L⁻`, the chain of `V3` with Q10's columns and σ on the line (`q10::`, [merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md#q10-readers-srcq10rs-srcq10)). The `L⁻` of `V3`, `V12` and `V10` are different readers (`q3::LineitemsBefore`, `q12::LineitemsBefore`, `q10::LineitemsBefore`): they request different orders and keep different columns, and a line that several keep is decoded once.
-- **The request filter.** A reader may refuse a driving row in phase A, by `requests_row` ([the request filter](#the-request-filter)). Only Q12's `O⁺` does.
+- **One reader for each read, a source for each consumer.** The walk-through below follows `V3` (`C⁺`, `O⁻`, `J⁺`, `L⁻`), `V12` (`O⁺`, `L⁻`) and `V4` (`N⁺`, `D⁻`, `O⁺`). The scan also serves `V10`, `V5` and `V18`: V10 and V5 are consumers of V3's chain, and V18 is a consumer of the chain and of Q4's per-order aggregate, adding `S⁺` and `Q⁻` ([merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md) is the code map). Reads of one relation in one state at one request depth are one reader, whatever the view: `O⁺` serves `V12` and `V4`, and `L⁻` serves the chain and `V12`, each consumer with its own request list, filter and counts ([view-sharing.md](view-sharing.md#which-reads-share-a-reader)). A line that several consumers keep is decoded once.
+- **The request filter.** A source may refuse a driving row in phase A, by its `requests_row` ([the request filter](#the-request-filter)). Four sources do: `V12`'s and `V4`'s on `O⁺`, `V10`'s on `J⁺`, and `V4`'s on `N⁺`.
 - **One decode per position, whole payload.** See [Decoding once for several readers](#decoding-once-for-several-readers).
 
 Costs:
@@ -162,7 +162,7 @@ Costs:
 
 ### One transaction, end to end (Q3, Q12 and Q4)
 
-The figure follows one transaction through both modes of the Q3 experiment, which maintains three views, `V3`, `V12` and `V4`. Native and reconstructed share the base circuit and the net delta; they differ only in where the views' joins read their partners. In reconstructed mode a COL transaction (`ColTransaction`, `merged-index-col/src/col_transaction.rs`) owns the publication and runs one scan for both queries. Each query (`Q3Query` in `q3.rs`, `Q12Query` in `q12.rs`) contributes its readers, its driving deltas, and its hook, if it has one.
+The figure follows one transaction through both modes of the Q3 experiment, drawn for three of its six views, `V3`, `V12` and `V4` (`V10`, `V5` and `V18` add consumers to the same scan, readers and driving deltas: [view-sharing.md](view-sharing.md)). Native and reconstructed share the base circuit and the net delta; they differ only in where the views' joins read their partners. In reconstructed mode a COL transaction (`ColTransaction`, `merged-index-col/src/col_transaction.rs`) owns the publication and runs one scan for both queries. Each query (`Q3Query` in `q3.rs`, `Q12Query` in `q12.rs`) contributes its readers, its driving deltas, and its hook, if it has one.
 
 ```text
             driver change (RF1/RF2 or a general delta)
@@ -209,7 +209,7 @@ The figure follows one transaction through both modes of the Q3 experiment, whic
            │                       5. ColQuery::finish: Q4 closes its last order
            │                       6. seal readers: V3: C⁺, O⁻, J⁺, L⁻; V12: O⁺, L⁻;
            │                          V4: N⁺, D⁻, O⁺
-           │                                     │ DrivingDeltas, Q12DrivingDeltas, Q4DrivingDeltas
+           │                                     │ DrivingDeltas (one ΔC, ΔO, ΔL for every view)
            │                                     │ → TrieInputs.set
            │                                     ▼
            │                      ┌─────────────────────────────────────┐
@@ -458,7 +458,7 @@ Q12's view `V12 = Orders ⋈ σ(Lineitem)` adds two readers to the same scan, bo
 | `O⁺` (`OrdersAfter`, after) | `ΔL`, the lines that pass σ | the order of each such line, after: `Old`'s row and `Dlt`'s |
 | `L⁻` (`LineitemsBefore`, before) | `ΔO` | the lines of each order in `ΔO`, before, each value starting with `l_linenumber`; every line, whether it passes σ or not |
 
-Q4's view `V4`, the orders that have a late line, has a non-join operator in its plan: an `EXISTS`, which Calcite plans as an aggregate over the late lines (`weigh`, DBSP's incremental `aggregate`, and its output `upsert`) joined to `Orders`. The reconstructed circuit keeps those operators and replaces the traces they read, the aggregate's input integral and the upsert's output integral, by readers ([decisions.md](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator); `merged-index-col/src/q4.rs`). `ΔW` is the change of each order's late-line count, `ΔD = aggregate(ΔW)`, and `ΔV4 = ΔD ⋈ O⁺ + D⁻ ⋈ ΔO`. All three readers are at depth 2:
+Q4's view `V4`, the orders that have a late line, has a non-join operator in its plan: an `EXISTS`, which Calcite plans as an aggregate over the late lines (`weigh`, DBSP's incremental `aggregate`, and its output `upsert`) joined to `Orders`. The reconstructed circuit keeps those operators and replaces the traces they read, the aggregate's input integral and the upsert's output integral, by readers ([decisions.md](decisions.md#2026-12-08-the-index-supplies-the-state-of-the-exists-operator); `merged-index-col/src/q4.rs`). `ΔW` is the change of each order's late-line count, `ΔD = aggregate(ΔW)`, and `ΔV4 = ΔD ⋈ O⁺ + D⁻ ⋈ ΔO`. Its σ (the late test) and its weight are `Q4Aggregate`'s, an instance of `PerNodeAggregate`, which Q18's `SUM` instantiates too ([merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4)). All three readers are at depth 2:
 
 | Reader | Requests of | Keeps (partner rows) |
 | --- | --- | --- |
@@ -468,7 +468,7 @@ Q4's view `V4`, the orders that have a late line, has a non-join operator in its
 
 *The closing hook.* Q3's hook acts at a parent, before its children. A late-line count is known only after an order's last line, so Q4's hook ([decisions.md](decisions.md#2026-12-08-q4s-hook-computes-the-late-line-counts)) opens an order at its position if `N⁺` requests it or `Dlt` has an order row there (`ΔO`), counts the late lines of `Old` (before) and of `Old` plus `Dlt` (after) at each of its lines, and closes it at the next order, at the next group, or in `ColQuery::finish` after the last group, where it pushes `N⁺`'s row and `D⁻`'s. *The aggregate's reads.* The aggregate reads `N⁺` at each key of `ΔW` and `D⁻` at the same keys (the upsert takes back the old value), both under the `requested_slice` read owner; the join then reads `O⁺` at `ΔD`'s keys and `D⁻` at `ΔO`'s. A late-line count that crosses zero is the only change of `V4` that a line makes: the first late line adds the order, and the last one removes it. The cases are fixtures of `q4/tests.rs`: an order that is deleted with late lines (`D⁻ ⋈ ΔO` removes it, since `O⁺` is empty there), moved to another customer (`V4` has no customer, so the change cancels), or that arrives for orphan lines.
 
-Q12 adds no seeks: every group it touches is a group `Dlt` touches. It adds keepers at positions the scan already visits, so where Q3's `L⁻` and Q12's `L⁻` request the same order, its lines are read and decoded once. Both queries' readers report the same counters (requests, entries dropped by the filter, entries kept, values taken), which the driver reports per view.
+Q12 adds no seeks: every group it touches is a group `Dlt` touches. It adds keepers at positions the scan already visits, so where Q3's `L⁻` and Q12's `L⁻` request the same order, its lines are read and decoded once. Every reader reports the same counters (requests, entries kept, values taken), and each source its requests and the entries its filter dropped ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields)).
 
 The three phases are the pseudocode of [the implementation](#the-implementation-selective-routing).
 
@@ -487,12 +487,13 @@ A view whose query has a predicate with no substitution parameter keeps it ([dec
 - **Where it runs.** In the capture, which decodes each payload of `Dlt` once. For a reader that filters, the capture unfolds the entry's key and calls the reader's `unfold_delta` on each of the entry's decoded values (the `-old` and `+new` of one folded key); the entry makes a request if any value passes. A reader that keeps every row costs nothing extra.
 - **What it drops.** Only requests. The driving delta still holds every row, since it is the circuit's input and the circuit applies σ to it (`q12::join_lineitems_orders` filters `ΔL` before the join). The contract check therefore sees the filtered `ΔL`, whose every key was requested.
 - **What it does not gate.** The partner side. σ tests the partner line's own columns, which sit undecoded in `Old`, so `L⁻` keeps every line of a changed order and the circuit's join row function drops the lines that fail σ. The index serves eleven queries with different predicates, so it stores every line; reconstructed decodes all of a changed order's lines to test σ, where native's join trace holds only the lines that passed when they arrived. This is a caveat of a shared index, stated and not worked around.
-- **Counters.** `ReaderCounts::entries_filtered` counts the driving entries whose rows all failed, so a report shows how many requests σ saved.
+- **Counters.** Each source counts its own refusals (`SourceCounts::entries_filtered`: the driving entries whose rows all failed), so a report shows how many requests each view's predicate saved. The fields of a row and of `sources` are defined in [MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#report-fields); sources and their independence are in [view-sharing.md](view-sharing.md#which-reads-share-a-reader).
+- **Where changes go.** A predicate with no substitution parameter adds a filtering source to its view's reader and its name to `FILTERING_SOURCES` in `check_manifest.py`; this section keeps the rule only.
 - **Tests.** `reader::tests::a_request_filter_drops_the_entries_whose_rows_all_fail_it` (a failing entry makes no request, a mixed pair makes one), `q12::tests::a_line_that_fails_the_predicate_makes_no_request_and_a_mixed_order_requests_once`, and `a_node_that_nothing_requested_is_a_broken_contract`.
 
 ### Decoding once for several readers
 
-Several readers can keep the same entry of `Old`: Q3's `L⁻` and Q12's `L⁻` keep the lines of an order that both `ΔJ` and `ΔO` reach. What the code does today (read on 2026-12-07):
+Several readers can keep the same entry of `Old`: the chain's `O⁻` (requested by `ΔC`) and `O⁺` (requested by `ΔL`) both keep an order that both deltas reach. What the code does today (read on 2026-12-07):
 
 - **Once per position, whole.** `route` asks every reader whether it keeps the entry, from the folded key alone. If some do, it reads and decodes `Old`'s payloads once (`Position::decoded`, which caches), and each keeper unfolds the same decoded payloads into its partner batch. The decode produces the whole payload of the placement (all ten columns of a line item), because `decode_payload` has no column set: a line's long strings (`l_shipmode`) are built even for a reader that reads none of them.
 - **Decided 2026-12-07: keep decoding whole payloads.** Decoding only the union of the columns the keepers request is deferred ([deferred.md](deferred.md#decode-only-the-requested-columns)).
@@ -506,7 +507,7 @@ This table refreshes `tab:prototype`.
 
 | Aspect | Prototype today | Write-up |
 | --- | --- | --- |
-| Reads | `C⁺`, `O⁻`, `J⁺`, `L⁻` for `V3`, and `O⁺`, `L⁻` for `V12`, as listed in [merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md); one scan serves both queries | Same, for one query |
+| Reads | The readers of every built view, as listed in [merged-index-col/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/merged-index-col/CLAUDE.md); one scan serves all of them, and a read shared by two views is one reader with a source each | Same, for one query |
 | `V`'s key | `(custkey, orderkey)`; `J` joins on `(custkey)` and keeps `(custkey, orderkey)` (step 4) | `(custkey, orderkey)` |
 | Delta delivery | Each join receives its whole driving delta once, at the transaction's flush; its partner reads are the requested slices (the readers' batches) that one scan filled | Per touched group, from its buffers |
 | Base deltas | `build_deltas` builds `ΔC`, `ΔO`, and `ΔL` once from `Dlt`'s decoded entries (phase C, after the scan) into `DrivingDeltas`, which the driver moves to DBSP's `Input` operator handles; `prepare` completes `Dlt` for general changes | The complete changes of the stored entries, `Dlt`, from index maintenance (A2) |

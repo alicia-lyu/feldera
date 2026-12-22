@@ -136,14 +136,15 @@ dbgen_tables() (
   "${dbgen_dir}/dbgen" -s "${scale}" -T n -f
   "${dbgen_dir}/dbgen" -s "${scale}" -T s -f
   "${dbgen_dir}/dbgen" -s "${scale}" -T r -f
+  "${dbgen_dir}/dbgen" -s "${scale}" -T P -f
   "${dbgen_dir}/dbgen" -s "${scale}" -T o -f
   "${dbgen_dir}/dbgen" -s "${scale}" -U 3
 )
 # Reuse the data only if every table it needs is there: a view that adds a table (V5's Supplier and
-# Region) must not reuse an older set without it.
+# Region, V8's Part) must not reuse an older set without it.
 data_complete() {
   local table
-  for table in customer nation supplier region orders lineitem; do
+  for table in customer nation supplier region part orders lineitem; do
     [[ -s "${data}/dbgen/${table}.tbl" ]] || return 1
   done
   [[ -s "${data}/dbgen/lineitem.tbl.u2" ]]
@@ -163,6 +164,7 @@ else
 fi
 base_files=(--customer "${data}/dbgen/customer.tbl" --nation "${data}/dbgen/nation.tbl"
             --supplier "${data}/dbgen/supplier.tbl" --region "${data}/dbgen/region.tbl"
+            --part "${data}/dbgen/part.tbl"
             --orders "${data}/dbgen/orders.tbl" --lineitem "${data}/dbgen/lineitem.tbl")
 refreshes="${data}/inputs/clustered/refreshes.json"
 budget=(--cache-bytes "${cache_bytes}" --memory-target-bytes "${memory_target_bytes}" --runs 1)

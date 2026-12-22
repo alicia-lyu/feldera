@@ -7,8 +7,8 @@ use crate::{cents, integer, string};
 /// columns of the eleven queries COL serves; user decision of 2026-12-03), so both modes store
 /// the same columns with real values; `base.sql` lists the same columns. Money is a count of
 /// hundredths. The view circuit reads only the columns that `view_json` lists: those of Q3, Q12,
-/// Q4, Q10, and Q5. [`Nation`], [`Supplier`] and [`Region`] lie outside COL: their tables are
-/// `base.sql`'s alone.
+/// Q4, Q10, Q5, Q7, and Q8. [`Nation`], [`Supplier`], [`Region`] and [`Part`] lie outside COL:
+/// their tables are `base.sql`'s alone.
 #[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
 pub struct Customer {
     pub key: i64,
@@ -52,6 +52,22 @@ pub struct Supplier {
 pub struct Region {
     pub key: i64,
     pub name: String,
+    pub comment: String,
+}
+
+/// A row of Part, which Q8's view joins outside the merged index. Like Supplier it may change at
+/// any time: the circuit's second stored `W` supplies the other delta term. Loads in its own
+/// batches after the customers, before any order.
+#[derive(Clone, Debug, Eq, PartialEq, size_of::SizeOf)]
+pub struct Part {
+    pub key: i64,
+    pub name: String,
+    pub manufacturer: String,
+    pub brand: String,
+    pub part_type: String,
+    pub size: i32,
+    pub container: String,
+    pub retail_price_cents: i64,
     pub comment: String,
 }
 
@@ -159,6 +175,7 @@ fn date(value: &str) -> Result<String> {
 
 // A dbgen row has these fields in order, `|`-separated with a trailing `|`:
 //   nation:   nationkey, name, regionkey, comment
+//   part:     partkey, name, mfgr, brand, type, size, container, retailprice, comment
 //   customer: custkey, name, address, nationkey, phone, acctbal, mktsegment, comment
 //   orders:   orderkey, custkey, orderstatus, totalprice, orderdate, orderpriority, clerk,
 //             shippriority, comment
@@ -317,6 +334,52 @@ impl Region {
     }
 }
 
+impl Part {
+    pub fn parse(row: &str) -> Result<Self> {
+        let f = fields(row, 9)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            manufacturer: f[2].to_owned(),
+            brand: f[3].to_owned(),
+            part_type: f[4].to_owned(),
+            size: f[5].parse()?,
+            container: f[6].to_owned(),
+            retail_price_cents: decimal_hundredths(f[7], false)?,
+            comment: f[8].to_owned(),
+        })
+    }
+
+    /// The row of the base circuit's `Part` table (`base.sql`).
+    pub fn json(&self) -> Value {
+        json!({"p_partkey": self.key, "p_name": self.name, "p_mfgr": self.manufacturer,
+            "p_brand": self.brand, "p_type": self.part_type, "p_size": self.size,
+            "p_container": self.container,
+            "p_retailprice": decimal_string(self.retail_price_cents),
+            "p_comment": self.comment})
+    }
+
+    /// The row of the view circuit's `Part` table (`q3.sql`), which has the columns of Q8.
+    pub fn view_json(&self) -> Value {
+        json!({"p_partkey": self.key, "p_type": self.part_type})
+    }
+
+    /// Reads a row of the base circuit's `Part` table, as `json` writes it.
+    pub fn from_json(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "p_partkey")?,
+            name: string(row, "p_name")?,
+            manufacturer: string(row, "p_mfgr")?,
+            brand: string(row, "p_brand")?,
+            part_type: string(row, "p_type")?,
+            size: i32::try_from(integer(row, "p_size")?)?,
+            container: string(row, "p_container")?,
+            retail_price_cents: cents(row, "p_retailprice")?,
+            comment: string(row, "p_comment")?,
+        })
+    }
+}
+
 impl Order {
     pub fn parse(row: &str) -> Result<Self> {
         let f = fields(row, 9)?;
@@ -396,10 +459,10 @@ impl Line {
     }
 
     /// The row of the view circuit's `Lineitem` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, Q4, Q10, Q5, and Q18.
+    /// Q12, Q4, Q10, Q5, Q18, Q7, and Q8.
     pub fn view_json(&self) -> Value {
         json!({"l_orderkey": self.order_key, "l_linenumber": self.number,
-            "l_suppkey": self.supplier_key,
+            "l_partkey": self.part_key, "l_suppkey": self.supplier_key,
             "l_quantity": decimal_string(self.quantity_hundredths),
             "l_extendedprice": decimal_string(self.price_cents),
             "l_discount": decimal_string(self.discount_hundredths),
@@ -471,6 +534,24 @@ impl Supplier {
             phone: "25-989-741-2988".to_owned(),
             balance_cents: 71_156,
             comment: "the quick".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Part {
+    /// Part 155190, which `Line::sample` belongs to (its `part_key`).
+    pub fn sample() -> Self {
+        Self {
+            key: 155_190,
+            name: "blush thistle blue".to_owned(),
+            manufacturer: "Manufacturer#1".to_owned(),
+            brand: "Brand#13".to_owned(),
+            part_type: "STANDARD POLISHED TIN".to_owned(),
+            size: 7,
+            container: "JUMBO PKG".to_owned(),
+            retail_price_cents: 90_100,
+            comment: "even ideas".to_owned(),
         }
     }
 }
@@ -610,6 +691,13 @@ mod tests {
         let region = Region::parse("0|AFRICA|lar deposits|").unwrap();
         assert_eq!(region, Region::sample());
         assert!(Region::parse("0|AFRICA|").is_err());
+        let part = Part::parse(
+            "155190|blush thistle blue|Manufacturer#1|Brand#13|STANDARD POLISHED TIN|7|JUMBO PKG|901.00|even ideas|",
+        )
+        .unwrap();
+        assert_eq!(part, Part::sample());
+        assert!(Part::parse("155190|x|").is_err());
+        assert!(Part::parse("155190|n|m|b|t|big|c|901.00|x|").is_err());
         assert_eq!(delete_order_key("7|").unwrap(), 7);
         assert!(Line::parse("1|2|").is_err());
         assert!(Customer::parse("1|2|").is_err());
@@ -636,10 +724,12 @@ mod tests {
         assert_eq!(Supplier::from_json(&supplier.json()).unwrap(), supplier);
         let region = Region::sample();
         assert_eq!(Region::from_json(&region.json()).unwrap(), region);
+        let part = Part::sample();
+        assert_eq!(Part::from_json(&part.json()).unwrap(), part);
     }
 
     #[test]
-    fn view_json_has_only_the_columns_of_q3_q12_q4_q10_and_q5() {
+    fn view_json_has_only_the_columns_of_the_views() {
         let names = |value: Value| -> Vec<String> {
             let mut names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
             names.sort();
@@ -670,6 +760,7 @@ mod tests {
             names(Region::sample().view_json()),
             ["r_name", "r_regionkey"]
         );
+        assert_eq!(names(Part::sample().view_json()), ["p_partkey", "p_type"]);
         assert_eq!(
             names(Order::sample().view_json()),
             [
@@ -689,6 +780,7 @@ mod tests {
                 "l_extendedprice",
                 "l_linenumber",
                 "l_orderkey",
+                "l_partkey",
                 "l_quantity",
                 "l_receiptdate",
                 "l_returnflag",
@@ -731,7 +823,7 @@ mod tests {
     /// `base.sql` and COL's `schema.sql` list the same three tables and columns, with the same
     /// types and keys (user decision of 2026-12-03: both modes store COL's columns). `schema.sql`
     /// is the source of truth, so a column added there fails this test until `base.sql` follows.
-    /// `base.sql` also has Nation, Supplier and Region, which lie outside COL and so are not in
+    /// `base.sql` also has Nation, Supplier, Region and Part, which lie outside COL and so are not in
     /// `schema.sql`.
     #[test]
     fn base_tables_are_cols_schema() {
@@ -739,12 +831,12 @@ mod tests {
         let col = table_columns(include_str!("../../merged-index-col/schema.sql"));
         assert_eq!(
             base.len(),
-            6,
-            "base.sql defines COL's three tables, then Nation, Supplier and Region"
+            7,
+            "base.sql defines COL's three tables, then Nation, Supplier, Region and Part"
         );
         assert_eq!(base[..3], col);
         let outside_col: Vec<&str> = base[3..].iter().map(|(table, _)| table.as_str()).collect();
-        assert_eq!(outside_col, ["Nation", "Supplier", "Region"]);
+        assert_eq!(outside_col, ["Nation", "Supplier", "Region", "Part"]);
     }
 
     /// Every column `json` writes is a column of `base.sql`, and every column of `base.sql` is
@@ -759,6 +851,7 @@ mod tests {
             ("Nation", Nation::sample().json()),
             ("Supplier", Supplier::sample().json()),
             ("Region", Region::sample().json()),
+            ("Part", Part::sample().json()),
         ];
         for ((table, columns), (name, row)) in base.iter().zip(written) {
             assert_eq!(table, name);

@@ -16,10 +16,10 @@ Usage: python3 trace_inventory.py --mode native|reconstructed --expected expecte
   loaded from (`--tables`): counts only, no view rows are computed by hand;
 - in reconstructed mode, any trace cluster inside the `trie_pipeline` region of the pilot's
   graph, or state outside it that the file does not list (Nation's and Region's integrals,
-  Supplier's trace, and `V5`'s stored `W`, the class `stored_w`). A circuit built before its
-  experiment had a region (MI_P's, until Q16's view) says so with `"trie_pipeline_region": false`
-  in its mode's section; the graph must then have no such region, and every trace of the image is
-  still matched to the file.
+  Supplier's and Part's traces, and the stored `W`s, the class `stored_w`: `W_s`, shared by `V5`,
+  `V7` and `V8`, and `V8`'s `W_p`). A circuit built before its experiment had a region (MI_P's,
+  until Q16's view) says so with `"trie_pipeline_region": false` in its mode's section; the graph
+  must then have no such region, and every trace of the image is still matched to the file.
 
 How an entry finds its trace in the pilot's graph (`--runs`, the `runs/` directory of
 `measure.py --images`): by what writes it, never by its size. When two traces of the graph are
@@ -62,8 +62,8 @@ import image_space
 TRACE_CLUSTERS = {"accumulate_trace", "shard_accumulate_trace", "integrate"}
 INTEGRAL_CLUSTERS = {"accumulate_integrate_trace", "shard_accumulate_integrate_trace"}
 REGION = "trie_pipeline"
-# The region that names V5's one stored `W`; its integral is state above the pipeline, listed as
-# its own class (the driver's `traces_by_region`).
+# The region that names a stored `W` (`V5`'s, `V7`'s and `V8`'s `W_s`, and `V8`'s `W_p`); its
+# integral is state above the pipeline, listed as its own class (the driver's `traces_by_region`).
 STORED_W = "stored_w"
 # The label of the node that holds a trace's spine in a profile graph.
 TRACE_NODE = "Z1 (trace)"
@@ -236,20 +236,23 @@ class GeneratedCircuit:
         if index:
             source = self.describe(index.group(1))
             columns = self.stream_columns(index.group(1))
-            if columns is None and index.group(1) not in self.table_of:
-                # A re-index of a computed stream (a distinct's or a join's output) has no table
-                # columns to name, so it renders as an operator over its source.
+            if columns is None:
+                # Re-keying an operator's output (V22's aggregate, V16's distinct or join), not a
+                # table or a map that only picks a table's fields: its columns are the operator's,
+                # so the description names the operator and stops.
                 return f"{index.group(2)}({source})"
             body = text[index.end():]
             key = re.search(r"Tup\d+::new\(", body)
             value = re.search(r"Tup\d+::new\(", body[key.end():]) if key else None
-            if columns is None or key is None:
+            if key is None:
                 raise ValueError(f"cannot read the closure of {stream}: {text[:200]}")
             key_arguments = self._arguments(body, key.end() - 1)
             if value is not None:
                 value_arguments = self._arguments(body, key.end() + value.end() - 1)
             elif re.search(r"->\s*(Option<\()?\(?Tup1<\w+>,\s*Tup0\b", body):
                 value_arguments = []  # the unit value, built from a static
+            elif re.search(r"\bSTATIC_\w+\.clone\(\)", body):
+                value_arguments = []  # a constant value (V22's `true`), built from a static
             else:
                 raise ValueError(f"cannot read the value of {stream}: {text[:200]}")
             where = "where; " if index.group(2) == "flat_map_index" else ""
