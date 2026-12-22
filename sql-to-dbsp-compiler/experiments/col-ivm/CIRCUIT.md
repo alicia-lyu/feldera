@@ -37,13 +37,13 @@ remain valid for the join regions and `V3`'s integral, and not for the base maps
 
 This note describes the compiler-expanded logical graph and the actual runtime
 graphs captured for the native Q3 baseline. Artifacts and capture logs are stored under the repository’s
-`target/q3-circuit-exports/` directory. They are local-only: `target/` is git-ignored, so the links to them below work only after a local capture. The graph files preserve the node
+`target/q3-circuit-exports/` directory. They are local-only: `target/` is git-ignored, so the paths below name files of a local capture, not links. The graph files preserve the node
 IDs, edges, ports, and clusters emitted by their source graph. The source code
 and runtime operator behavior referenced below explain how to read those
 graphs; they do not reconstruct the topology.
 
-Run [generate.sh](generate.sh) before following local `q3-view-circuit/src/lib.rs` and
-`plan.json` links below. Those compiler outputs, `q3-base-circuit/src/lib.rs`, and both
+Run [generate.sh](generate.sh) to create the local `q3-view-circuit/src/lib.rs` and
+`plan.json` named below. Those compiler outputs, `q3-base-circuit/src/lib.rs`, and both
 `src/stubs.rs` files are Git-ignored; the [driver CLAUDE.md](CLAUDE.md)
 describes their regeneration.
 
@@ -53,10 +53,10 @@ The compiler graph is the existing `DBSPCircuit` after
 `DeltaExpandOperators` and monotonicity analysis, before `InsertLimiters`.
 `MonotoneAnalyzer` exports it when the compiler receives
 `--dump-expanded-circuit DIR`. The local capture is
-[`expanded.svg`](../../../target/q3-circuit-exports/compiler/expanded.svg); its raw source is
-[`expanded.dot`](../../../target/q3-circuit-exports/compiler/expanded.dot), with revision, command,
+`target/q3-circuit-exports/compiler/expanded.svg`; its raw source is
+`target/q3-circuit-exports/compiler/expanded.dot`, with revision, command,
 configuration, and capture stage in
-[`expanded.metadata.txt`](../../../target/q3-circuit-exports/compiler/expanded.metadata.txt). This is the
+`target/q3-circuit-exports/compiler/expanded.metadata.txt`. This is the
 incremental logical graph produced by the compiler; it excludes runtime
 operator internals. In particular, compiler analysis omits Catalog's
 materialization of `V3`, which appears in the runtime graph.
@@ -93,7 +93,7 @@ is separate from historical integration.
 
 Node IDs and original operator names remain intact.
 
-![Compiler-expanded logical graph](../../../target/q3-circuit-exports/compiler/expanded.svg)
+The figure is `target/q3-circuit-exports/compiler/expanded.svg` (local only).
 
 ## Worker policy
 
@@ -153,10 +153,10 @@ and the transaction delta collector `Accumulator` in
 `crates/dbsp/src/operator/dynamic/accumulator.rs`.
 
 The local one-worker capture is
-[`worker-0-styled.svg`](../../../target/q3-circuit-exports/runtime-1/run-1/worker-0-styled.svg). The
+`target/q3-circuit-exports/runtime-1/run-1/worker-0-styled.svg`. The
 two-worker capture is
-[`worker-0-styled.svg`](../../../target/q3-circuit-exports/runtime-2/run-1/worker-0-styled.svg) and
-[`worker-1-styled.svg`](../../../target/q3-circuit-exports/runtime-2/run-1/worker-1-styled.svg). Raw
+`target/q3-circuit-exports/runtime-2/run-1/worker-0-styled.svg` and
+`target/q3-circuit-exports/runtime-2/run-1/worker-1-styled.svg`. Raw
 graphs and the capture manifest are alongside each SVG. The manifest records
 the source revision, command, configuration, run, and capture stage.
 
@@ -175,7 +175,7 @@ customer key, projects their needed fields, and joins the result with Lineitem
 on order key. The logical Lineitem input has `(l_orderkey, l_linenumber)`
 identity (a primary key in the base circuit; the view circuit has no keys) and no
 customer key. It then projects the nine fields of `V3`. These
-are plan nodes 2, 3, 4, 5, 1, 6, 7, and 8 in [plan.json](plan.json). The SQL
+are plan nodes 2, 3, 4, 5, 1, 6, 7, and 8 in `plan.json`. The SQL
 starts with `Customer JOIN Orders`; in the plan generated locally, the first
 join has Orders on the left. Unverified in git: `plan.json` is git-ignored, so
 rerun [generate.sh](generate.sh) and read the plan to confirm the orientation.
