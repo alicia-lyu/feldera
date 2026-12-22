@@ -1439,7 +1439,7 @@ where
         }
     }
 
-    fn with_snapshot_reader(
+    pub(crate) fn with_snapshot_reader(
         mut self,
         reader: Box<dyn Fn(&SpineSnapshot<I::Batch>) -> SpineSnapshot<B>>,
     ) -> Self {

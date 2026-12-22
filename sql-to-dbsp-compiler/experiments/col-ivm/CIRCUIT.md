@@ -37,13 +37,13 @@ remain valid for the join regions and `V3`'s integral, and not for the base maps
 
 This note describes the compiler-expanded logical graph and the actual runtime
 graphs captured for the native Q3 baseline. Artifacts and capture logs are stored under the repository’s
-`target/q3-circuit-exports/` directory. They are local-only: `target/` is git-ignored, so the links to them below work only after a local capture. The graph files preserve the node
+`target/q3-circuit-exports/` directory. They are local-only: `target/` is git-ignored, so the paths below name files of a local capture, not links. The graph files preserve the node
 IDs, edges, ports, and clusters emitted by their source graph. The source code
 and runtime operator behavior referenced below explain how to read those
 graphs; they do not reconstruct the topology.
 
-Run [generate.sh](generate.sh) before following local `q3-view-circuit/src/lib.rs` and
-`plan.json` links below. Those compiler outputs, `q3-base-circuit/src/lib.rs`, and both
+Run [generate.sh](generate.sh) to create the local `q3-view-circuit/src/lib.rs` and
+`plan.json` named below. Those compiler outputs, `q3-base-circuit/src/lib.rs`, and both
 `src/stubs.rs` files are Git-ignored; the [driver CLAUDE.md](CLAUDE.md)
 describes their regeneration.
 
@@ -53,10 +53,10 @@ The compiler graph is the existing `DBSPCircuit` after
 `DeltaExpandOperators` and monotonicity analysis, before `InsertLimiters`.
 `MonotoneAnalyzer` exports it when the compiler receives
 `--dump-expanded-circuit DIR`. The local capture is
-[`expanded.svg`](../../../target/q3-circuit-exports/compiler/expanded.svg); its raw source is
-[`expanded.dot`](../../../target/q3-circuit-exports/compiler/expanded.dot), with revision, command,
+`target/q3-circuit-exports/compiler/expanded.svg`; its raw source is
+`target/q3-circuit-exports/compiler/expanded.dot`, with revision, command,
 configuration, and capture stage in
-[`expanded.metadata.txt`](../../../target/q3-circuit-exports/compiler/expanded.metadata.txt). This is the
+`target/q3-circuit-exports/compiler/expanded.metadata.txt`. This is the
 incremental logical graph produced by the compiler; it excludes runtime
 operator internals. In particular, compiler analysis omits Catalog's
 materialization of `V3`, which appears in the runtime graph.
@@ -93,7 +93,7 @@ is separate from historical integration.
 
 Node IDs and original operator names remain intact.
 
-![Compiler-expanded logical graph](../../../target/q3-circuit-exports/compiler/expanded.svg)
+The figure is `target/q3-circuit-exports/compiler/expanded.svg` (local only).
 
 ## Worker policy
 
@@ -153,10 +153,10 @@ and the transaction delta collector `Accumulator` in
 `crates/dbsp/src/operator/dynamic/accumulator.rs`.
 
 The local one-worker capture is
-[`worker-0-styled.svg`](../../../target/q3-circuit-exports/runtime-1/run-1/worker-0-styled.svg). The
+`target/q3-circuit-exports/runtime-1/run-1/worker-0-styled.svg`. The
 two-worker capture is
-[`worker-0-styled.svg`](../../../target/q3-circuit-exports/runtime-2/run-1/worker-0-styled.svg) and
-[`worker-1-styled.svg`](../../../target/q3-circuit-exports/runtime-2/run-1/worker-1-styled.svg). Raw
+`target/q3-circuit-exports/runtime-2/run-1/worker-0-styled.svg` and
+`target/q3-circuit-exports/runtime-2/run-1/worker-1-styled.svg`. Raw
 graphs and the capture manifest are alongside each SVG. The manifest records
 the source revision, command, configuration, run, and capture stage.
 
@@ -175,7 +175,7 @@ customer key, projects their needed fields, and joins the result with Lineitem
 on order key. The logical Lineitem input has `(l_orderkey, l_linenumber)`
 identity (a primary key in the base circuit; the view circuit has no keys) and no
 customer key. It then projects the nine fields of `V3`. These
-are plan nodes 2, 3, 4, 5, 1, 6, 7, and 8 in [plan.json](plan.json). The SQL
+are plan nodes 2, 3, 4, 5, 1, 6, 7, and 8 in `plan.json`. The SQL
 starts with `Customer JOIN Orders`; in the plan generated locally, the first
 join has Orders on the left. Unverified in git: `plan.json` is git-ignored, so
 rerun [generate.sh](generate.sh) and read the plan to confirm the orientation.
@@ -403,7 +403,17 @@ s15 = s10.join_balanced(s14)   with s10 = Orders.map_index(o_orderkey → (o_ord
 
 The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. The two joins read one integral of `s10`: in the version 28 profile graph one `AccumulateDelayTrace` of it feeds both `JoinTrace` operators, and the image holds one `s10` trace of 15 M rows. So `V4` owns two traces, the aggregate's input integral and `D` (13.75 M rows each at SF 10; sizes in [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28)).
 
-The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
+The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction; [the aggregate's input](#the-per-order-aggregate-reconstructed-v4-and-v18) is a stream of `ΔL`, not stored): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
+
+### The per-order aggregate, reconstructed (V4 and V18)
+
+`V4` and `V18` run one generic circuit, `per_node::aggregate_then_join` (`merged-index-col/src/per_node.rs`), instantiated by a `PerNodeAggregate`: `Q4Aggregate` or `Q18Aggregate`. The definition is the one statement of the aggregate's σ (`FILTERS_CHILDREN`, `takes_part`) and weight (`contribution`) ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4)). What the aggregate reads:
+
+- **Its input is a per-transaction stream, and nothing of it is stored.** `lines_by_node` (`ΔL` keyed by order, the one stream that `V12`, `V4` and `V18` all read) goes through `flat_map_index`, which emits `(order, A::contribution(line))` for each line that takes part (`!A::FILTERS_CHILDREN || A::takes_part(child)`). That stream enters `aggregate_linear_postprocess_with_snapshot_readers` with the weigh `|c| c.clone()`. Q4 emits `(order, 1)` for each late line; Q18 emits `(order, (quantity, 1, 1))` for every line. No record is duplicated: the lines are `ΔL` itself, re-keyed.
+- **The aggregate's state is the readers.** The input integral, after the step, is `N⁺` (Q4) or `S⁺` (Q18); the output integral, before it, is `D⁻` or `Q⁻`. The accumulated total is the weight of the input integral's key-only rows.
+- **`S⁺` has no request filter.** `V18` is `SUM(l_quantity)` per order over every line, so `Q18Aggregate::FILTERS_CHILDREN` is false and `S⁺`'s source runs no filter, by definition and not by a manifest rule. Q18's `> 300` is a `HAVING` on the sum with a substitution parameter, so it belongs to the residual query, with the top 100 ([decision of 2026-12-04](../../../docs/design/merged-index/decisions.md#2026-12-04-a-predicate-without-a-substitution-parameter-stays-in-the-maintained-view)). Q4's late test is a predicate with no parameter, so `N⁺`'s source filters and counts.
+
+Where changes go: a new per-node aggregate (Q21) adds a `PerNodeAggregate` and its view's circuit row function, and this subsection gains a bullet only if its input differs. V22's aggregate is the same machinery at customer depth over `ΔO` ([V22, reconstructed](#v22-reconstructed)).
 
 The TPC-H workbook writes Q4's view as `O ⋉ L`, with two partner reads (`L⁺`, `O⁻`); `V4` follows the native plan above instead. Whether to reconcile them is open ([DECISIONS.md](DECISIONS.md#2026-12-07-q4-is-the-third-view-in-the-program)).
 
@@ -495,9 +505,82 @@ The pipeline is the chain `J = O ⋈ C` that V3, V10 and V5 share, with `J⁺` a
 
 | Step | Operator | Reads from the index |
 | --- | --- | --- |
-| `ΔQ` | `aggregate_linear` over `ΔL` re-keyed by order, one sum projected into both columns | `S⁺` (the input integral, after) and `Q⁻` (the output integral, before) |
+| `ΔQ` | `aggregate_linear` over `ΔL` re-keyed by order, with every line's `(quantity, 1, 1)` ([the aggregate's input](#the-per-order-aggregate-reconstructed-v4-and-v18)), one sum projected into both columns | `S⁺` (the input integral, after) and `Q⁻` (the output integral, before) |
 | `V18 = J ⋈ Q` | `ΔQ ⋈ J⁺ + Q⁻ ⋈ ΔJ` | `J⁺` (the chain's), `Q⁻` |
 
 - **No stored state of its own.** `Q` has no trace: its two integrals are the readers `S⁺` and `Q⁻`, and `J` is the chain's. The view's own integral is the materialized output, as in every view.
 - **One sum, not two.** The reconstructed circuit computes one sum per order and the row function writes it into both `sum_quantity` and `order_quantity`; native computes the two. Each mode runs its own plan ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md)).
-- **Readers** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q18-readers-srcq18rs-srcq18)): `S⁺` (`After`, an `AggregateInput` over key-only rows weighed `(sum, count, count)`) and `Q⁻` (`Before`, a `JoinPartner`; also requested at the orders of `ΔJ`, since `J`'s change moves rows of the view), both at depth 2, built by the hook.
+- **Readers** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q18-readers-srcq18rs-srcq18)): `S⁺` (`After`, an `AggregateInput` over key-only rows weighed `(sum, count, count)`) and `Q⁻` (`Before`, a `JoinPartner`; also requested at the orders of `ΔJ`, since `J`'s change moves rows of the view), both at depth 2, built by the hook. `S⁺` has no request filter ([why](#the-per-order-aggregate-reconstructed-v4-and-v18)).
+
+## V7 and V8, native and reconstructed
+
+`V7` is Q7's view, the lines shipped in 1995 and 1996 with their supplier's and customer's nations, and `V8` is Q8's view, the lines of orders placed in 1995 and 1996 with their part's type, the customer's region and the supplier's nation (measurement version 34, `q3.sql`). Q7's nation pair and Q8's region, part type and supplier nation use substitution parameters, so they move to the residual query with the grouping; each view keeps only the date range (decided 2026-12-21, [DECISIONS.md](DECISIONS.md#2026-12-21-q7-and-q8-are-the-seventh-and-eighth-views)). Both are chain consumers with Supplier above the boundary; V8 also has Part.
+
+### V7 and V8, native
+
+Calcite plans bushy trees. `V7 = (N ⋈ S) ⋈ ((σ_shipdate(L) ⋈ O) ⋈ (N ⋈ C))` and `V8 = ((σ_orderdate(O) ⋈ C) ⋈ (R ⋈ N)) ⋈ ((L ⋈ P) ⋈ (N ⋈ S))`. Each join is `Δa ⋈ b⁺ + a⁻ ⋈ Δb`, so each side of every join keeps a trace of its input:
+
+| View | Joins, innermost first | Traces the view adds |
+| --- | --- | --- |
+| `V7` | `LO = σ_shipdate(L) ⋈ O`, `NC = N ⋈ C`, `LONC = LO ⋈ NC`, `NS = N ⋈ S`, `V7 = NS ⋈ LONC` | `σ(L)` by `l_orderkey`, `LO` by `o_custkey`, `NC` by `c_custkey`, `LONC` by `l_suppkey`, `NS` by `s_suppkey`; Supplier by `s_nationkey` and Customer by `c_nationkey` for a Nation change |
+| `V8` | `OC = σ_orderdate(O) ⋈ C`, `RN = R ⋈ N`, `OCRN = OC ⋈ RN`, `LP = L ⋈ P`, `NS = N ⋈ S`, `LPNS = LP ⋈ NS`, `V8 = OCRN ⋈ LPNS` | `σ(O)` by `o_custkey`, `OC` by `c_nationkey`, `LP` by `l_suppkey`, `OCRN`, `LPNS`, Lineitem by `l_partkey`, Part by `p_partkey` |
+
+- **V7 and V8 share two traces:** `NS = N ⋈ S` and Supplier by `s_nationkey`; V8 also shares `R`, `N` by `n_regionkey` and `RN` with V5. The names, keys and reading terms of every trace are in `expected_traces.json`.
+- **Measured sizes** (SF 0.01, Mac, [the fifth run](MEASUREMENT.md#the-mac-view-check)): V7 adds seven traces, about 0.007 GB, and V8 eight, about 0.024 GB (largest: `LP ⋈ NS` 0.009 GB, `LP` 0.007 GB, Lineitem by `l_partkey` 0.005 GB).
+
+### V7 and V8, reconstructed
+
+The pipeline is the chain. V7's request source on `J⁺` is its own, with σ on `l_shipdate` (`q7::ShippedLines`); V8 names the every-line source, because its σ tests the order's date, which no line source sees, so the circuit applies it to `ΔW` above the chain ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md#the-line-gate-is-the-or-of-the-predicates)). Above the sort boundary ([pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md#the-boundary-join)), in stock DBSP except for the boundary join:
+
+| Step | Operator | Traced reads |
+| --- | --- | --- |
+| `W_s` | `ΔW` re-indexed by `l_suppkey`, the union of V5's, V7's and V8's columns | none; its integral is the one stored `W` (region `stored_w`), shared by the three views |
+| V7: Supplier | `σ_shipdate(ΔW) ⋈ S⁺` and the shared `W_s⁻ ⋈ ΔS`, filtered for V7 | `S⁺`, `W_s⁻` |
+| V7: Nations | `stream_join` with Nation's integral on the customer's nation, then the supplier's | `N⁺` |
+| V8: Supplier | the same join with σ on `o_orderdate`, output re-indexed by `l_partkey` (`W_p`) | `S⁺`, `W_s⁻` |
+| V8: Part | `W_p ⋈ P⁺ + W_p⁻ ⋈ ΔP`, with Part's own trace | `P⁺`, `W_p⁻` (V8's second `stored_w` region) |
+| V8: Nations, Region | `stream_join` with the integrals of Nation (twice) and Region | `N⁺`, `R⁺` |
+
+- **Supplier first.** V8 joins Supplier before Part so that it shares `W_s` with V5 and V7; Part's join then filters nothing more.
+- **State above the boundary** is Supplier's and Part's traces, `W_s` and `W_p` (two `stored_w` regions), and the integrals of Nation and Region. At SF 0.01 the reconstructed run has `W_s` in 5 files (0.007 GB, 60,175 value rows), `W_p` in 2 files (0.002 GB, 18,043 value rows) and Part's trace of 2,000 rows (under 0.001 GB). The row counts of a trace of several files are lower bounds ([DECISIONS.md](DECISIONS.md#2026-12-19-trace-counts-assume-values-may-repeat)).
+- **The guard** covers Nation and Region only. Supplier and Part load in their own batches after the customers and may change at any time; RF1 and RF2 change neither, so `W⁻ ⋈ ΔS` and `W_p⁻ ⋈ ΔP` never fire in measurement, and `general_fixtures` and `random_change` exercise them.
+
+## V22, native and reconstructed
+
+`V22` is Q22's view, the customers with no order: `(c_custkey, c_phone, c_acctbal)` (measurement version 35, `q3.sql`; the country-code filter and the average balance have substitution parameters and are the residual query's, [DECISIONS.md](DECISIONS.md#2026-12-21-q22-is-the-ninth-view)). It is the first `NOT EXISTS`, the first aggregate at customer depth, and the first view that reads no Lineitem.
+
+### V22, native
+
+Calcite plans the `NOT EXISTS` as an aggregate over Orders, then a left join from Customer:
+
+```text
+D   = Orders.map_index(o_custkey → true).aggregate(MIN)        -- custkey → Some(true), one row per customer with an order
+V22 = left_join_flatmap_balanced(Customer.map_index(c_custkey → (c_phone, c_acctbal)), D)
+                                                               -- the row function keeps the rows padded with NULL
+```
+
+The aggregate is DBSP's general `aggregate` (`AggregateIncremental`, then `Upsert`), not `aggregate_linear`, and the join is a left join (`dyn_left_join_balanced`: the two `JoinTrace` operators of an inner join, the first saturated over `D`'s trace, and `D`'s delta saturated by `dyn_saturate`). Each operator's reads:
+
+| Operator | Input (delta) | Trace read: relation, state, read at |
+| --- | --- | --- |
+| `AggregateIncremental` | `ΔO` keyed `custkey → true` | input integral of `O` by custkey (weight = order count), after, at the customers of `ΔO` |
+| `Upsert` | the upserts | output integral `D`, before, at the upserted keys |
+| left join, term 1 (saturated) | `ΔC` | `D`, after (a missing key reads as `None`), at the customers of `ΔC` |
+| left join, term 2 | `ΔD`, saturated | `C`, before, at the customers of `ΔD` |
+
+`map_index` drops `o_orderkey`, so every order of a customer is the same row `(custkey, true)` and the input integral holds one row per customer, weighed by its order count; `MIN` over that constant reads one row per customer, as a count would. The saturation's reads of `D` count as partner reads ([decided 2026-12-21](../../../docs/design/merged-index/decisions.md#2026-12-21-a-left-joins-saturation-reads-count-as-partner-reads)).
+
+### V22, reconstructed
+
+The swap keeps both operators and replaces each trace with a reader. Two choices depart from native's plan (decided 2026-12-21, [DECISIONS.md](DECISIONS.md#2026-12-21-q22-is-the-ninth-view)):
+
+- **A linear `COUNT` instead of `MIN`**, with `D = count > 0`, for reuse of the linear aggregate swap: `per_node::aggregate` at `CustomerLevel` over `ΔO` keyed by customer, each order contributing 1, into `aggregate_linear_postprocess_with_snapshot_readers`. Nothing of the input is stored.
+- **The join's other expansion.** `left_join_flatmap_with_snapshot_readers` (`crates/dbsp`) builds native's two `JoinTrace` operators and native's saturation, but reads `ΔC ⋈ D⁻ + C⁺ ⋈ ΔD`, which equals native's `ΔC ⋈ D⁺ + C⁻ ⋈ ΔD` because `C⁺ = C⁻ + ΔC`. So `D` is read only before and `C` only after.
+
+| Step | Operator | Reads from the index |
+| --- | --- | --- |
+| `ΔD` | `aggregate_linear` over `ΔO` keyed by customer, weight 1 per order | `N⁺` (the input integral, after) and `D⁻` (the output integral, before) |
+| `V22 = C ⟕ D`, padded rows | `ΔC ⋈ D⁻ + C⁺ ⋈ ΔD`, with `D⁻` also saturating `ΔD` | `D⁻`, and `C⁺` (shared with the chain) |
+
+- **Three readers, two new** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q22-readers-srcq22rs-srcq22)): `N⁺` (`OrderCountsAfter`, an `AggregateInput` of key-only rows weighed by the order count), `D⁻` (`OrderingCustomersBefore`, a `JoinPartner`; requested at the customers of `ΔO` and of `ΔC`, one reader for `Upsert`, the join and the saturation), both at depth 1 and built by the hook, and `C⁺`, which becomes a shared reader with a source for the chain and one for V22, both driven by `ΔO`.
+- **No stored state of its own**, and nothing above the trie pipeline. In RF1 and RF2 `ΔC` is empty, so only the term `C⁺ ⋈ ΔD` fires.
