@@ -3,26 +3,31 @@
 //! Views that read the same relation in the same state through the same node make one partner
 //! read, not one each ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)).
 //! The partner side of such a read, the rows it keeps, is shared; the request side is a list of
-//! sources, one for each consumer that is built. COL has two shared reads and the chain's `J⁺`,
+//! sources, one for each consumer that is built. COL has three shared reads and the chain's `J⁺`,
 //! which has only a request side to share:
 //!
 //! | Shared reader | Partner side | Sources (consumer: driving delta) |
 //! | --- | --- | --- |
+//! | `C⁺` ([`CustomersAfter`]) | the customers after the transaction, at depth 1, the chain's customer columns | the chain: `ΔO`; V22: `ΔO` (both [`CustomersAfter`] as a request source) |
 //! | `O⁺` ([`OrdersAfterPartner`]) | the orders after the transaction, at depth 2, `(o_orderdate, o_orderpriority)` | V12: the lines of `ΔL` that pass σ ([`PassingLines`](crate::q12::PassingLines)); V4: its late lines ([`LateLines`](crate::q4::LateLines)) |
 //! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, at depth 2, every column the views read | the chain: `ΔJ`, requested by its hook ([`ChainJoin`]); V12: `ΔO` ([`OrdersDriving`](crate::col_deltas::OrdersDriving)) |
 //!
-//! The chain's `C⁺`, `O⁻` and `J⁺` ([`crate::col_chain`]) and Q4's `N⁺` and `D⁻` ([`crate::q4`])
-//! are hook-built or have one consumer, so they stay with their query.
+//! The chain's `O⁻` and `J⁺` ([`crate::col_chain`]) and the aggregates' `N⁺` and `D⁻`
+//! ([`crate::q4`], [`crate::q22`]) are hook-built or have one consumer, so they stay with their
+//! query.
 //!
-//! [`SharedReaders`] holds the two shared readers for one transaction. Each query that reads one
+//! [`SharedReaders`] holds the three shared readers for one transaction. Each query that reads one
 //! registers its source when it is built ([`crate::q3::ChainQuery`], [`crate::q12::Q12Query`],
-//! [`crate::q4::Q4Query`]), so a reader has exactly the sources of the built views, and a view
+//! [`crate::q4::Q4Query`], [`crate::q22::Q22Query`]), so a reader has exactly the sources of the
+//! built views, and a view
 //! outside the set adds nothing. A further view whose read an existing shared reader serves adds
 //! its source there; a read nobody shares adds a field.
 //!
 //! [`ColViews::collect`] builds the list of queries from the view set and lets
 //! [`ColTransaction::scan`](crate::col_transaction::ColTransaction::scan) run them over the shared
 //! readers; [`CollectedReaders`] is what the scan leaves, sealed for the joins.
+
+use std::{collections::BTreeMap, sync::Mutex};
 
 use dbsp::{
     trace::merged_index::{
@@ -40,7 +45,8 @@ use super::{
     col_views::{order_request, ColView, ColViews, NamedReaderCounts, ViewSet},
     q12::Q12Sources,
     q18::{Q18Query, Q18Readers},
-    q3::{ChainQuery, ChainReaders},
+    q22::{Q22Query, Q22Readers},
+    q3::{ChainQuery, ChainReaders, CustomersAfter},
     q4::{Q4Query, Q4Readers},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
@@ -120,10 +126,12 @@ impl RequestSource for ChainJoin {
 
 // ---- The shared readers of one transaction ----
 
-/// The two readers that more than one view shares, for one transaction. The scan's caller owns
+/// The three readers that more than one view shares, for one transaction. The scan's caller owns
 /// them, and each query registers its request sources when it is built, so a source exists only
 /// for a built view.
 pub struct SharedReaders {
+    /// `C⁺`: the customers after the transaction.
+    pub customers_after: SharedReader<CustomersAfter>,
     /// `O⁺`: the orders after the transaction.
     pub orders_after: SharedReader<OrdersAfterPartner>,
     /// `L⁻`: the lines before the transaction.
@@ -131,17 +139,24 @@ pub struct SharedReaders {
 }
 
 impl SharedReaders {
-    /// Two readers with no source yet.
+    /// Three readers with no source yet.
     pub fn new() -> Result<Self, String> {
         Ok(Self {
+            customers_after: SharedReader::new()?,
             orders_after: SharedReader::new()?,
             lines_before: SharedReader::new()?,
         })
     }
 
-    /// The sources of both readers, which note requests in the capture of `Dlt`.
+    /// The sources of the readers, which note requests in the capture of `Dlt`.
     pub fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
         let mut readers: Vec<&mut dyn DeltaReader<Definition>> = Vec::new();
+        readers.extend(
+            self.customers_after
+                .sources_mut()
+                .iter_mut()
+                .map(|source| source as &mut dyn DeltaReader<Definition>),
+        );
         readers.extend(
             self.orders_after
                 .sources_mut()
@@ -157,9 +172,13 @@ impl SharedReaders {
         readers
     }
 
-    /// Both readers, for the routing: a reader with no source keeps nothing.
-    pub fn stored_readers(&mut self) -> [&mut dyn StoredReader<Definition>; 2] {
-        [&mut self.orders_after, &mut self.lines_before]
+    /// The readers, for the routing: a reader with no source keeps nothing.
+    pub fn stored_readers(&mut self) -> [&mut dyn StoredReader<Definition>; 3] {
+        [
+            &mut self.customers_after,
+            &mut self.orders_after,
+            &mut self.lines_before,
+        ]
     }
 }
 
@@ -173,6 +192,8 @@ pub(crate) struct CollectedReaders {
     q12: Option<Q12Sources>,
     q4: Option<Q4Readers>,
     q18: Option<Q18Readers>,
+    q22: Option<Q22Readers>,
+    pub(crate) customers_after: SealedSharedReader<CustomersAfter>,
     pub(crate) orders_after: SealedSharedReader<OrdersAfterPartner>,
     pub(crate) lines_before: SealedSharedReader<LinesBeforePartner>,
 }
@@ -184,6 +205,7 @@ impl CollectedReaders {
         q12: Option<Q12Sources>,
         q4: Option<Q4Query>,
         q18: Option<Q18Query>,
+        q22: Option<Q22Query>,
         shared: SharedReaders,
     ) -> Result<Self, String> {
         Ok(Self {
@@ -191,6 +213,8 @@ impl CollectedReaders {
             q12,
             q4: q4.map(Q4Query::into_collected).transpose()?,
             q18: q18.map(Q18Query::into_collected).transpose()?,
+            q22: q22.map(Q22Query::into_collected).transpose()?,
+            customers_after: shared.customers_after.into_sealed()?,
             orders_after: shared.orders_after.into_sealed()?,
             lines_before: shared.lines_before.into_sealed()?,
         })
@@ -224,6 +248,13 @@ impl CollectedReaders {
             .expect("Q18's readers exist only if V18 is built")
     }
 
+    /// Q22's readers. As [`chain`](Self::chain), they exist only if V22 is built.
+    pub(crate) fn q22(&self) -> &Q22Readers {
+        self.q22
+            .as_ref()
+            .expect("Q22's readers exist only if V22 is built")
+    }
+
     /// Q12's sources on the shared readers. They exist only if V12 is built.
     #[cfg(test)]
     pub(crate) fn q12(&self) -> &Q12Sources {
@@ -237,11 +268,29 @@ impl CollectedReaders {
     /// is split: each built consumer's own counts, before the union. The chain is one consumer
     /// of `L⁻`, labeled by its built views (`V3+V10+V5`).
     pub(crate) fn counts(&self, views: ViewSet) -> Vec<NamedReaderCounts> {
-        let chain_label = consumers(
-            views,
-            &[ColView::V3, ColView::V10, ColView::V5, ColView::V18],
-        );
+        let chain_label = consumers(views, &CHAIN_VIEWS);
         let mut counts = Vec::new();
+        let mut customers_sources = Vec::new();
+        if let Some(chain) = &self.chain {
+            customers_sources.push((
+                chain_label,
+                self.customers_after.source_counts(chain.customers_source),
+            ));
+        }
+        if let Some(q22) = &self.q22 {
+            customers_sources.push((
+                ColView::V22.name(),
+                self.customers_after.source_counts(q22.customers_source),
+            ));
+        }
+        if !customers_sources.is_empty() {
+            counts.push(NamedReaderCounts::new(
+                consumers(views, &CUSTOMERS_AFTER_VIEWS),
+                "C+",
+                self.customers_after.counts(),
+                customers_sources,
+            ));
+        }
         if let Some(chain) = &self.chain {
             counts.extend(chain.counts(chain_label));
         }
@@ -281,16 +330,7 @@ impl CollectedReaders {
         }
         if !lines_sources.is_empty() {
             counts.push(NamedReaderCounts::new(
-                consumers(
-                    views,
-                    &[
-                        ColView::V3,
-                        ColView::V10,
-                        ColView::V5,
-                        ColView::V18,
-                        ColView::V12,
-                    ],
-                ),
+                consumers(views, &LINES_BEFORE_VIEWS),
                 "L-",
                 self.lines_before.counts(),
                 lines_sources,
@@ -302,85 +342,68 @@ impl CollectedReaders {
         if let Some(q18) = &self.q18 {
             counts.extend(q18.counts());
         }
+        if let Some(q22) = &self.q22 {
+            counts.extend(q22.counts());
+        }
         counts
     }
 }
 
+/// The views that consume the chain `C ⋈ O ⋈ L`: its readers are reported under their names.
+pub(crate) const CHAIN_VIEWS: [ColView; 6] = [
+    ColView::V3,
+    ColView::V10,
+    ColView::V5,
+    ColView::V18,
+    ColView::V7,
+    ColView::V8,
+];
+
+/// The views that read `C⁺`: the chain's consumers and V22.
+pub(crate) const CUSTOMERS_AFTER_VIEWS: [ColView; 7] = [
+    ColView::V3,
+    ColView::V10,
+    ColView::V5,
+    ColView::V18,
+    ColView::V7,
+    ColView::V8,
+    ColView::V22,
+];
+
+/// The views that read `L⁻`: the chain's consumers and V12.
+pub(crate) const LINES_BEFORE_VIEWS: [ColView; 7] = [
+    ColView::V3,
+    ColView::V10,
+    ColView::V5,
+    ColView::V18,
+    ColView::V7,
+    ColView::V8,
+    ColView::V12,
+];
+
 /// The names of the built views among `among`, joined with `+`: `"V12+V4"`. A shared reader is
-/// reported under them.
+/// reported under them. A label is built once for each set of views and kept for the life of the
+/// process (there are at most 2^9), since the reports hold `&'static str`.
 pub(crate) fn consumers(views: ViewSet, among: &[ColView]) -> &'static str {
-    const LABELS: [&str; 64] = [
-        "",
-        "V3",
-        "V12",
-        "V3+V12",
-        "V4",
-        "V3+V4",
-        "V12+V4",
-        "V3+V12+V4",
-        "V10",
-        "V3+V10",
-        "V12+V10",
-        "V3+V12+V10",
-        "V4+V10",
-        "V3+V4+V10",
-        "V12+V4+V10",
-        "V3+V12+V4+V10",
-        "V5",
-        "V3+V5",
-        "V12+V5",
-        "V3+V12+V5",
-        "V4+V5",
-        "V3+V4+V5",
-        "V12+V4+V5",
-        "V3+V12+V4+V5",
-        "V10+V5",
-        "V3+V10+V5",
-        "V12+V10+V5",
-        "V3+V12+V10+V5",
-        "V4+V10+V5",
-        "V3+V4+V10+V5",
-        "V12+V4+V10+V5",
-        "V3+V12+V4+V10+V5",
-        "V18",
-        "V3+V18",
-        "V12+V18",
-        "V3+V12+V18",
-        "V4+V18",
-        "V3+V4+V18",
-        "V12+V4+V18",
-        "V3+V12+V4+V18",
-        "V10+V18",
-        "V3+V10+V18",
-        "V12+V10+V18",
-        "V3+V12+V10+V18",
-        "V4+V10+V18",
-        "V3+V4+V10+V18",
-        "V12+V4+V10+V18",
-        "V3+V12+V4+V10+V18",
-        "V5+V18",
-        "V3+V5+V18",
-        "V12+V5+V18",
-        "V3+V12+V5+V18",
-        "V4+V5+V18",
-        "V3+V4+V5+V18",
-        "V12+V4+V5+V18",
-        "V3+V12+V4+V5+V18",
-        "V10+V5+V18",
-        "V3+V10+V5+V18",
-        "V12+V10+V5+V18",
-        "V3+V12+V10+V5+V18",
-        "V4+V10+V5+V18",
-        "V3+V4+V10+V5+V18",
-        "V12+V4+V10+V5+V18",
-        "V3+V12+V4+V10+V5+V18",
-    ];
-    let mask = ColView::ALL
+    static LABELS: Mutex<BTreeMap<u16, &'static str>> = Mutex::new(BTreeMap::new());
+    let named: Vec<ColView> = ColView::ALL
+        .into_iter()
+        .filter(|view| views.contains(*view) && among.contains(view))
+        .collect();
+    let mask = named
         .iter()
-        .enumerate()
-        .filter(|(_, view)| views.contains(**view) && among.contains(view))
-        .fold(0, |mask, (position, _)| mask | 1 << position);
-    LABELS[mask]
+        .fold(0u16, |mask, view| mask | 1 << *view as u16);
+    let mut labels = LABELS
+        .lock()
+        .expect("the label table is never left poisoned");
+    labels.entry(mask).or_insert_with(|| {
+        let label = named
+            .iter()
+            .map(|view| view.name())
+            .collect::<Vec<_>>()
+            .join("+");
+        Box::leak(label.into_boxed_str())
+    })
 }
 
 // ---- The partner reads of the shared readers ----

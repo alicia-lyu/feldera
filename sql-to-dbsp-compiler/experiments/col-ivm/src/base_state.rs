@@ -15,7 +15,7 @@ use feldera_types::program_schema::SqlIdentifier;
 use serde_json::Value;
 
 #[cfg(test)]
-use crate::data::{Customer, Nation, Region, Supplier};
+use crate::data::{Customer, Nation, Part, Region, Supplier};
 use crate::data::{Line, Order};
 #[cfg(test)]
 use crate::workload::weighted_rows;
@@ -30,6 +30,7 @@ pub(crate) struct BaseState {
     nations: Arc<dyn SerBatchReader>,
     suppliers: Arc<dyn SerBatchReader>,
     regions: Arc<dyn SerBatchReader>,
+    parts: Arc<dyn SerBatchReader>,
 }
 
 impl BaseState {
@@ -51,6 +52,7 @@ impl BaseState {
             nations: snapshot("NATION")?,
             suppliers: snapshot("SUPPLIER")?,
             regions: snapshot("REGION")?,
+            parts: snapshot("PART")?,
         })
     }
 
@@ -63,6 +65,7 @@ impl BaseState {
             &self.nations,
             &self.suppliers,
             &self.regions,
+            &self.parts,
         ]
         .into_iter()
         .flat_map(|reader| reader.batches())
@@ -79,6 +82,7 @@ impl BaseState {
             ("NATION", &self.nations),
             ("SUPPLIER", &self.suppliers),
             ("REGION", &self.regions),
+            ("PART", &self.parts),
         ]
         .into_iter()
         .map(|(name, reader)| (name.to_owned(), batch_storage_evidence(&**reader)))
@@ -112,6 +116,8 @@ impl BaseState {
         suppliers.sort_by_key(|row| row.key);
         let mut regions: Vec<_> = reference.regions.values().cloned().collect();
         regions.sort_by_key(|row| row.key);
+        let mut parts: Vec<_> = reference.parts.values().cloned().collect();
+        parts.sort_by_key(|row| row.key);
         Ok(
             rows(&*self.customers, Customer::from_json, |row| (row.key, 0))? == customers
                 && rows(&*self.orders, Order::from_json, |row| (row.key, 0))? == orders
@@ -120,7 +126,8 @@ impl BaseState {
                 })? == lines
                 && rows(&*self.nations, Nation::from_json, |row| (row.key, 0))? == nations
                 && rows(&*self.suppliers, Supplier::from_json, |row| (row.key, 0))? == suppliers
-                && rows(&*self.regions, Region::from_json, |row| (row.key, 0))? == regions,
+                && rows(&*self.regions, Region::from_json, |row| (row.key, 0))? == regions
+                && rows(&*self.parts, Part::from_json, |row| (row.key, 0))? == parts,
         )
     }
 
@@ -196,6 +203,7 @@ impl BaseState {
             || !change.nations.is_empty()
             || !change.regions.is_empty()
             || !change.suppliers.is_empty()
+            || !change.parts.is_empty()
             || change.orders.iter().any(|(_, insert)| *insert)
             || change.lines.iter().any(|(_, insert)| *insert)
         {

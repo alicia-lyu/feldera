@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::col_scan::{CHAIN_VIEWS, LINES_BEFORE_VIEWS};
 use crate::narrow::*;
 use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
 use crate::{
@@ -819,7 +820,7 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             "Δ{relation} has no rows in the worked transaction"
         );
     }
-    for mask in 1u8..1 << ColView::ALL.len() {
+    for mask in 1u16..1 << ColView::ALL.len() {
         let views = ColView::ALL
             .iter()
             .enumerate()
@@ -828,11 +829,15 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             });
         let (rows, counts) = collect_worked(views);
         for ((relation, rows), (_, whole_rows)) in rows.iter().zip(&whole) {
-            // Only the chain's views, `V3`, `V10`, `V5`, and `V18`, read customers.
-            let read = *relation != "C"
-                || [ColView::V3, ColView::V10, ColView::V5, ColView::V18]
+            // Only the chain's views and V22 read customers, and every view but V22 reads lines.
+            let read = match *relation {
+                "C" => CHAIN_VIEWS
                     .into_iter()
-                    .any(|view| views.contains(view));
+                    .chain([ColView::V22])
+                    .any(|view| views.contains(view)),
+                "L" => views.iter().any(|view| view != ColView::V22),
+                _ => true,
+            };
             if read {
                 assert_eq!(rows, whole_rows, "{views:?}: Δ{relation}");
             } else {
@@ -840,27 +845,21 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
             }
         }
         // Each reader is reported once, under the built views that use it.
-        use crate::col_scan::consumers;
-        let chain = [ColView::V3, ColView::V10, ColView::V5, ColView::V18];
+        use crate::col_scan::{consumers, CUSTOMERS_AFTER_VIEWS};
+        let chain = CHAIN_VIEWS;
         let mut expected: Vec<(&str, &str)> = Vec::new();
+        if chain.into_iter().any(|view| views.contains(view)) || views.contains(ColView::V22) {
+            expected.push((consumers(views, &CUSTOMERS_AFTER_VIEWS), "C+"));
+        }
         if chain.into_iter().any(|view| views.contains(view)) {
             let label = consumers(views, &chain);
-            expected.extend(["C+", "O-", "J+"].map(|reader| (label, reader)));
+            expected.extend(["O-", "J+"].map(|reader| (label, reader)));
         }
         if views.contains(ColView::V12) || views.contains(ColView::V4) {
             expected.push((consumers(views, &[ColView::V12, ColView::V4]), "O+"));
         }
         if views.contains(ColView::V12) || chain.into_iter().any(|view| views.contains(view)) {
-            let label = consumers(
-                views,
-                &[
-                    ColView::V3,
-                    ColView::V10,
-                    ColView::V5,
-                    ColView::V18,
-                    ColView::V12,
-                ],
-            );
+            let label = consumers(views, &LINES_BEFORE_VIEWS);
             expected.push((label, "L-"));
         }
         if views.contains(ColView::V4) {
@@ -868,6 +867,9 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
         }
         if views.contains(ColView::V18) {
             expected.extend([("V18", "S+"), ("V18", "Q-")]);
+        }
+        if views.contains(ColView::V22) {
+            expected.extend([("V22", "N+"), ("V22", "D-")]);
         }
         let actual: Vec<(&str, &str)> = counts
             .iter()
@@ -887,7 +889,7 @@ fn a_shared_reader_reports_each_sources_counts_apart() {
     // `(reader, consumer label)` to the counts of that source, from the first state to report it.
     let mut own: HashMap<(&str, &str), SourceCounts> = HashMap::new();
     let mut some_source_asked = false;
-    for mask in 1u8..1 << ColView::ALL.len() {
+    for mask in 1u16..1 << ColView::ALL.len() {
         let views = ColView::ALL
             .iter()
             .enumerate()
@@ -927,7 +929,7 @@ fn a_shared_reader_reports_each_sources_counts_apart() {
                     row.reader
                 );
             }
-            if matches!(row.reader, "C+" | "O-" | "N+" | "D-" | "S+" | "Q-") {
+            if matches!(row.reader, "O-" | "N+" | "D-" | "S+" | "Q-") {
                 let own_counts = SourceCounts {
                     requests: row.counts.requests,
                     entries_filtered: row.counts.entries_filtered,

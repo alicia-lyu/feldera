@@ -5,7 +5,7 @@ The program is built with a chosen subset of `q3.sql`'s `CREATE MATERIALIZED VIE
 both modes (user decision of 2026-12-14, `docs/design/merged-index/decisions.md`). `q3.sql` is the
 one list: its view names, in file order, are the canonical set and its order. `generate.sh --views`
 writes a copy of `q3.sql` that keeps its tables and only the chosen views, and the Cargo features
-`view-v3`, `view-v12`, `view-v4`, `view-v10`, `view-v5`, `view-v18` of the driver select the same set in the
+`view-v3`, `view-v12`, `view-v4`, `view-v10`, `view-v5`, `view-v18`, `view-v7`, `view-v8`, `view-v22` of the driver select the same set in the
 hand-written circuit. The views are read from `q3.sql`, so a further view is known here once it is
 defined there.
 

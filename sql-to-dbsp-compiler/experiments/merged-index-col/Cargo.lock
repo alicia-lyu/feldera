@@ -2749,10 +2749,14 @@ name = "merged-index-col"
 version = "0.1.0"
 dependencies = [
  "dbsp",
+ "derive_more 1.0.0",
+ "feldera-macros",
+ "feldera-size-of",
  "feldera-sqllib",
  "feldera-storage",
  "feldera-types",
  "proptest",
+ "rkyv",
  "serde",
  "serde_json",
  "tempfile",
