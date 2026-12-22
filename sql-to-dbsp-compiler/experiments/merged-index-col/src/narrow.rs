@@ -540,6 +540,19 @@ pub fn q10_line_to_row(returnflag: &str) -> crate::col_deltas::LineRow {
     )
 }
 
+/// A line of the chain's union columns with its return flag and ship date (days since the Unix
+/// epoch) set, for testing a gate of several predicates.
+pub fn gate_line(returnflag: &str, shipdate_days: i32) -> crate::col_deltas::LineRow {
+    crate::col_deltas::line_row(
+        1,
+        &crate::col_deltas::line_columns(&crate::LineitemByCustkeyOrderkeyLinenumberPayload {
+            l_returnflag: returnflag.into(),
+            l_shipdate: feldera_sqllib::Date::from_days(shipdate_days),
+            ..crate::placeholder::lineitem()
+        }),
+    )
+}
+
 // ---- V12's and V4's reads of the shared readers `O⁺` and `L⁻` ----
 
 pub fn q12_line(line: &crate::col_deltas::LineRow) -> Q12LineValue {

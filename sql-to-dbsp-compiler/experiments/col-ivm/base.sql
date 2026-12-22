@@ -74,3 +74,17 @@ CREATE TABLE Region (
     r_name VARCHAR NOT NULL,
     r_comment VARCHAR NOT NULL
 );
+
+-- Part lies outside COL too. Q8 joins it; Part may change, like Supplier. It carries every dbgen
+-- column.
+CREATE TABLE Part (
+    p_partkey BIGINT NOT NULL PRIMARY KEY,
+    p_name VARCHAR NOT NULL,
+    p_mfgr VARCHAR NOT NULL,
+    p_brand VARCHAR NOT NULL,
+    p_type VARCHAR NOT NULL,
+    p_size INTEGER NOT NULL,
+    p_container VARCHAR NOT NULL,
+    p_retailprice DECIMAL(15, 2) NOT NULL,
+    p_comment VARCHAR NOT NULL
+);
