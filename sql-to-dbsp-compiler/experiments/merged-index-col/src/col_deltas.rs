@@ -9,9 +9,9 @@
 //!
 //! | Delta | Key | Value: the columns of the views that read them |
 //! | --- | --- | --- |
-//! | `ΔC` | `(custkey)` | `c_mktsegment` (V3); `c_name`, `c_address`, `c_phone`, `c_acctbal`, `c_comment` (V10); `c_nationkey` (V10, V5) |
-//! | `ΔO` | `(custkey, orderkey)` | `o_orderdate` (V3, V4, V10); `o_shippriority` (V3); `o_orderpriority` (V12, V4) |
-//! | `ΔL` | `(custkey, orderkey, linenumber)` | `l_extendedprice`, `l_discount` (V3, V10, V5); `l_shipdate` (V3, V12); `l_commitdate`, `l_receiptdate` (V12, V4); `l_shipmode` (V12); `l_returnflag` (V10); `l_suppkey` (V5) |
+//! | `ΔC` | `(custkey)` | `c_mktsegment` (V3); `c_name`, `c_address`, `c_phone`, `c_acctbal`, `c_comment` (V10); `c_nationkey` (V10, V5, V7, V8) |
+//! | `ΔO` | `(custkey, orderkey)` | `o_orderdate` (V3, V4, V10, V8); `o_shippriority` (V3); `o_orderpriority` (V12, V4) |
+//! | `ΔL` | `(custkey, orderkey, linenumber)` | `l_extendedprice`, `l_discount` (V3, V10, V5); `l_shipdate` (V3, V12, V7); `l_commitdate`, `l_receiptdate` (V12, V4); `l_shipmode` (V12); `l_returnflag` (V10); `l_suppkey` (V5, V7, V8); `l_partkey` (V8) |
 //!
 //! The union is static: it does not narrow for a subset of the views, as native's view tables in
 //! `q3.sql` do not.
@@ -23,7 +23,7 @@
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup10, Tup2, Tup3, Tup4, Tup7, Tup9},
+    utils::{Tup1, Tup10, Tup2, Tup3, Tup4, Tup7},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -33,6 +33,13 @@ use crate::{
     LineitemByCustkeyOrderkeyLinenumberPayload, Payload, INDEX_ID_CUSTOMER_BY_CUSTKEY,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
 };
+
+// DBSP's tuples stop at ten columns, and a line row, the line number with the columns below,
+// has eleven since V8 reads `l_partkey`. Declared here as the hand-written circuit declares its
+// `Tup12`; the macro expands to paths in `dbsp` and `rkyv`.
+feldera_macros::declare_tuple! {
+    Tup11<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>
+}
 
 /// The columns of a customer that some view reads: `(c_mktsegment, c_name, c_address,
 /// c_nationkey, c_phone, c_acctbal, c_comment)`.
@@ -46,8 +53,9 @@ pub type OrderColumns = Tup4<Date, i32, SqlString, SqlDecimal<15, 2>>;
 
 /// The columns of a line item below its keys that some view reads: `(l_extendedprice,
 /// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag, l_suppkey,
-/// l_quantity)`. A column a further view adds goes last, so the positions of the others stay.
-pub type LineColumns = Tup9<
+/// l_quantity, l_partkey)`. A column a further view adds goes last, so the positions of the others
+/// stay. DBSP's tuples hold ten columns at most, so a further view's column needs a wider type.
+pub type LineColumns = Tup10<
     SqlDecimal<15, 2>,
     SqlDecimal<4, 2>,
     Date,
@@ -57,11 +65,11 @@ pub type LineColumns = Tup9<
     SqlString,
     i64,
     SqlDecimal<15, 2>,
+    i64,
 >;
-
 /// A line item as the readers of the node `(custkey, orderkey)` hold it: its number first, since
 /// the rows of one node must stay strictly ascending, then [`LineColumns`].
-pub type LineRow = Tup10<
+pub type LineRow = Tup11<
     i32,
     SqlDecimal<15, 2>,
     SqlDecimal<4, 2>,
@@ -72,6 +80,7 @@ pub type LineRow = Tup10<
     SqlString,
     i64,
     SqlDecimal<15, 2>,
+    i64,
 >;
 
 /// `ΔC`, indexed by `custkey`.
@@ -83,7 +92,7 @@ pub type LineDeltaVector = OrdIndexedZSet<Tup3<i64, i64, i32>, LineColumns>;
 
 /// The line item as [`LineRow`] from the key's line number and the columns of `ΔL`.
 pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
-    Tup10(
+    Tup11(
         linenumber,
         columns.0,
         columns.1,
@@ -94,6 +103,7 @@ pub fn line_row(linenumber: i32, columns: &LineColumns) -> LineRow {
         columns.6.clone(),
         columns.7,
         columns.8,
+        columns.9,
     )
 }
 
@@ -112,7 +122,7 @@ pub fn customer_columns(payload: &CustomerByCustkeyPayload) -> CustomerColumns {
 
 /// The [`LineColumns`] of a line item's payload.
 pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> LineColumns {
-    Tup9(
+    Tup10(
         payload.l_extendedprice,
         payload.l_discount,
         payload.l_shipdate,
@@ -122,6 +132,7 @@ pub fn line_columns(payload: &LineitemByCustkeyOrderkeyLinenumberPayload) -> Lin
         payload.l_returnflag.clone(),
         payload.l_suppkey,
         payload.l_quantity,
+        payload.l_partkey,
     )
 }
 

@@ -19,13 +19,23 @@ use crate::{
 };
 use dbsp::trace::WithSnapshot;
 
-/// The chain's collected partner batches, with V3's own columns.
+/// The chain's collected partner batches, with V3's own columns. `C⁺` is shared with V22, whose
+/// source requests the same customers (both are driven by `ΔO`).
 pub(crate) fn q3_customers_partner(
-    readers: &ChainReaders,
+    readers: &CollectedReaders,
 ) -> SpineSnapshot<CustomerByCustkeyVector> {
-    narrow_snapshot(&readers.customers.partner(), |key, value| {
+    narrow_snapshot(&readers.customers_after.partner(), |key, value| {
         (*key, q3_customer(value))
     })
+}
+
+/// The customers the chain's source on the shared `C⁺` requested.
+pub(crate) fn chain_customers_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
+    source_requests(
+        readers
+            .customers_after
+            .requests_of(readers.chain().customers_source),
+    )
 }
 
 pub(crate) fn q3_joined_partner(

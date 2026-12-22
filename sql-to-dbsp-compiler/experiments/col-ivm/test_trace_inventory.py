@@ -51,6 +51,16 @@ let s3: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s1.join_index_balanc
     &s2,
     move |p0: &Tup1<i64>, p1: &Tup1<i64>, p2: &Tup0| -> Option<(Tup1<i64>, Tup0)> { None },
 );
+let s4: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup1<bool>>> = s0.map_index(
+    move |p0: &Tup2<i64, i64>| -> (Tup1<i64>, Tup1<bool>) {
+        (Tup1::new((*p0).1), STATIC_flag.clone())
+    },
+);
+let s5: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Option<Tup1<bool>>>> = s4.map_index(
+    move |p0: (&Tup1<i64>, &Tup1<bool>, )| -> (Tup1<i64>, Option<Tup1<bool>>) {
+        (Tup1::new((*p0.0).0), Some(Tup1::new((*p0.1).0)))
+    },
+);
 }
 """
 
@@ -163,6 +173,13 @@ class TraceInventoryTest(unittest.TestCase):
                          "customer[where; key=c_custkey; value=])")
         self.assertEqual(self.generated.stream_at(9), "s1")
 
+    def test_a_constant_value_built_from_a_static_has_no_columns(self) -> None:
+        self.assertEqual(self.generated.describe("s4"), "customer[key=c_nationkey; value=]")
+
+    def test_a_rekeyed_operator_output_is_named_by_its_operator(self) -> None:
+        self.assertEqual(self.generated.describe("s5"),
+                         "map_index(customer[key=c_nationkey; value=])")
+
     def test_an_input_whose_call_rustfmt_moved_to_the_next_line_is_still_an_input(self) -> None:
         wrapped = LIB_RS.replace(
             "let (s0, handle_s0) = __circuit.add_input_zset::<Tup2<i64, i64>>();",
@@ -173,30 +190,30 @@ class TraceInventoryTest(unittest.TestCase):
         self.assertEqual(generated.describe("s1"), "customer[key=c_nationkey; value=c_custkey]")
 
     def test_an_index_over_a_projection_names_the_projected_columns(self) -> None:
-        projected = LIB_RS.replace("""let s3: Stream""", """let s4: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
+        projected = LIB_RS.replace("""let s3: Stream""", """let s6: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
     move |p0: &Tup2<i64, i64>| -> Tup1<i64> { Tup1::new((*p0).1) },
 );
-let s5: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s4.map_index(
+let s7: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s6.map_index(
     move |p0: &Tup1<i64>| -> (Tup1<i64>, Tup0) { (Tup1::new((*p0).0), STATIC_x.clone()) },
 );
-let s6: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
+let s8: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
     move |p0: &Tup2<i64, i64>| -> Tup1<i64> { Tup1::new(plus((*p0).0, (*p0).1)) },
 );
 let s3: Stream""")
         generated = trace_inventory.GeneratedCircuit(projected)
-        self.assertEqual(generated.stream_columns("s4"), {0: "c_nationkey"})
-        self.assertEqual(generated.describe("s5"), "map(customer)[key=c_nationkey; value=]")
+        self.assertEqual(generated.stream_columns("s6"), {0: "c_nationkey"})
+        self.assertEqual(generated.describe("s7"), "map(customer)[key=c_nationkey; value=]")
         # A map that computes a value is no projection.
-        self.assertIsNone(generated.stream_columns("s6"))
+        self.assertIsNone(generated.stream_columns("s8"))
 
     def test_a_re_index_of_a_computed_stream_renders_as_an_operator(self) -> None:
-        computed = LIB_RS.replace("""let s3: Stream""", """let s4: Stream<RootCircuit, WSet<Tup2<i64, i64>>> = s0.distinct().mark_distinct();
-let s5: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s4.map_index(
+        computed = LIB_RS.replace("""let s3: Stream""", """let s9: Stream<RootCircuit, WSet<Tup2<i64, i64>>> = s0.distinct().mark_distinct();
+let s10: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s9.map_index(
     move |p0: &Tup2<i64, i64>| -> (Tup1<i64>, Tup0) { (Tup1::new((*p0).1), STATIC_x.clone()) },
 );
 let s3: Stream""")
         generated = trace_inventory.GeneratedCircuit(computed)
-        self.assertEqual(generated.describe("s5"), "map_index(distinct(customer))")
+        self.assertEqual(generated.describe("s10"), "map_index(distinct(customer))")
 
     def test_a_trace_is_found_by_its_writer_and_a_view_by_its_catalog_cluster(self) -> None:
         graph_ = self.graphs[1]
