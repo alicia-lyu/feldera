@@ -584,3 +584,40 @@ The swap keeps both operators and replaces each trace with a reader. Two choices
 
 - **Three readers, two new** ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q22-readers-srcq22rs-srcq22)): `N⁺` (`OrderCountsAfter`, an `AggregateInput` of key-only rows weighed by the order count), `D⁻` (`OrderingCustomersBefore`, a `JoinPartner`; requested at the customers of `ΔO` and of `ΔC`, one reader for `Upsert`, the join and the saturation), both at depth 1 and built by the hook, and `C⁺`, which becomes a shared reader with a source for the chain and one for V22, both driven by `ΔO`.
 - **No stored state of its own**, and nothing above the trie pipeline. In RF1 and RF2 `ΔC` is empty, so only the term `C⁺ ⋈ ΔD` fires.
+
+## V13, native and reconstructed
+
+`V13` is Q13's view, every customer with each of its orders, NULL-padded: `(c_custkey, o_orderkey, o_comment)` (measurement version 36, `q3.sql`; Q13's `o_comment NOT LIKE` has substitution parameters and sits on the nullable side, so it moves into the residual count, [DECISIONS.md](DECISIONS.md#2026-12-22-q13-is-the-tenth-view)). It is a left join and nothing else: no aggregate, no `Lineitem`, and no table outside COL.
+
+### V13, native
+
+Calcite plans one left join, from Customer by customer to Orders by customer, with the order's key and comment wrapped in an option:
+
+```text
+V13 = left_join_balanced(Customer.map_index(c_custkey → ()),
+                         Orders.map_index(o_custkey → Some((o_orderkey, o_comment))))
+                                       -- output (c_custkey, Option<o_orderkey>, Option<o_comment>)
+```
+
+The join is `dyn_left_join_balanced`: the two `JoinTrace` operators of an inner join, the first saturated over Orders' trace, and `ΔO` saturated by `dyn_saturate`. Each operator's reads:
+
+| Operator | Input (delta) | Trace read: relation, state, read at |
+| --- | --- | --- |
+| left join, term 1 (saturated) | `ΔC` | `O`, after (a customer with no order reads as `None`), at the customers of `ΔC` |
+| left join, term 2 | `ΔO`, saturated | `C`, before, at the customers of `ΔO` |
+| the saturation | `ΔO` | `O`, before, at the customers of `ΔO` |
+
+The saturation's reads count as partner reads ([decided 2026-12-21](../../../docs/design/merged-index/decisions.md#2026-12-21-a-left-joins-saturation-reads-count-as-partner-reads)).
+
+### V13, reconstructed
+
+The swap keeps the operator and replaces its traces with readers. Its one departure from native's plan is the join's other expansion (decided 2026-12-22, [DECISIONS.md](DECISIONS.md#2026-12-22-q13-is-the-tenth-view)), V22's choice as well: `left_join_flatmap_with_snapshot_readers` reads `ΔC ⋈ O⁻ + C⁺ ⋈ ΔO`, with `ΔO` saturated against `O⁻`, which equals native's `ΔC ⋈ O⁺ + C⁻ ⋈ ΔO` because `C⁺ = C⁻ + ΔC` and `O⁺ = O⁻ + ΔO`. So `O` is read only before and `C` only after, and they are the two readers that the chain's `J = O ⋈ C` already builds.
+
+| Step | Operator | Reads from the index |
+| --- | --- | --- |
+| `V13 = C ⟕ O`, term 1 | `ΔC ⋈ O⁻` | `O⁻` at the customers of `ΔC` (source `q13::CustomerDriving`) |
+| term 2 | `C⁺ ⋈ ΔO` | `C⁺` at the customers of `ΔO` (source `q13::OrderDriving`) |
+| the saturation of `ΔO` | `ΔO` against `O⁻` | `O⁻` at the customers of `ΔO` (source `q13::OrderDriving`) |
+
+- **No reader of its own**: three sources on the two shared readers, `O⁻` (the chain's own until V13 shared it) and `C⁺`, with the `Some` wrap that the left join needs ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q13s-view-srcq13rs-srcq13)).
+- **No stored state of its own**, and nothing above the trie pipeline. In RF1 and RF2 `ΔC` is empty, so only the saturation and term 2 fire.

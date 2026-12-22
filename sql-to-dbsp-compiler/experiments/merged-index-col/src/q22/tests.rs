@@ -13,7 +13,7 @@ use crate::{
     prefix_custkey, CustomerByCustkeyKey, CustomerByCustkeyPayload, Key,
     LineitemByCustkeyOrderkeyLinenumberKey, OrdersByCustkeyOrderkeyKey, Payload,
 };
-use dbsp::utils::{Tup1, Tup2, Tup3, Tup4};
+use dbsp::utils::{Tup1, Tup2, Tup3, Tup5};
 use dbsp::{circuit::CircuitConfig, trace::merged_index::Pass, OutputHandle, Runtime};
 use feldera_sqllib::{SqlDecimal, SqlString};
 use proptest::{prelude::*, test_runner::TestCaseError};
@@ -100,7 +100,7 @@ fn circuit_delta(
             orders.map_index(|(key, columns)| {
                 (
                     Tup1::new(key.0),
-                    Tup4::new(key.1, columns.0, columns.1, columns.3),
+                    Tup5::new(key.1, columns.0, columns.1, columns.3, columns.4.clone()),
                 )
             });
         let view = view_v22(

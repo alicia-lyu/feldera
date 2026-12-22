@@ -1,7 +1,7 @@
 -- View circuit: the same tables without keys, so they compile to Z-set inputs, and the
 -- predicate-free maintained inputs to the residual computations of TPC-H Q3, Q12, Q4, Q10, Q5,
--- Q18, Q7, and Q8. The tables carry the union of the columns of the views over them (Q3's, Q12's,
--- Q4's, Q10's, Q5's, Q18's, Q7's, and Q8's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
+-- Q18, Q7, Q8, Q22, and Q13. The tables carry the union of the columns of the views over them (Q3's,
+-- Q12's, Q4's, Q10's, Q5's, Q18's, Q7's, Q8's, Q22's, and Q13's), not all of COL's. The driver feeds each table the base circuit's net delta (base.sql), with full rows
 -- for deletions.
 CREATE TABLE Customer (
     c_custkey BIGINT NOT NULL,
@@ -20,7 +20,8 @@ CREATE TABLE Orders (
     o_orderdate DATE NOT NULL,
     o_totalprice DECIMAL(15, 2) NOT NULL,
     o_orderpriority VARCHAR NOT NULL,
-    o_shippriority INTEGER NOT NULL
+    o_shippriority INTEGER NOT NULL,
+    o_comment VARCHAR NOT NULL
 );
 
 CREATE TABLE Lineitem (
@@ -189,3 +190,13 @@ CREATE MATERIALIZED VIEW V22 AS
 SELECT c_custkey, c_phone, c_acctbal
 FROM Customer
 WHERE NOT EXISTS (SELECT * FROM Orders WHERE o_custkey = c_custkey);
+
+-- Q13's view: the workbook's left join, every customer with each of its orders, or with NULLs when
+-- it has none. Q13's predicate on `o_comment` (a NOT LIKE with substitution parameters) goes to
+-- the residual count: as a filter above the join it would drop the customers that the join pads
+-- with NULL. Calcite plans one left join of Customer (by `c_custkey`) with Orders (by
+-- `o_custkey`), and no aggregate.
+CREATE MATERIALIZED VIEW V13 AS
+SELECT c_custkey, o_orderkey, o_comment
+FROM Customer
+LEFT JOIN Orders ON c_custkey = o_custkey;

@@ -5,10 +5,10 @@ The commands for running R5 on a Linux machine, in the order they are run. It is
 - **What is measured and why**, which dimensions are decided, and the results: [MEASUREMENT.md](MEASUREMENT.md).
 - **Decisions:** [DECISIONS.md](DECISIONS.md).
 
-**Nine views (measurement version 35; nine from version 35, eight from version 34, six from version 32, five from version 31, four from version 29, three from version 28, two from version 27).** Every run maintains Q3's `V3`, Q12's `V12`, from version 28 Q4's `V4`, from version 29 Q10's `V10`, from version 31 Q5's `V5`, from version 32 Q18's `V18`, from version 34 Q7's `V7` and Q8's `V8`, and from version 35 Q22's `V22` together, in one view circuit and, in merged-index mode, from one scan of COL. There is no runtime switch and no per-query arm: the views are a build-time set, the same in both modes (`measure.py --views`, [MEASUREMENT.md](MEASUREMENT.md#measuring-one-views-cost)), and the default is all nine. Each run therefore measures all the queries of its set:
+**Ten views (measurement version 36; ten from version 36, nine from version 35, eight from version 34, six from version 32, five from version 31, four from version 29, three from version 28, two from version 27).** Every run maintains Q3's `V3`, Q12's `V12`, from version 28 Q4's `V4`, from version 29 Q10's `V10`, from version 31 Q5's `V5`, from version 32 Q18's `V18`, from version 34 Q7's `V7` and Q8's `V8`, from version 35 Q22's `V22`, and from version 36 Q13's `V13` together, in one view circuit and, in merged-index mode, from one scan of COL. There is no runtime switch and no per-query arm: the views are a build-time set, the same in both modes (`measure.py --views`, [MEASUREMENT.md](MEASUREMENT.md#measuring-one-views-cost)), and the default is all ten. Each run therefore measures all the queries of its set:
 - **Time** is one figure for all the views, `views_ms` (it was `q3_ms`); the views run in one transaction, so their time cannot be split.
-- **Reads** of the scan (positions, seeks, run reads) are shared by the views. The per-reader counters, `reader_counts` (version 30 on), are one row per reader, labeled with the views it serves, and only each consumer's own source (`sources`: its `requests` before the union and its `entries_filtered`, from version 33) splits by view ([MEASUREMENT.md](MEASUREMENT.md#the-view-circuit-holds-eight-views)).
-- **Images** of version 34 and earlier are refused: build `images-v35` ([below](#version-35-rebuild-the-images)).
+- **Reads** of the scan (positions, seeks, run reads) are shared by the views. The per-reader counters, `reader_counts` (version 30 on), are one row per reader, labeled with the views it serves, and only each consumer's own source (`sources`: its `requests` before the union and its `entries_filtered`, from version 33) splits by view ([MEASUREMENT.md](MEASUREMENT.md#the-view-circuit-holds-ten-views)).
+- **Images** of version 35 and earlier are refused: build `images-v36` ([below](#version-36-rebuild-the-images)).
 - **Nation** is a base file from version 29: `V10` joins it. Generate `nation.tbl` with dbgen (`-T n`), pass it to the load (`--nation`), and prepare the refreshes from a `--base` directory that has it. From version 31, `supplier.tbl` (`-T s`) and `region.tbl` (`-T r`) too (`--supplier`, `--region`), and from version 34 `part.tbl` (`-T P`, `--part`).
 
 **Markers.**
@@ -19,6 +19,14 @@ The commands for running R5 on a Linux machine, in the order they are run. It is
 - Ubuntu 24.04.5 with the GA kernel 6.8.0;
 - two Xeon Silver 4114 (40 logical cores) and 187 GiB RAM;
 - an Intel SSDSC2BB48 SSD (480 GB) and a Seagate ST1200MM0088 hard disk (1.2 TB), both with 512-byte logical sectors.
+
+## Version 36: rebuild the images
+
+Version 36 adds Q13's view `V13` (decided 2026-12-22, [DECISIONS.md](DECISIONS.md#2026-12-22-q13-is-the-tenth-view)). The native view circuit gained `V13`'s plan and the column `o_comment` in its `Orders` table, and the index crate's and the trie circuit's sources changed (`O⁻` is a shared reader), so every image of version 35 or earlier is invalid; build the whole set as `images-v36` (and `images-v36-uuid`). The measurement-version gate in `measure.py` refuses a report of any other version. Nothing of version 36 has been built for, or measured on, a Linux host; the Mac view check ran on 2026-12-22 ([MEASUREMENT.md](MEASUREMENT.md#the-mac-view-check)).
+
+- **Inputs.** The files of version 35; `V13` reads no file beyond the COL tables, so `OFF_TRIE_INPUTS` and the prepared refreshes are unchanged.
+- **Pass criterion.** The rules of `check_manifest.py`'s module docstring, which `view_check.sh` runs; `V13`'s source on `C+` and its sources on `O-` (reported as one entry, `V13`) must each have requests above 0.
+- **The guard's listing** is unchanged: `V13` keeps no state above the trie pipeline.
 
 ## Version 35: rebuild the images
 
@@ -68,7 +76,7 @@ Version 31 adds Q5's view `V5` as the chain's third consumer (decided 2026-12-15
 - **Reader labels.** `C+`, `O-` and the chain's `L-` consumer are labeled `V3+V10+V5`; `J+`'s sources are `V3+V5` and `V10` (V3 and V5 share the every-line source, so there is no per-view count for them apart).
 - **The excluded traces.** Three native traces are excluded from size comparisons, `R` by `r_regionkey`, `N` by `n_regionkey` and `SL` by `s_nationkey`, beside `Customer` by `c_nationkey`; `trace_inventory.py` resolves all four from the graph (`expected_traces.json`). Confirm the ids on the host.
 
-The steps below are version 30's and 29's, with `images-v35` for the image names.
+The steps below are version 30's and 29's, with `images-v36` for the image names.
 
 ## Version 30: rebuild the images
 
@@ -78,8 +86,8 @@ Version 29 adds Q10's view `V10` (measurement version 29, [DECISIONS.md](DECISIO
 
 1. Pull the branch, and regenerate the native circuits: `./generate.sh` in `col-ivm` (JDK 21; the generated crates are not tracked).
 2. **Nation.** Generate `nation.tbl` beside the other base files (`DSS_PATH=. "$DSS_CONFIG/dbgen" -s 10 -T n -f`, [Generate TPC-H inputs](#generate-tpc-h-inputs)). Prepare the refreshes again from a `--base` directory that has it: `prepare_inputs.py` copies `nation.tbl` into `<out>/base/` and its manifest, and `measure.py --images` refuses refreshes prepared without it (`prepared without nation`). The refreshes themselves are unchanged (they never touch Nation).
-3. Build the image sets as [Build the images](#build-the-images) describes, named `images-v35` and, for uuid order keys, `images-v35-uuid`. `linux/build-images.sh` passes Nation, Supplier, Region and Part. The image time and size are **unmeasured** at version 29: version 28's were about 2.3 h and 62 GB for a set of two, and `V10` adds native traces and widens a shared one, so expect more; record the measured numbers.
-4. **The view set.** The full set is the nine views. One view's cost is the full set against the set without it, each with its own images ([MEASUREMENT.md](MEASUREMENT.md#measuring-one-views-cost)): for `V10`, a second set built with `--views V3,V12,V4` (no `--nation` needed, named for example `images-v35-no-v10`), and the same campaign on each. Decided 2026-12-15: build only the full set (`images-v35`) now; the set without `V10` waits for the cost campaign ([DECISIONS.md](DECISIONS.md#2026-12-14-q10-is-the-fourth-view-the-first-above-a-sort-boundary)).
+3. Build the image sets as [Build the images](#build-the-images) describes, named `images-v36` and, for uuid order keys, `images-v36-uuid`. `linux/build-images.sh` passes Nation, Supplier, Region and Part. The image time and size are **unmeasured** at version 29: version 28's were about 2.3 h and 62 GB for a set of two, and `V10` adds native traces and widens a shared one, so expect more; record the measured numbers.
+4. **The view set.** The full set is the ten views. One view's cost is the full set against the set without it, each with its own images ([MEASUREMENT.md](MEASUREMENT.md#measuring-one-views-cost)): for `V10`, a second set built with `--views V3,V12,V4` (no `--nation` needed, named for example `images-v36-no-v10`), and the same campaign on each. Decided 2026-12-15: build only the full set (`images-v36` at version 36) now; the set without `V10` waits for the cost campaign ([DECISIONS.md](DECISIONS.md#2026-12-14-q10-is-the-fourth-view-the-first-above-a-sort-boundary)).
 5. Run `./verify.sh`; its transcripts have a `V10` object per entry, and the native and merged-index transcripts must still match byte for byte. At versions 29 and 30 the RF1/RF2 transcript is 13 entries, SHA-256 `4e37784fd5279395e6a98877819e76f5d8c4247af80b1b907b37f5f8dd958e43`, and the general one 34 entries, `6b9ab436be0f38071e4d3cefb947f1669b26f072b4f46793b2f1f4f2bf2400ce`; a later revision that changes neither the views nor the fixtures must reproduce them. The `V3`, `V12` and `V4` objects of every entry equal version 28's (RF1/RF2 `5ae88b6e4eb5941f…`, general `66ec872379c6f233…`), row for row. The time of `verify.sh` at version 29 is unmeasured on a Linux host (about 25 min on the 2026-12-14 Mac with a warm build).
 6. **The reader health check, merged-index runs.** The `J+` row's `V10` source has `entries_filtered` above 0 (the `ΔL` lines that `V10` did not return; the every-line source of `V3`, `V5` and `V18` has no filter): the rules are `check_manifest.py`'s docstring, cited under [Pilot command](#pilot-command) ("Every view"). A pilot with that source at 0 means σ is not reaching the gate.
 7. **Which trace to exclude from size comparisons.** `image_space.py --excluded ID` leaves out the native trace that only `C⁺ ← ΔN` reads, `Customer` by `c_nationkey` ([MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)). The Mac view check of 2026-12-14 found it: `0-c1-118` ([MEASUREMENT.md](MEASUREMENT.md#the-mac-view-check)). The id is a node number of the generated circuit, so confirm it on the host instead of finding it: `trace_inventory.py` resolves it from a pilot's `driver.q3.graph.json` and the generated `lib.rs`, never from sizes (`python3 trace_inventory.py --mode native --expected expected_traces.json --image "$R5_OUT/images-v31/native-A" --runs <pilot>/runs --tables "$DBGEN_OUT" --generated q3-view-circuit/src/lib.rs --excluded-out <file>`, after building `layer_blocks`). At SF 10 a trace may have many files, so the inventory's key counts are lower bounds there; a different id means the plan changed.
@@ -102,7 +110,7 @@ The scripts in [`linux/`](linux/) are what ran on the first host, set to the dec
 3. **Toolchain:** about 1 h cold. `cp linux/r5-env.sh.example ~/r5-env.sh` and edit the paths. A fresh agent shell has no `cargo` on `PATH`, so every command starts with `. ~/r5-env.sh`.
 4. **Inputs:** dbgen takes about 10 min (`nation.tbl`, `supplier.tbl`, `region.tbl` and `part.tbl` add little), then `prepare_inputs.py` per transaction size ("Generate TPC-H inputs", "Prepare the workloads").
 5. **The cgroup tree:** `linux/setup-cgroup.sh` (`sudo`). Rerun it after every reboot.
-6. **Images:** `linux/build-images.sh images-v35` (the current version; needs `nation.tbl`, `supplier.tbl`, `region.tbl` and `part.tbl`), about 2.3 h and 62 GB at version 28 (2026-12-09); version 29's time and size are unmeasured. Build the sets one after the other: each load takes a share of `MemAvailable`, so two sets at once oversubscribe the host.
+6. **Images:** `linux/build-images.sh images-v36` (the current version; needs `nation.tbl`, `supplier.tbl`, `region.tbl` and `part.tbl`), about 2.3 h and 62 GB at version 28 (2026-12-09); version 29's time and size are unmeasured. Build the sets one after the other: each load takes a share of `MemAvailable`, so two sets at once oversubscribe the host.
 7. **Arms:** list them in a file like [`linux/arms/memtable-2026-11-20.txt`](linux/arms/memtable-2026-11-20.txt), then run `linux/run-arms.sh "$R5_OUT/<images>" <arms file>`. Three arms with their diagnostics reruns took about 6 h. One pilot alone is `linux/run-pilot.sh clustered 10`, with `R5_IMAGES` set.
 8. **Analysis:**
    - `python3 compare_arms.py <manifest.json>...` gives the view-first tables: latency per phase, reads, index seeks and skips, base, pressure, merges, runs, the memtable and RSS.
@@ -313,7 +321,7 @@ How each active dimension is selected, and whether it needs its own images. The 
 | Repetitions | `--runs` (1 for a pilot, 3 for the campaign) | no |
 
 **Images**, which [Build the images](#build-the-images) describes:
-- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v35` or `images-v35-uuid`, and `images-v35-no-v22` for the set without `V22` (`--views V3,V12,V4,V10,V5,V18,V7,V8`). Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
+- **Naming.** Name each set `$R5_OUT/images-v<version>[-<keys>]`, for example `images-v36` or `images-v36-uuid`, and `images-v36-no-v13` for the set without `V13` (`--views V3,V12,V4,V10,V5,V18,V7,V8,V22`). Version 18 and earlier sets named the prefix-filter arm `-pf`; every set now has it.
 - **When to rebuild.** A campaign refuses an image whose sources changed (`IMAGE_SOURCE_PATHS` in `measure.py`), so a measurement version that touches them needs new sets.
 
 **Decided settings** apply to every run and are not options here: prefix truncation, value-header elision and the index prefix filter on (`measure.py` always passes them to the driver), the seek pass (the driver has no other), compaction memory as the pool, no setup compaction, base eviction, and storage-resident filters ([MEASUREMENT.md](MEASUREMENT.md#decided)).
@@ -326,7 +334,7 @@ Loading is not measured. It runs once per image set, with no cgroup limit and no
 
 ```bash
 # in sql-to-dbsp-compiler/experiments/col-ivm; a new directory on the SSD
-python3 measure.py --build-images "$R5_OUT/images-v35" \
+python3 measure.py --build-images "$R5_OUT/images-v36" \
   --customer "$DBGEN_OUT/customer.tbl" --nation "$DBGEN_OUT/nation.tbl" \
   --supplier "$DBGEN_OUT/supplier.tbl" --region "$DBGEN_OUT/region.tbl" \
   --part "$DBGEN_OUT/part.tbl" \
@@ -354,8 +362,8 @@ To break an image set's size down by trace, as [MEASUREMENT.md](MEASUREMENT.md#d
 
 ```bash
 cargo +1.96.1 build --release --offline --locked --bin layer_blocks
-python3 image_space.py --runs "$R5_OUT/pilot-A-seek-clustered-k10-v35-t512-c512/runs" \
-  "$R5_OUT/images-v35/native-A" "$R5_OUT/images-v35/merged-index-A"
+python3 image_space.py --runs "$R5_OUT/pilot-A-seek-clustered-k10-v36-t512-c512/runs" \
+  "$R5_OUT/images-v36/native-A" "$R5_OUT/images-v36/merged-index-A"
 ```
 
 It writes nothing, so it can run beside a pilot. It took 1.3 s for `native-A` and 1.5 s for `merged-index-A` at version 28 (2026-12-10), each about 31 GB. On `images-v28` it reproduces [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28)'s measured columns, 6.814 GB of native operator traces and 6.786 GB of merged index.
@@ -415,7 +423,7 @@ By hand: run from `sql-to-dbsp-compiler/experiments/col-ivm`, inside the cgroup 
 
 ```bash
 python3 measure.py \
-  --images "$R5_OUT/images-v35" \
+  --images "$R5_OUT/images-v36" \
   --refresh-list "$R5_INPUTS/k10/clustered/refreshes.json" \
   --report "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/manifest.json" \
   --storage-path "$R5_OUT/pilot-A-seek-clustered-k10-<tag>/runs" \
@@ -428,7 +436,7 @@ python3 measure.py \
   --device-label ssd
 ```
 
-- **`<tag>`** names the arm, for example `v35-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
+- **`<tag>`** names the arm, for example `v36-t512-c512` for version, target and cache. Add `-m64` for `--memtable-mib 64`, or `-diag` for a `--diagnostics` rerun.
 - **`--images`:** the image set of the arm. It must have been built by `measure.py --build-images` at a version that has the prefix filter (17 or later, built with `--index-prefix-filter`); the driver refuses an image with other storage settings.
 - **`--refresh-list`:** the dimension's inputs, `k<K>/<workload>` or `<keys>-k<K>/<workload>`.
 - **`--total-memory-bytes`:** a 1 GiB `memory.max`, with no swap. Use 2 GiB with `--diagnostics`, whose logs are held in memory (a 1 GiB diagnostics run was OOM-killed).
@@ -452,12 +460,12 @@ python3 measure.py \
 - **`sequence.cgroup`.** It is not `null`. If `peak.window_peak_supported` is false, which it always is on 6.8, use `max_sampled_memory_current_bytes`, a lower bound.
 - **Input eviction.** `inputs_evicted.evicted` is true.
 - **Pressure, two ways.** `refreshes[].memory_pressure` is DBSP's level, and `cgroup.delta` (`pgscan`, `pgsteal`, `workingset_refault_*`, `memory.events max`) is the kernel's. Report them apart.
-- **The version and fallbacks.** `measurement_version` is 35, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
+- **The version and fallbacks.** `measurement_version` is 36, and the `layout_fallbacks` of `front_coding` and `value_header_elision` are 0. The runner gates on both.
 - **The arm.** `configuration.index_prefix_filter` is on, and `configuration.memtable_mib`, `memory_model`, `compaction_memory` and `compaction_jobs` are as asked. The runner checks this too.
 - **The phases.** `delta_ms`, `views_ms` (all the views), `ivm_ms` and `base_ms`, with their `transaction_latency` percentiles.
-- **Every view, merged-index runs.** `refreshes[].reader_counts` and `sequence.reader_counts` (version 30; the shape of version 33) are one row per reader, labeled with the built views it serves (`consumers`: `V3+V10+V5+V18` for the chain's `C+` and `O-`, `V3+V5+V18` and `V10` for `J+`'s two line sources, `V12+V4` for `O+`, `V3+V12+V10+V5+V18` for `L-`, `V4` for `N+` and `D-`, `V18` for `S+` and `Q-`), with `requests` (the union of the sources), `keys_kept` and `values_taken`, which are shared work and are never divided among views, and `sources`, each consumer's own `requests` before the union and its `entries_filtered`. A row has no `entries_filtered` of its own: it is the sum of its sources'. `check_manifest.py` reads these rows (`view_check.sh` runs it); read them yourself too:
+- **Every view, merged-index runs.** `refreshes[].reader_counts` and `sequence.reader_counts` (version 30; the shape of version 33 on) are one row per reader, labeled with the built views it serves (`consumers`; the labels of the full set are in `check_manifest.py`'s module docstring), with `requests` (the union of the sources), `keys_kept` and `values_taken`, which are shared work and are never divided among views, and `sources`, each consumer's own `requests` before the union and its `entries_filtered`. A row has no `entries_filtered` of its own: it is the sum of its sources'. `check_manifest.py` reads these rows (`view_check.sh` runs it); read them yourself too:
   - **The rules.** `check_manifest.py`'s module docstring is the one home of the pass rules (which sources must filter, which readers must take requests, how a row's counts relate to its sources'); it exits 1 on a violation, and the rules are not restated here. That a source's filter cannot hide another's, and that `D-` and `Q-` request at least as many as `N+` and `S+`, follow from the code and are tested there, so they are not read from a report.
-  - **What else to expect.** `C+`, `O-`, `L-`, `D-`, `S+` and `Q-` have no request filter, so their `entries_filtered` is 0 by construction. RF1 and RF2 change no customer, so `O-` requests nothing; `C+` requests each changed order's customer, and `L-`'s chain source each changed order's node (`ΔJ` has a row where `ΔO` meets its customer).
+  - **What else to expect.** `C+`, `O-`, `L-`, `D-`, `S+` and `Q-` have no request filter, so their `entries_filtered` is 0 by construction. RF1 and RF2 change no customer, so only `V13`'s `ΔO`-driven source (`q13::OrderDriving`) makes `O-` request, at each changed order's customer; `C+` requests each changed order's customer, and `L-`'s chain source each changed order's node (`ΔJ` has a row where `ΔO` meets its customer).
   - **Elsewhere.** `compare_arms.py` prints the rows per phase, per transaction; `summarize.py` does not. One view's cost still comes from the build-time view set, not from these rows.
 - **Reads and spines.**
   - the run reads per owner;
@@ -507,7 +515,7 @@ python3 summarize.py "$R5_OUT"/campaign-*/manifest.json --out "$R5_OUT/summary"
   - `manifest.revision`;
   - `git_status_short`, which must be empty: don't edit the checkout during a campaign, and use a separate worktree for edits;
   - `measurement_version`, `storage_device`, and the arm's `configuration`.
-- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized. Say that `views_ms` covers `V3`, `V12`, `V4` and `V10` together (or the build's set: `configuration.views`).
+- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized. Say that `views_ms` covers all the build's views together (`configuration.views`).
 - **Per reader.** The `reader_counts` rows, labeled with the views each reader serves, merged-index runs only; native has no reader counters.
 - **Reads, writes and spines.** The run reads as `summarize.py` prints them (shared by all the views), `block_expansions`, the per-phase and spine tables of `compare_arms.py`, and for diagnostics runs the `spill_kinds.py` table.
 - **Pressure** per refresh, in both modes.
@@ -522,7 +530,7 @@ Then record the results in a dated section of [MEASUREMENT.md](MEASUREMENT.md) a
 - **`memory.peak`, `memory.events` and `io.stat` are read once, after the run exits.** They cover the whole refresh process: eviction, restore, republish, warm-up and the refreshes. Loading ran elsewhere. `/proc/self/io` is per interval but process-wide.
 - **DBSP's pressure follows process RSS only**, while `memory.max` also charges page cache ([two pressure signals](MEASUREMENT.md#two-pressure-signals)). In every pilot so far DBSP's target bound (`critical`) and the kernel's limit did not (`memory.events max` 0).
 - **The jemalloc allocator** and its `malloc_conf` (`prof:true,prof_active:true,lg_prof_sample:19`) are defined once, in `src/main.rs`. Whether the symbol takes effect from the driver on Linux is unverified.
-- **The campaign runs one COL scan for all the views:** Q3's routing hook (`Q3Query` in `merged-index-col/src/q3.rs`; before measurement version 26, `Routing::hook`), Q12's two readers (`merged-index-col/src/q12.rs`), which have no hook, from version 28, Q4's three readers and its closing hook (`merged-index-col/src/q4.rs`), and, from version 29, Q10's four readers (`merged-index-col/src/q10.rs`, the chain `C ⋈ O ⋈ L` of `col_chain.rs` with σ on the line). Reader or scan changes must not land on a campaign's revision while it runs.
+- **The campaign runs one COL scan for all the views** (the queries and their readers are in [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md)). Reader or scan changes must not land on a campaign's revision while it runs.
 - **No per-view time or read split in one build.** `views_ms` and the run reads cover all the views of the build (the full set, unless `measure.py --views` built fewer; one view's cost is the full set against the set without it, [MEASUREMENT.md](MEASUREMENT.md#measuring-one-views-cost)); results of version 26 and earlier measured `V3` alone, and version 27's measured `V3` and `V12`, and version 28's measured three, so none compares directly with version 30's (version 29's reader counts also differ by design: the readers are shared since version 30).
 - **Q12's line-item partners are decoded before its predicate is tested.** The index keeps every line, so `V12`'s `L⁻` decodes all of a changed order's lines, while native's trace for `V12` holds only the lines that pass. This is a caveat of the index, not a fault of the run ([DECISIONS.md](DECISIONS.md#2026-12-04-q12-is-a-second-view-in-q3s-program-structure-fixed-2026-12-07)).
 - **A seek expands at most one encoded block, in full, on a cache miss**, and the cache holds the expanded bytes ([storage-layout.md](../../../docs/design/merged-index/storage-layout.md#prefix-truncation-on-the-read-path)).

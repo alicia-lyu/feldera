@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::col_views::{ColView, ViewSet};
 use crate::narrow::*;
-use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
+use crate::test_support::{run, snap, source, tuples, SourceRow};
 use crate::{
     col_views::ColViews, prefix_custkey_orderkey, CustomerByCustkeyKey, CustomerByCustkeyPayload,
     Key, LineitemByCustkeyOrderkeyLinenumberKey, LineitemByCustkeyOrderkeyLinenumberPayload,
@@ -285,13 +285,13 @@ fn a_worked_transaction_gates_j_plus_by_the_returnflag_and_reads_l_minus_at_delt
         // so `L⁻` reads its lines. No `ΔO` exists, so `C⁺` requests nothing.
         assert!(crate::narrow_readers::chain_customers_requests(readers).is_empty());
         assert_eq!(
-            requests_of(&readers.chain().orders),
+            crate::narrow_readers::chain_orders_requests(readers),
             vec![crate::prefix_custkey(2)]
         );
         assert_eq!(chain_lines_requests(readers), nodes(&[(2, 20)]));
         assert_eq!(
             tuples(&narrow_snapshot(
-                &readers.chain().orders.partner(),
+                &readers.orders_before.partner(),
                 |key, value| (*key, Tup2(value.0, value.1))
             )),
             vec![(Tup1(2), Tup2(20, Date::from_days(200)), 1)]
