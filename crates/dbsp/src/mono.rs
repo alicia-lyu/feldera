@@ -22,13 +22,13 @@
 //! This API is enabled by the `backend-mode` feature, which also disables the matching polymorphic
 //! API in `crate::operators`. Enabling this feature should be transparent for most client code.
 
-use std::mem::take;
+use std::{any::Any, cell::RefCell, mem::take};
 
 use crate::{
     DBData, DBWeight, DynZWeight, NestedCircuit, OrdIndexedZSet, OrdWSet, OrdZSet, RootCircuit,
     Stream, TypedBox, ZWeight,
     algebra::MulByRef,
-    circuit::{WithClock, adaptive_joins_enabled},
+    circuit::{Circuit, WithClock, adaptive_joins_enabled, circuit_builder::StreamId},
     dynamic::{DowncastTrait, DynData, DynOpt, DynPairs, DynUnit, DynWeight, Erase},
     operator::{
         Aggregator,
@@ -43,7 +43,7 @@ use crate::{
         time_series::OrdPartitionedOverStream,
     },
     trace::BatchReaderFactories,
-    typed_batch::{SpineSnapshot, TypedBatch},
+    typed_batch::{Spine, SpineSnapshot, TypedBatch},
     utils::Tup2,
 };
 
@@ -512,6 +512,65 @@ where
             .typed()
     }
 
+    /// [`Self::left_join_flatmap`] with caller-supplied state instead of
+    /// traces ([`Stream::dyn_left_join_with_snapshot_readers`]). It reads the
+    /// other expansion of the join, `ΔL ⋈ R⁻ + L⁺ ⋈ ΔR`, so the right side is
+    /// read before the step and the left side after it.
+    ///
+    /// `read_right_before_at_left` sees the complete left delta and
+    /// `read_right_before_at_right` the complete right delta; both return the
+    /// right side's state before this update. `read_left_after` sees the
+    /// complete saturated right delta and returns the left side's state
+    /// after this update. Each must hold at least the requesting delta's keys.
+    #[track_caller]
+    pub fn left_join_flatmap_with_snapshot_readers<F, V2, OV, It, RRL, RRR, RL>(
+        &self,
+        other: &Stream<RootCircuit, OrdIndexedZSet<K, Option<V2>>>,
+        read_right_before_at_left: RRL,
+        read_right_before_at_right: RRR,
+        read_left_after: RL,
+        join: F,
+    ) -> Stream<RootCircuit, OrdZSet<OV>>
+    where
+        V2: DBData,
+        OV: DBData,
+        F: Fn(&K, &V, &Option<V2>) -> It + Clone + 'static,
+        It: IntoIterator<Item = OV> + 'static,
+        RRL: Fn(&SpineSnapshot<OrdIndexedZSet<K, V>>) -> SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>
+            + 'static,
+        RRR: Fn(
+                &SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>,
+            ) -> SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>
+            + 'static,
+        RL: Fn(&SpineSnapshot<OrdIndexedZSet<K, Option<V2>>>) -> SpineSnapshot<OrdIndexedZSet<K, V>>
+            + 'static,
+    {
+        let join_funcs = mk_trace_join_flatmap_funcs::<
+            OrdIndexedZSet<K, V>,
+            OrdIndexedZSet<K, Option<V2>>,
+            OrdZSet<OV>,
+            _,
+            It,
+        >(join);
+        let join_factories = JoinFactories::new::<K, V, Option<V2>, OV, ()>();
+        self.inner()
+            .dyn_left_join_with_snapshot_readers(
+                &join_factories,
+                &other.inner(),
+                Box::new(move |delta| {
+                    read_right_before_at_left(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                Box::new(move |delta| {
+                    read_right_before_at_right(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                Box::new(move |delta| {
+                    read_left_after(&TypedBatch::new(delta.clone())).into_inner()
+                }),
+                join_funcs,
+            )
+            .typed()
+    }
+
     /// An adaptive version of `left_join_flatmap` that dynamically changes its partitioning policy to avoid skew.
     #[track_caller]
     pub fn left_join_flatmap_balanced_inner<F, V2, OV, It>(
@@ -926,6 +985,145 @@ where
                 }),
             )
             .typed()
+    }
+}
+
+impl<K, V> Stream<RootCircuit, OrdIndexedZSet<K, V>>
+where
+    K: DBData,
+    V: DBData,
+{
+    /// Stores this stream, the output `W` of a pipeline, once, and lets several views join their
+    /// own rows of it with partner streams ([`SharedPipelineOutput`]).
+    ///
+    /// The stored copy is the integral of `self`, sharded and accumulated as a join's own trace of
+    /// it would be, and built here in a circuit region called `stored_region` (it appears in the
+    /// graph profile under that name). Every join of the handle reads that one trace.
+    #[track_caller]
+    pub fn shared_pipeline_output(&self, stored_region: &str) -> SharedPipelineOutput<K, V> {
+        let stored = self
+            .circuit()
+            .region(stored_region, || self.shard_accumulate_integrate_trace());
+        SharedPipelineOutput {
+            delta: self.clone(),
+            stored,
+            partner_changes: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+/// A pipeline output `W` that several views join with partner streams, stored once
+/// ([`Stream::shared_pipeline_output`]).
+///
+/// A view `v` joins `σ_v(W)` with a partner `S` (say, Supplier). The incremental join is
+///
+/// ```text
+/// Δ(σ_v(W) ⋈ S) = σ_v(ΔW) ⋈ S⁺ + σ_v(W⁻) ⋈ ΔS
+/// ```
+///
+/// where `⁺` is the state after the step and `⁻` the state before it. [`Self::join`] computes it
+/// from DBSP's own two join halves ([`Stream::dyn_join_with_partner_trace`] and
+/// [`Stream::dyn_join_with_stored_trace`]), and shares between the views:
+///
+/// * **the stored `W`**: one trace, the handle's integral of `W`, however many views and partners;
+/// * **the partner's trace**, for the first term, through DBSP's trace cache (one per partner
+///   stream);
+/// * **the second term's join**, `W⁻ ⋈ ΔS`, one operator for each partner stream, which reads the
+///   stored `W` once per step. Each view then applies its own `σ_v` to that join's output, which
+///   is correct because `σ_v` tests only `W`'s columns: `σ_v(W⁻ ⋈ ΔS) = σ_v(W⁻) ⋈ ΔS`.
+///
+/// The first term is not shared: each view filters `ΔW` before it probes the partner's trace, so
+/// a row that `σ_v` rejects costs no lookup.
+pub struct SharedPipelineOutput<K: DBData, V: DBData> {
+    delta: Stream<RootCircuit, OrdIndexedZSet<K, V>>,
+    stored: Stream<RootCircuit, Spine<OrdIndexedZSet<K, V>>>,
+    /// The second term of each partner stream joined so far, `W⁻ ⋈ ΔS` as pairs `(w, s)`, found
+    /// by the partner's stream id. The entry is a `Stream<RootCircuit, OrdIndexedZSet<K,
+    /// Tup2<V, V2>>>` of that partner's value type.
+    partner_changes: RefCell<Vec<(StreamId, Box<dyn Any>)>>,
+}
+
+impl<K: DBData, V: DBData> SharedPipelineOutput<K, V> {
+    /// The delta of the view `σ(W) ⋈ partner`: the rows of `W` that `passes` accepts, joined with
+    /// `partner` on the key, each match passed to `join`, whose output may be several rows or
+    /// none.
+    ///
+    /// `passes` tests only the columns of `W`. The result is what `W.filter(passes)
+    /// .join_generic(partner, join)` would give, with the stored `W` and the partner-change join
+    /// shared with the other views of this handle.
+    #[track_caller]
+    pub fn join<V2, OK, OV, It, P, F>(
+        &self,
+        partner: &Stream<RootCircuit, OrdIndexedZSet<K, V2>>,
+        passes: P,
+        join: F,
+    ) -> Stream<RootCircuit, OrdIndexedZSet<OK, OV>>
+    where
+        V2: DBData,
+        OK: DBData,
+        OV: DBData,
+        P: Fn(&K, &V) -> bool + Clone + 'static,
+        F: Fn(&K, &V, &V2) -> It + Clone + 'static,
+        It: IntoIterator<Item = (OK, OV)> + 'static,
+    {
+        // `σ(ΔW) ⋈ S⁺`, this view's own operator.
+        let passes_delta = passes.clone();
+        let filtered = self.delta.filter(move |(k, v)| passes_delta(k, v));
+        let join_funcs = mk_trace_join_generic_funcs::<
+            OrdIndexedZSet<K, V>,
+            OrdIndexedZSet<K, V2>,
+            OrdIndexedZSet<OK, OV>,
+            _,
+            _,
+        >(join.clone());
+        let factories = JoinFactories::new::<K, V, V2, OK, OV>();
+        let driving: Stream<RootCircuit, OrdIndexedZSet<OK, OV>> = filtered
+            .inner()
+            .dyn_join_with_partner_trace(&factories, &partner.inner(), join_funcs.left)
+            .typed();
+
+        // `σ(W⁻ ⋈ ΔS)`: the partner's shared join, then this view's σ and output function.
+        let changes = self.partner_changes(partner);
+        let from_stored = changes.flat_map_index(move |(k, pair)| {
+            let (v, v2) = (&pair.0, &pair.1);
+            passes(k, v)
+                .then(|| join(k, v, v2))
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        });
+        driving.plus(&from_stored)
+    }
+
+    /// `W⁻ ⋈ ΔS` for `partner`, as `(w, s)` pairs with no σ applied: built the first time a view
+    /// joins `partner`, and reused by every later view of this handle.
+    fn partner_changes<V2: DBData>(
+        &self,
+        partner: &Stream<RootCircuit, OrdIndexedZSet<K, V2>>,
+    ) -> Stream<RootCircuit, OrdIndexedZSet<K, Tup2<V, V2>>> {
+        let id = partner.stream_id();
+        let mut known = self.partner_changes.borrow_mut();
+        if let Some((_, stream)) = known.iter().find(|(known_id, _)| *known_id == id) {
+            return stream
+                .downcast_ref::<Stream<RootCircuit, OrdIndexedZSet<K, Tup2<V, V2>>>>()
+                .expect("a partner stream has one value type")
+                .clone();
+        }
+        let pairs = |k: &K, v: &V, v2: &V2| Some((k.clone(), Tup2(v.clone(), v2.clone())));
+        let join_funcs = mk_trace_join_generic_funcs::<
+            OrdIndexedZSet<K, V>,
+            OrdIndexedZSet<K, V2>,
+            OrdIndexedZSet<K, Tup2<V, V2>>,
+            _,
+            _,
+        >(pairs);
+        let factories = JoinFactories::new::<K, V, V2, K, Tup2<V, V2>>();
+        let stream: Stream<RootCircuit, OrdIndexedZSet<K, Tup2<V, V2>>> = partner
+            .inner()
+            .dyn_join_with_stored_trace(&factories, &self.stored.inner(), join_funcs.right)
+            .typed();
+        known.push((id, Box::new(stream.clone())));
+        stream
     }
 }
 

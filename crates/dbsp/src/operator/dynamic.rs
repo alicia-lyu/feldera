@@ -32,6 +32,7 @@ pub mod sample;
 mod saturate;
 pub mod semijoin;
 pub mod sharded_accumulator;
+pub mod shared_pipeline_output;
 pub mod time_series;
 pub mod trace;
 pub(crate) mod upsert;

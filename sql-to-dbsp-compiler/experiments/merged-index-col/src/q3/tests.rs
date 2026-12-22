@@ -789,7 +789,7 @@ fn check_readers(
                 .collect()
         };
         prop_assert_eq!(
-            requests_of(&readers.chain().customers),
+            chain_customers_requests(readers),
             groups(&customers_of_delta_orders)
         );
         prop_assert_eq!(
@@ -814,10 +814,7 @@ fn check_readers(
                 _ => None,
             })
             .collect();
-        prop_assert_eq!(
-            tuples(&q3_customers_partner(readers.chain())),
-            wanted(customers)
-        );
+        prop_assert_eq!(tuples(&q3_customers_partner(readers)), wanted(customers));
 
         // `O⁻`: the orders before, at the customers of `ΔC`.
         let orders: Vec<_> = before
@@ -1058,7 +1055,7 @@ fn delta_joined_requests_follow_customer_changes_and_moved_orders() {
                 prefix_custkey_orderkey(2, 21)
             ]
         );
-        assert!(requests_of(&readers.chain().customers).is_empty());
+        assert!(chain_customers_requests(readers).is_empty());
         assert!(readers.chain().joined_requests().is_empty());
     });
 }
@@ -1284,9 +1281,10 @@ fn collect_reads_the_index_once_and_the_readers_not_at_all() {
 /// The worked transaction's insert without its customer change: order 5 with line
 /// items 10 and 11 under an unchanged customer 5, as TPC-H's RF1 inserts. `ΔC` is
 /// empty, so `O⁻` requests nothing and no old order has a row of `ΔJ`: of `Old`'s
-/// six entries in the group, only the customer is decoded, for `C⁺`. The scan still
-/// reads a key at every position of the group (skipping the unrequested subtrees of
-/// orders 3 and 4 is deferred).
+/// six entries in the group, only the customer is decoded, for `C⁺`. V22 counts the
+/// customer's orders: it reads the value and weight of old orders 3 and 4, but decodes
+/// no payload. The scan still reads a key at every position of the group (skipping
+/// the unrequested subtrees of orders 3 and 4 is deferred).
 #[test]
 fn an_insert_under_an_unchanged_customer_decodes_only_the_customer() {
     in_storage_runtime(|| {
@@ -1311,10 +1309,11 @@ fn an_insert_under_an_unchanged_customer_decodes_only_the_customer() {
         let (_, collecting, _) = collect_reads_of(&state, Pass::Seek);
 
         // Ten positions as in the worked transaction (`Old`'s seven, c5 to c6,
-        // and o5, l10, l11 from `Dlt`), seven key decodes, but one value, one
-        // weight, and one payload decode: the customer. Memory: the memory
-        // run's first key (c7), and `Dlt`'s three keys, values, and weights.
-        assert_eq!(collecting, with_memory(reads(0, 0, 7, 1, 1), 4, 3, 3));
+        // and o5, l10, l11 from `Dlt`), seven key decodes, three values and
+        // weights (the customer, and V22's count of orders 3 and 4), but one
+        // payload decode: the customer. Memory: the memory run's first key
+        // (c7), and `Dlt`'s three keys, values, and weights.
+        assert_eq!(collecting, with_memory(reads(0, 0, 7, 3, 3), 4, 3, 3));
         let report = state.finish().unwrap();
         assert_eq!(
             report.counts,

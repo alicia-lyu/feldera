@@ -49,7 +49,7 @@ The boundary itself stores nothing. Whether `W` is stored off the trie depends o
 
 ## Above the boundary: stock DBSP
 
-Everything between the boundary and the view is DBSP's own operators with their own state: the off-trie joins, each separate index's trace, and any operator above them. The technique invents nothing there.
+Everything between the boundary and the view is DBSP's own operators with their own state: the off-trie joins, each separate index's trace, and any operator above them. The technique invents nothing there, except the join that reads a stored `W`, which several views share ([the boundary join](#the-boundary-join); decided 2026-12-21).
 
 ### A partner that can change: the stored `W`
 
@@ -82,6 +82,22 @@ Decided 2026-12-14 ([decisions.md](decisions.md#2026-12-14-an-unchanging-off-tri
 
 - **Accounting.** The state above the boundary (a stored `W`, the separate indexes' traces, an unchanging table's integral) is view state, reported beside native's traces.
 - **The guard.** The reconstructed circuit builds its pipeline inside one DBSP region, `trie_pipeline`. The driver refuses any trace or integral inside that region and lists the state outside it (`traces_by_region`, [col-ivm/CLAUDE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md)). The integrals of the materialized output views lie outside the region in both modes and are not listed.
+
+## The boundary join
+
+Stock DBSP's rule above the boundary (decided 2026-12-09) covers the operators that sit above it: the re-indexings, the joins with Nation and Region, and anything that follows. The join that reads the stored `W` is ours, built by `Stream::shared_pipeline_output` (decided 2026-12-21, user; the name is the user's, [decisions.md](decisions.md#2026-12-21-the-boundary-join-is-shared_pipeline_output)). It exists because several views join the same stored `W`.
+
+`shared_pipeline_output` serves several views from one stored `W`, with:
+
+- **One stored `W`.** The caller re-indexes `ΔW` once and the call integrates it in the region `stored_w`. V5, V7, and V8 share `W_s`, `ΔW` keyed by `l_suppkey` with the union of their columns.
+- **A driving term for each view.** `σ_v(ΔW) ⋈ S⁺` is one operator for each view, since σ is the view's own: V7's `l_shipdate` range, V8's `o_orderdate` range, and V5's nation equality in the output function.
+- **One partner term for each partner stream.** `W⁻ ⋈ ΔS` is a single join of the stored `W` before the transaction with the partner's delta, shared by the views that join that partner and filtered for each view.
+
+Both terms are the `JoinTrace` that `dyn_join_generic` uses, over the same traces through the circuit's trace cache, so the join computes what one `join_generic` for each view would. The tests of `shared_pipeline_output.rs` and `mono.rs` check it against exactly that.
+
+**Why not `join_generic_with_snapshot_readers`.** Its readers supply out-of-circuit index state. A closure that read the stored `W` would hide `W`'s dependency from the scheduler, so the circuit could not order the read after `W`'s update, and it would need a per-step memo to avoid recomputing the read. The stored `W` is circuit state, so its join is an ordinary pair of trace joins.
+
+**`W_s` and `W_p`.** V8 joins Supplier first, so that it shares `W_s` with V5 and V7, and applies its σ in that join's filter. It then re-indexes the join's output by `l_partkey` and builds a second stored `W`, `W_p`, which only Part joins. V8 is the one view with two; the guard lists two `stored_w` regions for the full set.
 
 ## Worked example: Q10
 
@@ -136,13 +152,13 @@ V10 is built as this page says (version 29 of the Q3 program, [decisions](../../
 Each is a COL pipeline view `W_q` plus stock DBSP above a sort boundary:
 
 - **Q5 (built as V5):** `W = C ⋈ O ⋈ L`; above it, Supplier on `l_suppkey` with a stored `W` and the nation equality as a filter, then Nation and Region by index nested loop ([above](#a-partner-that-can-change-the-stored-w)).
-- **Q7:** `W = C ⋈ O ⋈ L` (customer's nation key, `l_suppkey`, `l_shipdate`); above it, Supplier with a stored `W`, then both Nations by index nested loop.
-- **Q8:** `W = C ⋈ O ⋈ L`; above it, Part and Supplier with stored inputs, then both Nations and Region by index nested loop.
+- **Q7 (built as V7):** `W = σ_shipdate(L) ⋈ (O ⋈ C)`; above it, Supplier joins the shared `W_s`, then both Nations by index nested loop (the customer's by `c_nationkey`, the supplier's by `s_nationkey`).
+- **Q8 (built as V8):** `W = C ⋈ O ⋈ L` with σ on `o_orderdate` applied to `ΔW` above the chain; above it, Supplier joins the shared `W_s`, Part joins V8's own `W_p` keyed by `l_partkey`, then both Nations and Region by index nested loop.
 - **Q21:** `W = σ(L₁) ⋈ O` with its semijoin and antijoin on Lineitem inside the pipeline (all on `(custkey, orderkey)`); above it, Supplier with a stored `W`, then Nation by index nested loop.
 
-Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). V5 and V10 are built; Q7 and Q8 are not. The COL library holds the chain as one component of the hook, `ColumnChain`.
+Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). V5, V7, V8, and V10 are built. The COL library holds the chain as one component of the hook, `ColumnChain`.
 
-The stored `W` does not generalize by itself. V5's holds V5's columns only. Q7 and Q8 could share it only by applying their predicates above it, so that it carries the union of their columns, as the sharing rule requires; that is a call for their plans, not decided here. Each query's own join keys still decide whether a stored `W` can be keyed alike (Q7 and Q8 also key it by `l_suppkey`; Q8 stores Part's input too, and Q21's `W` differs).
+The stored `W` is shared as the sharing rule requires: `W_s` carries the union of V5's, V7's, and V8's columns, and each view applies its predicate above it ([the boundary join](#the-boundary-join)). Each query's own join keys still decide whether a stored `W` can be keyed alike; Q21's `W` differs.
 
 ## Open questions
 
