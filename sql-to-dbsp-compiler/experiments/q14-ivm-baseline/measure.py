@@ -44,6 +44,8 @@ TABLES = ["region", "nation", "supplier", "part", "partsupp", "orders", "lineite
 TOOLCHAIN = "+1.96.1"
 GIB = 1 << 30
 MIB = 1 << 20
+# The memtables' part of the budget under --memory-model budgets (Q3 decision of 2026-12-04).
+DEFAULT_MEMTABLE_MIB = 64
 
 
 def driver_features(mode: str, views: str) -> list:
@@ -56,14 +58,14 @@ def build_drivers(out: Path, views: str) -> dict:
     """Builds both release drivers and copies them into ``out``, so a run never sees a rebuild."""
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run([HERE / "generate.sh", "--views", views], check=True)
-    drivers = {}
+    built = {}
     for mode in MODES:
         subprocess.run(["cargo", TOOLCHAIN, "build", "--release", *driver_features(mode, views)],
                        cwd=HERE, check=True)
         driver = out / f"q14-{mode}"
         shutil.copy2(HERE / "target/release/q14-ivm-baseline", driver)
-        drivers[mode] = str(driver)
-    return drivers
+        built[mode] = str(driver.resolve())
+    return built
 
 
 def storage_flags(args) -> list:
@@ -71,15 +73,40 @@ def storage_flags(args) -> list:
             "--elide-value-headers"]
 
 
+def memory_flags(args) -> list:
+    """The refresh driver's memory model: nothing for ``stock``, DBSP's own default."""
+    if args.memory_model == "rss":
+        return []
+    return ["--memory-model", args.memory_model, "--memtable-mib", str(args.memtable_mib)]
+
+
+def resolve_memory(args) -> None:
+    """Checks the memory options and fills in their defaults. The cache and the memtables share
+    one budget, the memory target (Q3 decision of 2026-11-18), so ``budgets`` takes the memtables'
+    part out of the cache."""
+    if args.memory_model == "budgets":
+        args.memtable_mib = DEFAULT_MEMTABLE_MIB if args.memtable_mib is None else args.memtable_mib
+        if args.memtable_mib < 1 or args.memtable_mib * MIB * 2 >= args.memory_target_bytes:
+            sys.exit("--memtable-mib must be positive and below half of --memory-target-bytes")
+    elif args.memtable_mib is not None:
+        sys.exit("--memtable-mib needs --memory-model budgets")
+    if args.cache_bytes is None:
+        args.cache_bytes = args.memory_target_bytes - (args.memtable_mib or 0) * MIB
+
+
+def drivers(args) -> None:
+    print(json.dumps(build_drivers(args.out, args.views), indent=2))
+
+
 def build(args) -> None:
     images = args.storage / "images"
     if images.exists():
         sys.exit(f"{images} already exists")
-    drivers = build_drivers(images / "bin", args.views)
+    binaries = build_drivers(images / "bin", args.views)
     tables = {table: str(args.inputs / f"{table}.tbl") for table in TABLES}
     base_files = [word for table, path in tables.items() for word in (f"--{table}", path)]
     loads = {}
-    for mode, driver in drivers.items():
+    for mode, driver in binaries.items():
         command = [driver, *base_files, "--write-image", str(images / mode),
                    "--batch", str(args.batch), "--no-verify", *storage_flags(args)]
         log = open(images / f"{mode}.log", "w")
@@ -91,7 +118,7 @@ def build(args) -> None:
         log.close()
     if failed:
         sys.exit(f"loading failed for {failed}; see {images}/<mode>.log")
-    manifest = {"drivers": drivers, "views": args.views.split(","), "inputs": tables, "batch": args.batch,
+    manifest = {"drivers": binaries, "views": args.views.split(","), "inputs": tables, "batch": args.batch,
                 "cache_bytes": args.cache_bytes,
                 "images": {mode: {"size_bytes": tree_bytes(images / mode),
                                   "load": json.loads((images / mode / "image.json").read_text())["load"]}
@@ -166,7 +193,7 @@ def run_one(args, images: dict, mode: str, name: str, out: Path) -> dict:
     driver = [images["drivers"][mode], "--from-image", str(copy),
               "--refresh-list", str(args.refresh_list), "--report", str(run_dir / "report.json"),
               "--memory-target-bytes", str(args.memory_target_bytes), "--no-verify",
-              "--session-pass", "seek", *storage_flags(args)]
+              "--session-pass", "seek", *memory_flags(args), *storage_flags(args)]
     record = {"name": name, "mode": mode, "image_bytes": images["images"][mode]["size_bytes"]}
     if args.smoke:
         with open(run_dir / "stdout.txt", "w") as log:
@@ -215,7 +242,10 @@ def run_one(args, images: dict, mode: str, name: str, out: Path) -> dict:
 def run(args) -> None:
     if not args.smoke and platform.system() != "Linux":
         sys.exit("a measured run needs Linux's cgroups; pass --smoke for a pilot that measures nothing")
+    resolve_memory(args)
     images = json.loads((args.storage / "images" / "images.json").read_text())
+    if args.drivers:
+        images["drivers"] = {mode: str((args.drivers / f"q14-{mode}").resolve()) for mode in MODES}
     out = args.out / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out.mkdir(parents=True)
     configuration = {key: str(value) if isinstance(value, Path) else value
@@ -270,10 +300,24 @@ def main() -> None:
         command.set_defaults(func=func)
         command.add_argument("--storage", type=Path, required=True,
                              help="a local ext4 or xfs directory for the images and run copies")
-        command.add_argument("--cache-bytes", type=int, default=512 * MIB,
-                             help="the buffer cache; by default equal to the memory target, one "
-                                  "budget, as in Q3 (decided 2026-11-18)")
     build_command, run_command = commands.choices["build"], commands.choices["run"]
+    build_command.add_argument("--cache-bytes", type=int, default=512 * MIB,
+                               help="the load programs' buffer cache")
+    run_command.add_argument("--cache-bytes", type=int,
+                             help="the buffer cache; by default the memory target less the "
+                                  "memtables, one budget, as in Q3 (decided 2026-11-18)")
+    run_command.add_argument("--memory-model", choices=["rss", "budgets"], default="rss",
+                             help="rss is the arm stock (default); budgets lets the cache's and "
+                                  "the memtables' budgets decide what goes to storage")
+    run_command.add_argument("--memtable-mib", type=int,
+                             help=f"the memtables' budget under budgets (default {DEFAULT_MEMTABLE_MIB})")
+    run_command.add_argument("--drivers", type=Path,
+                             help="the directory of drivers built by the command drivers, in place "
+                                  "of the images' own, for a driver change that leaves images valid")
+    drivers_command = commands.add_parser("drivers", help="build both release drivers only")
+    drivers_command.set_defaults(func=drivers)
+    drivers_command.add_argument("--out", type=Path, required=True)
+    drivers_command.add_argument("--views", choices=VIEW_SETS, default=VIEW_SETS[0])
     build_command.add_argument("--inputs", type=Path, required=True,
                                help=f"the directory of dbgen's files: {', '.join(TABLES)} .tbl")
     build_command.add_argument("--views", choices=VIEW_SETS, default=VIEW_SETS[0],

@@ -383,6 +383,11 @@ impl Pipeline {
         Ok((base, view))
     }
 
+    /// The runtime of both circuits.
+    pub fn runtime(&self) -> &Runtime {
+        self.base.runtime()
+    }
+
     /// DBSP's memory pressure level now.
     pub fn memory_pressure(&self) -> MemoryPressure {
         self.base.runtime().current_memory_pressure()
