@@ -73,7 +73,7 @@ run_check general-transcript-comparison cmp "${artifacts}/native-general.json" \
 # one builds the set without DROPPED_VIEW, the last view, in both modes, and checks that its RF1/RF2
 # and general transcripts are the full set's with that view's objects removed. The next view only
 # changes this line.
-DROPPED_VIEW=V18
+DROPPED_VIEW=V22
 subset_views="$(python3 "${experiment_dir}/views.py" list --without "${DROPPED_VIEW}")"
 subset_features="$(python3 "${experiment_dir}/views.py" features "${subset_views}")"
 transcript_tests=(--exact verification::rf1_rf2_transcript verification::general_transcript)

@@ -15,6 +15,7 @@ use crate::{
             join::{JoinFactories, JoinTrace, TraceJoinFuncs},
         },
     },
+    trace::SpineSnapshot,
 };
 
 impl Stream<RootCircuit, MonoIndexedZSet> {
@@ -139,6 +140,115 @@ where
     }
 }
 
+/// Supplies one side's state for a left join with snapshot readers, given the
+/// complete delta that requests it ([`Stream::dyn_left_join_with_snapshot_readers`]).
+pub type LeftJoinSnapshotReader<K, VD, VS> =
+    Box<dyn Fn(&SpineSnapshot<OrdIndexedZSet<K, VD>>) -> SpineSnapshot<OrdIndexedZSet<K, VS>>>;
+
+impl<K, V1> Stream<RootCircuit, OrdIndexedZSet<K, V1>>
+where
+    K: DataTrait + ?Sized,
+    V1: DataTrait + ?Sized,
+{
+    /// Left-joins `self` (`L`) with `other` (`R`) using caller-supplied
+    /// snapshots instead of traces, as
+    /// [`Self::dyn_join_generic_with_snapshot_readers`] does for an inner join.
+    ///
+    /// It builds [`Self::dyn_left_join`]'s operators (two `JoinTrace`s, the
+    /// first saturating, and the saturation of `ΔR`) but evaluates the other
+    /// expansion of the same bilinear join: native reads `ΔL ⋈ R⁺ + L⁻ ⋈ ΔR`,
+    /// this reads `ΔL ⋈ R⁻ + L⁺ ⋈ ΔR`. The two are equal, since `L⁺ = L⁻ + ΔL`
+    /// absorbs `ΔL ⋈ ΔR`. So `R` is read only before the step and `L` only
+    /// after it. Saturation applies to `R` in both terms: a key missing from
+    /// `R⁻` reads as the default value of `V2` in the first term, and
+    /// `R`'s delta is saturated against `R⁻` in the second.
+    ///
+    /// - `read_right_before_at_left` sees the complete `ΔL` and returns `R⁻`
+    ///   at least at its keys.
+    /// - `read_right_before_at_right` sees the complete `ΔR` and returns `R⁻`
+    ///   at least at its keys (for the saturation).
+    /// - `read_left_after` sees the complete saturated `ΔR` and returns `L⁺`
+    ///   at least at its keys.
+    ///
+    /// It keeps no trace. Each callback and the reads of what it returns count
+    /// for the `RequestedSlice` read owner. The caller keeps the state behind
+    /// each snapshot valid through the join's flush.
+    #[track_caller]
+    pub fn dyn_left_join_with_snapshot_readers<V2, Z>(
+        &self,
+        factories: &JoinFactories<OrdIndexedZSet<K, V1>, OrdIndexedZSet<K, V2>, (), Z>,
+        other: &Stream<RootCircuit, OrdIndexedZSet<K, V2>>,
+        read_right_before_at_left: LeftJoinSnapshotReader<K, V1, V2>,
+        read_right_before_at_right: LeftJoinSnapshotReader<K, V2, V2>,
+        read_left_after: LeftJoinSnapshotReader<K, V2, V1>,
+        join_funcs: TraceJoinFuncs<K, V1, V2, Z::Key, Z::Val>,
+    ) -> Stream<RootCircuit, Z>
+    where
+        V2: DataTrait + ?Sized,
+        Z: IndexedZSet,
+    {
+        self.circuit()
+            .region("left_join_with_snapshot_readers", || {
+                let left_delta = self
+                    .dyn_shard_accumulate(&factories.left_factories)
+                    .into_enabled_stream();
+                let right_saturated = other.dyn_saturate_with_snapshot_reader(
+                    &factories.right_factories,
+                    read_right_before_at_right,
+                );
+
+                // `JoinTrace` invokes each reader at flush. These empty inputs keep
+                // its binary scheduling without a retained state stream.
+                let right_factories = factories.right_factories.clone();
+                let right_state = left_delta.apply_named("Empty right state", move |_| {
+                    SpineSnapshot::new(right_factories.clone())
+                });
+                let left_factories = factories.left_factories.clone();
+                let left_state = right_saturated.apply_named("Empty left state", move |_| {
+                    SpineSnapshot::new(left_factories.clone())
+                });
+
+                let left = self.circuit().add_binary_operator(
+                    StreamingBinaryWrapper::new(
+                        JoinTrace::new(
+                            &factories.right_trace_factories,
+                            &factories.output_factories,
+                            factories.timed_item_factory,
+                            factories.timed_items_factory,
+                            true,
+                            join_funcs.left,
+                            Location::caller(),
+                            self.circuit().clone(),
+                        )
+                        .with_snapshot_reader(read_right_before_at_left),
+                    ),
+                    &left_delta,
+                    &right_state,
+                );
+
+                let right = self.circuit().add_binary_operator(
+                    StreamingBinaryWrapper::new(
+                        JoinTrace::new(
+                            &factories.left_trace_factories,
+                            &factories.output_factories,
+                            factories.timed_item_factory,
+                            factories.timed_items_factory,
+                            false,
+                            join_funcs.right,
+                            Location::caller(),
+                            self.circuit().clone(),
+                        )
+                        .with_snapshot_reader(read_left_after),
+                    ),
+                    &right_saturated,
+                    &left_state,
+                );
+
+                left.plus(&right)
+            })
+    }
+}
+
 impl<K, V1> Stream<RootCircuit, OrdIndexedZSet<K, V1>>
 where
     K: DataTrait + ?Sized,
@@ -221,6 +331,9 @@ where
         })
     }
 }
+
+#[cfg(all(test, feature = "backend-mode"))]
+mod supplied_snapshot_tests;
 
 #[cfg(test)]
 mod test {

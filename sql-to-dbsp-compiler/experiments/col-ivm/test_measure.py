@@ -40,7 +40,7 @@ class MeasureTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for name in ("customer", "nation", "supplier", "region", "orders", "lineitem", "rf1_orders", "rf1_lines", "rf2"):
+        for name in ("customer", "nation", "supplier", "region", "part", "orders", "lineitem", "rf1_orders", "rf1_lines", "rf2"):
             (self.root / name).write_text(name)
         self.refresh = self.root / "refresh.json"
         self.refresh.write_text(json.dumps([
@@ -50,7 +50,7 @@ class MeasureTest(unittest.TestCase):
         self.args = ["--customer", str(self.root / "customer"),
                      "--orders", str(self.root / "orders"),
                      "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"),
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"),
                      "--refresh-list", str(self.refresh),
                      "--report", str(self.report),
                      "--storage-path", str(self.root / "campaign"),
@@ -247,7 +247,7 @@ class MeasureTest(unittest.TestCase):
     def test_build_images_and_campaigns_take_disjoint_arguments(self) -> None:
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024)]
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024)]
         build = measure.parse_args(base + ["--build-images", str(self.root / "images")])
         self.assertIsNone(build.memory_target_bytes)
         for extra in (["--refresh-list", str(self.refresh)], ["--report", str(self.report)],
@@ -265,7 +265,7 @@ class MeasureTest(unittest.TestCase):
     def test_loading_has_its_own_cache_batch_and_timeout_defaults(self) -> None:
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem")]
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem")]
         build = measure.parse_args(base + ["--build-images", "i"])
         # The cache is sized from the host when the images are built.
         self.assertIsNone(build.cache_bytes)
@@ -330,7 +330,7 @@ class MeasureTest(unittest.TestCase):
             args = measure.parse_args([
                 "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"), "--build-images", str(images),
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"), "--build-images", str(images),
                 *extra])
             with patch.object(measure, "build_executables", return_value=binaries), \
                  patch.object(measure, "memory_available_bytes", return_value=8 * 1024 ** 3), \
@@ -386,7 +386,7 @@ class MeasureTest(unittest.TestCase):
             binary.write_bytes(b"binary")
         base = ["--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem")]
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem")]
         # A sequential build whose last three loads met placeholders: only native-A loaded.
         real_mkdir = Path.mkdir
 
@@ -690,7 +690,7 @@ class MeasureTest(unittest.TestCase):
         args = measure.parse_args([
             "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
             "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
             "--build-images", str(images), "--setup-full-compaction"])
         with patch.object(measure, "build_executables", return_value=binaries), \
              patch.object(measure.subprocess, "run", side_effect=process):
@@ -731,7 +731,7 @@ class MeasureTest(unittest.TestCase):
         args = measure.parse_args([
             "--customer", str(self.root / "customer"), "--orders", str(self.root / "orders"),
             "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"), "--cache-bytes", str(1024 * 1024),
             "--build-images", str(images)])
         with patch.object(measure, "build_executables", return_value=binaries), \
              patch.object(measure.subprocess, "run", side_effect=process):
@@ -1175,7 +1175,7 @@ class MeasureTest(unittest.TestCase):
                 "--customer", str(self.root / "customer"),
                 "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"), "--memtable-mib", "64"]
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"), "--memtable-mib", "64"]
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
 
@@ -1211,7 +1211,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_views_flag_takes_the_canonical_order_and_refuses_mistakes(self) -> None:
         self.assertEqual(measure.parse_args(self.args).views, measure.ALL_VIEWS)
-        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10", "V5", "V18"])
+        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22"])
         self.assertEqual(measure.parse_args([*self.args, "--views", "V4,V3"]).views,
                          ["V3", "V4"])
         for bad in ("", "V3,V9", "V3,V3", "v3"):
@@ -1268,6 +1268,36 @@ class MeasureTest(unittest.TestCase):
         self.assertLess(command.index("--nation"), command.index("--supplier"))
         self.assertLess(command.index("--region"), command.index("--orders"))
 
+    def test_v7_needs_supplier_and_v8_needs_part_too(self) -> None:
+        # V7 joins Nation and Supplier only; V8 joins Part as well, and Region for the customer.
+        def without(*names: str) -> list[str]:
+            flags = {f"--{name}" for name in names}
+            return [argument for position, argument in enumerate(self.args)
+                    if argument not in flags and self.args[position - 1] not in flags]
+
+        for name in ("supplier", "nation"):
+            with patch("sys.stderr") as stderr, self.assertRaises(SystemExit):
+                measure.parse_args([*without(name), "--views", "V3,V7"])
+            self.assertIn(f"--{name}", "".join(call.args[0] for call in stderr.write.call_args_list))
+        self.assertIsNone(measure.parse_args([*without("region", "part"), "--views", "V3,V7"]).part)
+        for name in ("part", "region", "supplier", "nation"):
+            with patch("sys.stderr") as stderr, self.assertRaises(SystemExit):
+                measure.parse_args([*without(name), "--views", "V3,V8"])
+            self.assertIn(f"--{name}", "".join(call.args[0] for call in stderr.write.call_args_list))
+        # A build with neither V8 nor another view that joins Part takes no Part file.
+        self.assertIsNone(measure.parse_args([*without("part"), "--views", "V3,V5"]).part)
+
+    def test_part_reaches_the_driver_between_region_and_orders(self) -> None:
+        spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
+                "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
+                         "compaction_timeout_secs": 5, "no_verify": True}}
+        inputs = {key: key for key in ("customer", "nation", "supplier", "region", "part",
+                                        "orders", "lineitem", "refresh_list")}
+        command = measure.driver_command(spec, inputs)
+        self.assertEqual(command[command.index("--part") + 1], "part")
+        self.assertLess(command.index("--region"), command.index("--part"))
+        self.assertLess(command.index("--part"), command.index("--orders"))
+
     def test_nation_reaches_the_driver_when_there_is_one(self) -> None:
         spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
                 "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
@@ -1310,7 +1340,7 @@ class MeasureTest(unittest.TestCase):
                 "--customer", str(self.root / "customer"),
                 "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"),
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"),
                 "--memory-model", "budgets", "--memtable-mib", "64"]
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
@@ -1378,7 +1408,7 @@ class MeasureTest(unittest.TestCase):
                 "--customer", str(self.root / "customer"),
                 "--orders", str(self.root / "orders"),
                 "--nation", str(self.root / "nation"), "--supplier", str(self.root / "supplier"),
-                "--region", str(self.root / "region"), "--lineitem", str(self.root / "lineitem"), "--compaction-jobs", "2"]
+                "--region", str(self.root / "region"), "--part", str(self.root / "part"), "--lineitem", str(self.root / "lineitem"), "--compaction-jobs", "2"]
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             measure.parse_args(args)
 
@@ -1656,7 +1686,7 @@ class MeasureTest(unittest.TestCase):
             driver = {**zero, "merged_index": self.expansion_count(number, number)}
             return {"view_worker": view, "driver": driver,
                     "index_upkeep": self.expansion_count(number, 0)}
-        return {"mode": mode, "measurement_version": 33,
+        return {"mode": mode, "measurement_version": 35,
                 "configuration": {"front_code_byte_keys": truncation,
                                   "elide_value_headers": elision},
                 "sequence": {"block_expansions": block_expansions(3)},
@@ -1763,7 +1793,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.measurement_version_problems(report), [])
         report["measurement_version"] = 13
         self.assertEqual(measure.measurement_version_problems(report),
-                         ["measurement_version is 13, expected 33"])
+                         ["measurement_version is 13, expected 35"])
         del report["measurement_version"]
         self.assertIn("is None", measure.measurement_version_problems(report)[0])
         self.assertEqual(measure.measurement_version_problems({"mode": "other"}), [])
