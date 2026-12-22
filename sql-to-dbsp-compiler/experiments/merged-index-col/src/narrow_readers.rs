@@ -38,6 +38,15 @@ pub(crate) fn chain_customers_requests(readers: &CollectedReaders) -> Vec<Vec<u8
     )
 }
 
+/// The customers the chain's source on the shared `O⁻` requested.
+pub(crate) fn chain_orders_requests(readers: &CollectedReaders) -> Vec<Vec<u8>> {
+    source_requests(
+        readers
+            .orders_before
+            .requests_of(readers.chain().orders_source),
+    )
+}
+
 pub(crate) fn q3_joined_partner(
     readers: &ChainReaders,
 ) -> SpineSnapshot<JoinedByCustkeyOrderkeyVector> {

@@ -1211,7 +1211,7 @@ class MeasureTest(unittest.TestCase):
 
     def test_views_flag_takes_the_canonical_order_and_refuses_mistakes(self) -> None:
         self.assertEqual(measure.parse_args(self.args).views, measure.ALL_VIEWS)
-        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22"])
+        self.assertEqual(measure.ALL_VIEWS, ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22", "V13"])
         self.assertEqual(measure.parse_args([*self.args, "--views", "V4,V3"]).views,
                          ["V3", "V4"])
         for bad in ("", "V3,V9", "V3,V3", "v3"):
@@ -1686,7 +1686,7 @@ class MeasureTest(unittest.TestCase):
             driver = {**zero, "merged_index": self.expansion_count(number, number)}
             return {"view_worker": view, "driver": driver,
                     "index_upkeep": self.expansion_count(number, 0)}
-        return {"mode": mode, "measurement_version": 35,
+        return {"mode": mode, "measurement_version": 36,
                 "configuration": {"front_code_byte_keys": truncation,
                                   "elide_value_headers": elision},
                 "sequence": {"block_expansions": block_expansions(3)},
@@ -1793,7 +1793,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.measurement_version_problems(report), [])
         report["measurement_version"] = 13
         self.assertEqual(measure.measurement_version_problems(report),
-                         ["measurement_version is 13, expected 35"])
+                         ["measurement_version is 13, expected 36"])
         del report["measurement_version"]
         self.assertIn("is None", measure.measurement_version_problems(report)[0])
         self.assertEqual(measure.measurement_version_problems({"mode": "other"}), [])
