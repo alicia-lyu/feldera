@@ -97,6 +97,13 @@ spec is `KeyTrie::root_prefix_spec()`; use the same factories for the spine and 
 `batch::build_batch_in`. `ScanSession` seeks every group with `seek_group`, probing the prefix of
 the snapshot's `filter_spec`; a spine without one is sought run by run, as before.
 
+`RunMerge::with_readahead(snapshot, group_prefix, delta, Option<GroupReadahead>)` opens each run's
+cursor with the touched groups as intervals `[g, prefix_successor(g))`, so a run's file cursor asks the
+device for the blocks of those groups ahead of itself, into the buffer cache (window per run and per
+column; [batched-partner-reads.md](../../../../docs/design/merged-index/batched-partner-reads.md)).
+`GroupReadahead::for_groups(groups, window)` builds it; a window of 0 is none, and `with_delta` is
+`with_readahead` with none. The cursors still do every counted read.
+
 ## `ScanSession<D: MergedIndexDefinition>`
 
 One session per transaction: a cursor over the touched groups of `Old` and of `Dlt`'s decoded
@@ -113,6 +120,12 @@ touched group prefixes that `reader::capture` built.
 | `take_and_decode` | Sums `Old`'s weights and decodes its payloads (`Decoded.old`); hands over `Dlt`'s decoded values apart (`Decoded.dlt`). The caller calls it only for a kept entry |
 | `take_undecoded`, `decode` | The same in two halves: read `Old`'s payloads as bytes with their summed weights (`Undecoded`, no decode), then decode them if a party asks. `Position::old_weight` uses the first to count entries (Q22's orders) without a payload decode, and a later `Position::decoded` the second |
 | `step` | Next entry; the range is scanned contiguously, with no skips |
+
+`ScanSession::with_readahead(old, dlt, touched, pass, window)` is `new` with a read-ahead window (`new` is
+window 0). The window of a COL transaction is `TransactionViews::readahead_window`, set by the driver
+(`ColViews::set_readahead_window`), because the scan runs on the driver's thread, where dev tweaks are not
+readable. Tests: `a_session_with_read_ahead_reads_what_one_without_reads`,
+`a_run_that_holds_none_of_the_touched_groups_requests_no_blocks`.
 
 - `Pass::{Seek, Step}` is the one knob: pass the untouched groups between two touched ones by one
   logical seek, or by stepping through their entries. A group read has no exact-key probe.

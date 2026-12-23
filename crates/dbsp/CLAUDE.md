@@ -149,6 +149,34 @@ integral, and a check that the operator reads no trace of its own).
   it counts blocks, encoded bytes, and expanded bytes per thread and read owner, apart from
   `RunReads`. `DBSPHandle::block_expansions` reports it.
 
+## Read-ahead into the buffer cache
+
+A file cursor that knows the keys it will visit can ask the device for the blocks ahead of itself
+(decided 2026-12-23, [batched-partner-reads.md](../../docs/design/merged-index/batched-partner-reads.md)).
+`fetch_join` stays off; cursors still do every counted read.
+
+- **Slots.** `PendingReads` (`storage/buffer_cache/cache/pending.rs`, one per cache backend, beside
+  the reservation ledger) holds a slot for each block a prefetch requested: Queued, Reading, Ready,
+  Parsing, Done. A cursor miss (`DataBlock::new`, `IndexBlock::new` in `storage/file/reader.rs`, through
+  `resolve_miss`) claims a Queued block and reads it itself, waits on a Reading or Parsing one, takes a
+  Ready one's bytes, and reads from the device only if no slot exists. The prefetch task does only the
+  `pread` (`FileReader::read_block_charged`, charged to the read owner captured at issue); the consumer
+  decompresses, parses and inserts, so the cache-fill policy is the consumer's.
+- **The window.** `BatchReader::cursor_with_readahead(&Arc<ReadaheadTargets<K>>, window)` (default:
+  `cursor()`) returns a file cursor with a `Readahead` (`storage/file/reader/readahead.rs`) over sorted,
+  disjoint `KeyInterval`s (exact keys or prefix ranges). The cursor calls `advance(row)` after each move; at most
+  `window` blocks per column are outstanding. A run's filters first drop the targets it cannot hold
+  (`BatchFilters::readahead_pass`, no filtered-probe counts). `NoFill` cursors get none. In-memory runs
+  and memtables keep `cursor()`.
+- **Settings.** `dev_tweaks.prefetch_window` (`DevTweaks::prefetch_window()`, 0 or unset is off) is the
+  native join's window (`operator/dynamic/join.rs`: exact keys of the delta, collected under
+  `uncounted`, for the operator's own trace). The index scan runs on the driver's thread, so its window
+  is `TransactionViews::set_readahead_window` (`ScanSession::with_readahead`).
+- **Counters.** `RunReads::prefetch_blocks`, `prefetch_waits`, `prefetch_wait_ns`, counted for the
+  read owner on the consumer's thread. `uncounted(f)` (`trace/cursor.rs`) suspends all run-read counts.
+- Tests: filters `readahead` (the file walk, proptest, slow-device wait), `pending` (the slot states),
+  `merged_index::session` (`a_session_with_read_ahead_*`), `a_join_over_file_runs_is_unchanged_by_the_prefetch_window`.
+
 ## Storage and layer-file changes
 
 - Write attribution by owner and opt-in write diagnostics (`storage/attribution.rs`); layer-file
@@ -333,6 +361,7 @@ file.
 From the repository root, `cargo +1.96.1 test --offline -p dbsp --lib <filter>`:
 
 - `merged_index` and its sub-filters (see the merged-index CLAUDE.md);
+- `readahead`, `pending`, `a_join_over_file_runs` (the read-ahead into the buffer cache);
 - `memtable` (the spine memtable);
 - `budgets`, `no_fill`, `memory_pressure`, `reservation`, `charged`, `compaction_jobs` (the memory model and its compaction memory);
 - `supplied_snapshot_join`, `supplied_snapshot_left_join`, `supplied_snapshot_aggregate`, `shared_pipeline_output`, `run_reads`, `read_owner_cursor`;
