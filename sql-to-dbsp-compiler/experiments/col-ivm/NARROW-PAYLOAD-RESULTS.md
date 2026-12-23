@@ -2,7 +2,7 @@
 
 The dated results of R5's one-repetition pilots on the narrow payload: measurement version 23 and earlier, SF 10, A-seek, K = 10, on the SSD. "Narrow" means native's base tables and the index's payloads hold Q3's columns only.
 
-These results are the evidence behind the decided dimensions in the [Synopsis of MEASUREMENT.md](MEASUREMENT.md#synopsis), and they are authoritative, not history. They sit apart because they do not compare with later runs: from version 24 the payloads are wide (the union of the eleven COL queries' columns), and from version 27 the view circuit maintains two views. The next campaign's figures go in [MEASUREMENT.md](MEASUREMENT.md).
+These results are the evidence behind the decided dimensions in the [Decided table of MEASUREMENT.md](MEASUREMENT.md#decided), and they are authoritative, not history. They sit apart because they do not compare with later runs: from version 24 the payloads are wide (the union of the eleven COL queries' columns), and from version 27 the view circuit maintains two views. The next campaign's figures go in [MEASUREMENT.md](MEASUREMENT.md).
 
 Definitions, report fields and phase accounting are in [MEASUREMENT.md](MEASUREMENT.md#definitions); decisions are in [DECISIONS.md](DECISIONS.md).
 

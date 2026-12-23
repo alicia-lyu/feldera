@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare pilot arms, view circuit first, as Markdown ready for MEASUREMENT.md.
+"""Compare pilot arms, total latency first, as Markdown ready for MEASUREMENT.md.
 
 Usage: python3 compare_arms.py [--first-refresh N] MANIFEST [MANIFEST ...]
 
@@ -7,12 +7,14 @@ Each MANIFEST is a `measure.py` manifest.json (one arm). Every run of every mani
 becomes one row per phase, over refreshes N and later (default 2: refresh 1 starts from a
 cold cache and is left out, as in MEASUREMENT.md). For each row it prints:
 
-1. the view circuit: `ivm_ms` p50 / p95 / p99 per transaction (nearest rank, as
-   `summarize.py`), and the worker thread's device reads per transaction;
-2. for merged-index runs, the index's per-run seeks, the runs the prefix filter skipped
+1. the total: `base_ms + ivm_ms`, added per transaction before the nearest-rank p50 / p95 / p99
+   are taken (as `summarize.py`), so it is not the sum of the two medians beside it. It holds the
+   merged index's upkeep, and leaves out the driver's own work (decided 2026-12-23,
+   DECISIONS.md);
+2. its breakdown: the view circuit's `ivm_ms` p50 and the base's `base_ms` p50;
+3. the worker thread's device reads per transaction, and for merged-index runs, the index's per-run seeks, the runs the prefix filter skipped
    (`filtered_prefix_probes`), and the index's device reads (`other/merged_index`), per
    transaction;
-3. `base_ms` p50 (amortized over the views an index serves, so it comes last);
 
 then, per run: pressure per refresh, completed merges and the mergers' real time, runs at
 the end per spine, the memtable fields (measurement version 18; "—" before), and the
@@ -64,12 +66,20 @@ def read_operations(refresh: dict[str, Any], thread: str, owner: str | None = No
 def phase_row(refreshes: list[dict[str, Any]], merged_index: bool) -> dict[str, Any]:
     """The per-transaction figures of one phase's refreshes."""
     transactions = sum(refresh["transactions"] for refresh in refreshes)
-    latency = {part: sorted(value for refresh in refreshes
-                            for value in refresh["transaction_latency"][part]["values"])
-               for part in ("ivm_ms", "base_ms")}
+    latency: dict[str, list[float]] = {"total": [], "ivm_ms": [], "base_ms": []}
+    for refresh in refreshes:
+        base, ivm = (refresh["transaction_latency"][part]["values"]
+                     for part in ("base_ms", "ivm_ms"))
+        latency["base_ms"] += base
+        latency["ivm_ms"] += ivm
+        # One entry per transaction, in order, in both lists.
+        latency["total"] += [sum(pair) for pair in zip(base, ivm, strict=True)]
+    for values in latency.values():
+        values.sort()
     row: dict[str, Any] = {
         "transactions": transactions,
-        "ivm": tuple(nearest_rank(latency["ivm_ms"], p) for p in (50, 95, 99)),
+        "total": tuple(nearest_rank(latency["total"], p) for p in (50, 95, 99)),
+        "ivm_p50": nearest_rank(latency["ivm_ms"], 50),
         "base_p50": nearest_rank(latency["base_ms"], 50),
         "worker_reads": per_transaction(
             sum(read_operations(refresh, "foreground") for refresh in refreshes), transactions),
@@ -184,10 +194,11 @@ def manifest_rows(manifest_path: Path,
             index = (f"{row['index_seeks']:.1f} | {row['skipped_runs']:.1f} | "
                      f"{row['index_reads']:.2f}" if "index_seeks" in row
                      else f"{DASH} | {DASH} | {DASH}")
-            p50, p95, p99 = row["ivm"]
+            p50, p95, p99 = row["total"]
             phase_lines.append(
                 f"| {arm} | {mode} | {phase.upper()} | {p50:.2f} / {p95:.2f} / {p99:.2f} "
-                f"| {row['worker_reads']:.1f} | {index} | {row['base_p50']:.2f} |")
+                f"| {row['ivm_p50']:.2f} | {row['base_p50']:.2f} "
+                f"| {row['worker_reads']:.1f} | {index} |")
             for consumers, reader, values, sources in reader_rows(chosen):
                 counts = " | ".join(f"{value:.1f}" for value in values)
                 by_source = ", ".join(f"{consumer} {requests:.1f} / {filtered:.1f}"
@@ -221,10 +232,10 @@ def render(manifest_paths: list[Path], first_refresh: int) -> str:
     return "\n".join([
         f"Refreshes {first_refresh} and later, per transaction.",
         "",
-        "| Arm | Mode | Phase | `ivm_ms` p50 / p95 / p99 | worker device reads "
-        "| index per-run seeks | runs skipped by the filter | index device reads "
-        "| `base_ms` p50 (amortized) |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Arm | Mode | Phase | total (`base_ms + ivm_ms`) p50 / p95 / p99 | view `ivm_ms` p50 "
+        "| base `base_ms` p50 | worker device reads "
+        "| index per-run seeks | runs skipped by the filter | index device reads |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         *phase_lines,
         "",
         "| Arm | Mode | Pressure after each refresh | Completed merges (merger real time) "

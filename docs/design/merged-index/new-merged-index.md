@@ -137,7 +137,7 @@ How V12 and V4 were added, with the user's feedback from those sessions (2026-12
 11. **Account for the view's state in both modes when reporting it.** Both points below were corrected in a report on 2026-12-10:
 
     - **Count every native trace the view adds,** aggregates' and intermediate results' traces included, not only its join indexes. `V4` shares `Orders`' index with `V12` but adds two traces of 13.75 M rows (0.5 GB). Read them from an image's checkpoint, not from the plan: `view_check.sh` does it at small scale, and its inventory (`expected_traces.json`) fails on a trace that the file does not list.
-    - **A size comparison states what each side holds.** COL's payloads carry every served query's columns; native's view circuit holds only the measured views'. Say so beside any comparison of the two ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#disk-space-at-version-28)).
+    - **A size comparison states what each side holds.** COL's payloads carry every served query's columns; native's view circuit holds only the measured views'. Say so beside any comparison of the two ([MEASUREMENT_ARCHIVE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT_ARCHIVE.md#disk-space-at-version-28)).
 
 ### Mechanics
 
