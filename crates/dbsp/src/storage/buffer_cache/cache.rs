@@ -1,3 +1,4 @@
+mod pending;
 mod reservation;
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,7 @@ use crate::circuit::metadata::{
 use crate::circuit::runtime::current_thread_type;
 use crate::storage::backend::{BlockLocation, FileId, FileReader};
 
+pub(crate) use pending::{MissOutcome, PendingReads, PendingSlot, SlotWork};
 use reservation::{RESERVATION_CAP_DIVISOR, ReservationLedger, Reserver};
 pub use reservation::{Reservation, ReservationStats};
 
@@ -35,7 +37,7 @@ pub use reservation::{Reservation, ReservationStats};
 ///
 /// It's important that the sort order is by `fd` first and `offset` second.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct CacheKey {
+pub(crate) struct CacheKey {
     /// File being cached.
     file_id: FileId,
 
@@ -44,7 +46,7 @@ struct CacheKey {
 }
 
 impl CacheKey {
-    fn new(file_id: FileId, offset: u64) -> Self {
+    pub(crate) fn new(file_id: FileId, offset: u64) -> Self {
         Self { file_id, offset }
     }
 
@@ -63,6 +65,11 @@ pub struct BufferCache {
 
     /// The reservations on `inner`, shared by every handle on the same backend.
     ledger: Arc<ReservationLedger>,
+
+    /// The blocks that a prefetch has asked for and that are not in `inner`
+    /// yet, shared by every handle on the same backend, as the cached blocks
+    /// are.
+    pending: Arc<PendingReads>,
 }
 
 impl Debug for BufferCache {
@@ -99,6 +106,18 @@ impl BufferCache {
 
     pub fn insert(&self, file_id: FileId, offset: u64, aux: Arc<dyn CacheEntry>) {
         self.inner.insert(CacheKey::new(file_id, offset), aux);
+    }
+
+    /// The blocks that a prefetch has asked for and that have not landed yet.
+    pub(crate) fn pending(&self) -> &Arc<PendingReads> {
+        &self.pending
+    }
+
+    /// Resolves a miss of the block at `offset` of `file_id` against the
+    /// pending prefetches: claim a block no thread has started to read, take
+    /// one that the prefetch has read, or wait for one that is being read.
+    pub(crate) fn resolve_miss(&self, file_id: FileId, offset: u64) -> MissOutcome {
+        self.pending.resolve_miss(CacheKey::new(file_id, offset))
     }
 
     pub fn evict(&self, file: &dyn FileReader) {
@@ -148,7 +167,11 @@ impl BufferCache {
     /// reservation ledger of its own.
     fn from_inner(inner: SharedBufferCache<CacheKey, Arc<dyn CacheEntry>>) -> Self {
         let ledger = Arc::new(Self::new_ledger(&inner));
-        Self { inner, ledger }
+        Self {
+            inner,
+            ledger,
+            pending: Arc::new(PendingReads::default()),
+        }
     }
 
     /// Builds a ledger whose cap is a fraction of `inner`'s capacity.
@@ -227,6 +250,9 @@ pub(crate) fn build_buffer_caches(
     // Slots that share a backend share its reservation ledger, so that the
     // cap bounds the pinned bytes of the backend, not of each handle.
     let mut ledgers: HashMap<usize, Arc<ReservationLedger>> = HashMap::new();
+    // The same holds for the pending reads: a block a prefetch asked for is
+    // pending for every handle that can see the block once it lands.
+    let mut pendings: HashMap<usize, Arc<PendingReads>> = HashMap::new();
     BufferCacheBuilder::<CacheKey, Arc<dyn CacheEntry>>::new()
         .with_buffer_cache_strategy(strategy)
         .with_buffer_max_buckets(max_buckets)
@@ -241,7 +267,12 @@ pub(crate) fn build_buffer_caches(
                     .entry(backend_id)
                     .or_insert_with(|| Arc::new(BufferCache::new_ledger(&inner)))
                     .clone();
-                Arc::new(BufferCache { inner, ledger })
+                let pending = pendings.entry(backend_id).or_default().clone();
+                Arc::new(BufferCache {
+                    inner,
+                    ledger,
+                    pending,
+                })
             })
         })
         .collect()

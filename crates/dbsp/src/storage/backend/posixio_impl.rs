@@ -556,8 +556,17 @@ impl FileReader for PosixReader {
     }
 
     fn read_block(&self, location: BlockLocation) -> Result<Arc<FBuf>, StorageError> {
+        let charge = ReadCharge::current();
+        self.read_block_charged(location, &|bytes| charge.record(bytes))
+    }
+
+    fn read_block_charged(
+        &self,
+        location: BlockLocation,
+        charge: &dyn Fn(usize),
+    ) -> Result<Arc<FBuf>, StorageError> {
         READ_BLOCKS_BYTES.record(location.size);
-        ReadCharge::current().record(location.size);
+        charge(location.size);
         READ_LATENCY_MICROSECONDS.record_callback(|| {
             let mut buffer = FBuf::with_capacity(location.size);
 

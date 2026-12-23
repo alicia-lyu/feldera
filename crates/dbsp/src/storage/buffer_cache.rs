@@ -11,3 +11,4 @@ pub use cache::{
 };
 
 pub(crate) use cache::build_buffer_caches;
+pub(crate) use cache::{CacheKey, MissOutcome, PendingReads, PendingSlot, SlotWork};

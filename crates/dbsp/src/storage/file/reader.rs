@@ -21,6 +21,7 @@ use super::{
 use crate::dynamic::{DynVec, WeightTrait};
 use crate::storage::attribution::{CacheFill, current_cache_fill};
 use crate::storage::buffer_cache::CacheAccess;
+use crate::storage::buffer_cache::{MissOutcome, SlotWork};
 use crate::storage::{
     backend::StorageError,
     buffer_cache::{BufferCache, FBuf},
@@ -32,6 +33,7 @@ use crate::storage::{
     file::item::ArchivedItem,
 };
 use crate::trace::cursor::block_expansions::{ExpandedEncoding, count_block_expansion};
+use crate::trace::cursor::run_reads::count_prefetch_wait;
 use crate::{
     dynamic::{DataTrait, DeserializeDyn, DynData, Factory},
     storage::{
@@ -76,6 +78,10 @@ pub use fetch_zset::FetchZSet;
 
 mod fetch_indexed_zset;
 pub use fetch_indexed_zset::FetchIndexedZSet;
+
+mod readahead;
+pub(crate) use readahead::Advance;
+pub use readahead::{IntervalEnd, KeyInterval, ReadaheadTargets};
 
 /// Any kind of error encountered reading a layer file.
 #[derive(ThisError, Debug)]
@@ -634,19 +640,32 @@ where
                 file.stats.record_hit(node.location);
                 Self::from_cache_entry(entry, node.location)?
             }
-            None => {
-                let start = Instant::now();
-                let block = file.read_block(node.location)?;
-                let entry = Self::from_raw_with_cache(
-                    block,
-                    node,
-                    &cache,
-                    file.file_handle.file_id(),
-                    file.version,
-                )?;
-                file.stats.record_miss(start.elapsed(), node.location);
-                entry
-            }
+            None => match file.resolve_miss(&cache, node.location) {
+                Missed::Cached(entry) => {
+                    file.stats.record_hit(node.location);
+                    Self::from_cache_entry(entry, node.location)?
+                }
+                Missed::Read { prefetched, work } => {
+                    let start = Instant::now();
+                    let device_read = prefetched.is_none();
+                    let block = file.read_or_decompress(node.location, prefetched)?;
+                    let entry = Self::from_raw_with_cache(
+                        block,
+                        node,
+                        &cache,
+                        file.file_handle.file_id(),
+                        file.version,
+                    )?;
+                    // The block is in the cache now, for whoever waits for it.
+                    drop(work);
+                    if device_read {
+                        file.stats.record_miss(start.elapsed(), node.location);
+                    } else {
+                        file.stats.record_hit(node.location);
+                    }
+                    entry
+                }
+            },
         };
 
         if entry.rows() != node.rows {
@@ -1114,19 +1133,38 @@ where
                 }
                 entry
             }
-            None => {
-                let start = Instant::now();
-                let block = file.read_block(node.location)?;
-                let entry = Self::from_raw_with_cache(
-                    block,
-                    node,
-                    &cache,
-                    file.file_handle.file_id(),
-                    file.version,
-                )?;
-                file.stats.record_miss(start.elapsed(), node.location);
-                entry
-            }
+            None => match file.resolve_miss(&cache, node.location) {
+                Missed::Cached(entry) => {
+                    file.stats.record_hit(node.location);
+                    let entry = Self::from_cache_entry(entry, node.location)?;
+                    if entry.first_row != first_row {
+                        return Err(Error::Corruption(CorruptionError::MultiplePaths(
+                            node.location,
+                        )));
+                    }
+                    entry
+                }
+                Missed::Read { prefetched, work } => {
+                    let start = Instant::now();
+                    let device_read = prefetched.is_none();
+                    let block = file.read_or_decompress(node.location, prefetched)?;
+                    let entry = Self::from_raw_with_cache(
+                        block,
+                        node,
+                        &cache,
+                        file.file_handle.file_id(),
+                        file.version,
+                    )?;
+                    // The block is in the cache now, for whoever waits for it.
+                    drop(work);
+                    if device_read {
+                        file.stats.record_miss(start.elapsed(), node.location);
+                    } else {
+                        file.stats.record_hit(node.location);
+                    }
+                    entry
+                }
+            },
         };
 
         let expected_rows = node.rows.end - node.rows.start;
@@ -1528,6 +1566,73 @@ impl ImmutableFileRef {
             self.file_handle.read_block(location)?,
         )
     }
+
+    /// Resolves a cursor's cache miss on the block at `location` against the
+    /// prefetches that have asked for blocks: claim a block that none has
+    /// started to read, take one that a prefetch has read, or wait for one that
+    /// is being read, so that each block reaches the device once.
+    fn resolve_miss(&self, cache: &BufferCache, location: BlockLocation) -> Missed {
+        match cache.resolve_miss(self.file_handle.file_id(), location.offset) {
+            MissOutcome::NoSlot => Missed::Read {
+                prefetched: None,
+                work: None,
+            },
+            MissOutcome::Claimed(work) => Missed::Read {
+                prefetched: None,
+                work: Some(work),
+            },
+            MissOutcome::Ready(raw, work, waited) => {
+                // A miss that waited for the read, and then took its bytes.
+                if let Some(waited) = waited {
+                    count_prefetch_wait(waited);
+                }
+                Missed::Read {
+                    prefetched: Some(raw),
+                    work: Some(work),
+                }
+            }
+            MissOutcome::Waited(waited) => {
+                count_prefetch_wait(waited);
+                // If the reader failed or the cache is not filling, the block
+                // is not there, and this cursor reads it.
+                #[allow(clippy::borrow_deref_ref)]
+                match cache.get(&*self.file_handle, location) {
+                    Some(entry) => Missed::Cached(entry),
+                    None => Missed::Read {
+                        prefetched: None,
+                        work: None,
+                    },
+                }
+            }
+        }
+    }
+
+    /// The block at `location`, from the bytes that a prefetch read or, if
+    /// there are none, from the device.
+    fn read_or_decompress(
+        &self,
+        location: BlockLocation,
+        prefetched: Option<Arc<FBuf>>,
+    ) -> Result<Arc<FBuf>, Error> {
+        match prefetched {
+            Some(raw) => decompress(self.compression, location, raw),
+            None => self.read_block(location),
+        }
+    }
+}
+
+/// What a cursor's cache miss comes to once the pending prefetches have been
+/// looked at.
+enum Missed {
+    /// Another thread's read of the block finished while this one waited.
+    Cached(Arc<dyn CacheEntry>),
+
+    /// Parse the bytes a prefetch read, or read the block, then insert it into
+    /// the cache. Dropping `work` after the insert releases the block's slot.
+    Read {
+        prefetched: Option<Arc<FBuf>>,
+        work: Option<SlotWork>,
+    },
 }
 
 /// Upper bound on a block's decompressed size, used to reject a corrupt length
@@ -2460,6 +2565,7 @@ where
             key,
             position,
             scratch: None,
+            readahead: None,
         }
     }
 
@@ -2682,6 +2788,10 @@ where
     /// first such seek and kept for the next, so that a seek per input record
     /// does not cost an allocation per record.
     scratch: Option<Box<K>>,
+
+    /// The read-ahead that asks the device for the blocks this cursor will
+    /// need, told of every move. A clone has none.
+    readahead: Option<Box<dyn Advance + 'a>>,
 }
 
 impl<K, A, N, T> Clone for Cursor<'_, K, A, N, T>
@@ -2696,6 +2806,7 @@ where
             position: self.position.clone(),
             // A cache, so the clone allocates its own when it needs one.
             scratch: None,
+            readahead: None,
         }
     }
 }
@@ -2716,6 +2827,28 @@ where
     A: DataTrait + ?Sized,
     T: ColumnSpec,
 {
+    /// Gives the cursor a read-ahead and tells it where the cursor is.
+    pub(crate) fn set_readahead(&mut self, readahead: Option<Box<dyn Advance + 'a>>) {
+        self.readahead = readahead;
+        self.moved();
+    }
+
+    /// The blocks the read-ahead has asked for and not yet taken, in column 0
+    /// and in column 1.
+    #[cfg(test)]
+    pub(crate) fn readahead_outstanding(&mut self) -> [usize; 2] {
+        self.readahead
+            .as_mut()
+            .map_or([0, 0], |readahead| readahead.outstanding())
+    }
+
+    /// Tells the read-ahead, if any, where the cursor is now.
+    fn moved(&mut self) {
+        if let Some(readahead) = self.readahead.as_mut() {
+            readahead.advance(self.position.absolute_position(&self.row_group));
+        }
+    }
+
     /// Moves to the next row in the row group.  If the cursor was previously
     /// before the row group, it moves to the first row; if it was on the last
     /// row, it moves after the row group.
@@ -2726,6 +2859,7 @@ where
     pub unsafe fn move_next(&mut self) -> Result<(), Error> {
         self.position.next(&self.row_group)?;
         unsafe { self.position.key(&self.row_group.factories, &mut self.key) };
+        self.moved();
         Ok(())
     }
 
@@ -2752,6 +2886,7 @@ where
         self.position
             .move_to_row(&self.row_group, self.row_group.rows.start)?;
         unsafe { self.position.key(&self.row_group.factories, &mut self.key) };
+        self.moved();
         Ok(())
     }
 
@@ -2769,6 +2904,7 @@ where
         } else {
             self.position = Position::After { hint: None };
         }
+        self.moved();
         Ok(())
     }
 
@@ -2785,6 +2921,7 @@ where
         } else {
             self.position.move_after();
         }
+        self.moved();
         Ok(())
     }
 
@@ -2879,6 +3016,7 @@ where
             position,
             key,
             scratch,
+            ..
         } = self;
         let scratch = scratch.get_or_insert_with(|| row_group.factories.key_factory.default_box());
         // SAFETY: the caller's obligation (see `# Safety`) is the one that
@@ -2892,8 +3030,10 @@ where
                     if predicate(&**scratch) { Less } else { Greater }
                 },
                 &mut **key,
-            )
+            )?;
         }
+        self.moved();
+        Ok(())
     }
 
     /// Moves the cursor forward past rows whose keys are less than `target`.
@@ -2931,8 +3071,10 @@ where
     {
         unsafe {
             self.position
-                .advance_to_first_ge(&self.row_group, compare, &mut *self.key)
+                .advance_to_first_ge(&self.row_group, compare, &mut *self.key)?;
         }
+        self.moved();
+        Ok(())
     }
 
     /// Moves the cursor backward past rows for which `predicate` returns false,
@@ -2955,6 +3097,7 @@ where
             position,
             key,
             scratch,
+            ..
         } = self;
         let scratch = scratch.get_or_insert_with(|| row_group.factories.key_factory.default_box());
         // SAFETY: as in `seek_forward_until`: the caller's obligation is the

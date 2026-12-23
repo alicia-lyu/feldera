@@ -1,7 +1,7 @@
 //! Counts of what the cursors over single runs read.
 //!
 //! A *run* is one immutable sorted batch, in memory or in a file. The cursors
-//! over a single run count eight things in per-thread running totals:
+//! over a single run count these things in per-thread running totals:
 //!
 //! * `seeks`: key seeks that reach the run (`seek_key`, `seek_key_with`, and
 //!   their reverse forms), in both in-memory and file runs. A
@@ -29,6 +29,15 @@
 //!   not a block read and a deserialization. A predicate key seek counts
 //!   one key read for each probe, as the file run counts one decode for each
 //!   probe. A plain key seek counts no probes in either kind of run.
+//!
+//! * `prefetch_blocks`: blocks that a read-ahead window asked the device for
+//!   (`FileIndexedWSet::cursor_with_readahead`). Counted on the thread that
+//!   moves the cursor, for the owner it moves under; the device bytes go to the
+//!   same owner.
+//! * `prefetch_waits` and `prefetch_wait_ns`: cursor misses that found their
+//!   block being read by a prefetch and waited for it, and the time they waited.
+//!   A cursor miss that claims a block the prefetch has queued but not started
+//!   is an ordinary miss (it reads the block itself), and counts here as nothing.
 //!
 //! Only the cursors of indexed Z-set runs (`VecIndexedWSet` and
 //! `FileIndexedWSet`) count. Runs of other batch types, such as Z-sets, are
@@ -94,6 +103,13 @@ pub struct RunReads {
     pub memory_key_reads: u64,
     pub memory_value_reads: u64,
     pub memory_weight_reads: u64,
+    /// Blocks that a read-ahead window requested from the device; see the
+    /// [module docs](self).
+    pub prefetch_blocks: u64,
+    /// Cursor misses that waited for a block that a prefetch was reading.
+    pub prefetch_waits: u64,
+    /// The nanoseconds those misses waited.
+    pub prefetch_wait_ns: u64,
 }
 
 /// One running total per owner, indexed like [`Component::ALL`].
@@ -111,6 +127,9 @@ thread_local! {
     static MEMORY_KEY_READS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
     static MEMORY_VALUE_READS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
     static MEMORY_WEIGHT_READS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
+    static PREFETCH_BLOCKS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
+    static PREFETCH_WAITS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
+    static PREFETCH_WAIT_NS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
 }
 
 impl RunReads {
@@ -137,6 +156,9 @@ impl RunReads {
             memory_key_reads: total(&MEMORY_KEY_READS),
             memory_value_reads: total(&MEMORY_VALUE_READS),
             memory_weight_reads: total(&MEMORY_WEIGHT_READS),
+            prefetch_blocks: total(&PREFETCH_BLOCKS),
+            prefetch_waits: total(&PREFETCH_WAITS),
+            prefetch_wait_ns: total(&PREFETCH_WAIT_NS),
         }
     }
 
@@ -154,6 +176,9 @@ impl RunReads {
             memory_key_reads: self.memory_key_reads - earlier.memory_key_reads,
             memory_value_reads: self.memory_value_reads - earlier.memory_value_reads,
             memory_weight_reads: self.memory_weight_reads - earlier.memory_weight_reads,
+            prefetch_blocks: self.prefetch_blocks - earlier.prefetch_blocks,
+            prefetch_waits: self.prefetch_waits - earlier.prefetch_waits,
+            prefetch_wait_ns: self.prefetch_wait_ns - earlier.prefetch_wait_ns,
         }
     }
 
@@ -174,6 +199,9 @@ impl AddAssign for RunReads {
         self.memory_key_reads += other.memory_key_reads;
         self.memory_value_reads += other.memory_value_reads;
         self.memory_weight_reads += other.memory_weight_reads;
+        self.prefetch_blocks += other.prefetch_blocks;
+        self.prefetch_waits += other.prefetch_waits;
+        self.prefetch_wait_ns += other.prefetch_wait_ns;
     }
 }
 
@@ -196,10 +224,14 @@ pub fn with_read_owner<R>(owner: Component, f: impl FnOnce() -> R) -> R {
 }
 
 fn increment(counter: &'static LocalKey<PerOwner>) {
+    add(counter, 1);
+}
+
+fn add(counter: &'static LocalKey<PerOwner>, amount: u64) {
     let owner = CURRENT_READ_OWNER.get();
     counter.with(|counts| {
         let count = &counts[owner.index()];
-        count.set(count.get() + 1);
+        count.set(count.get() + amount);
     });
 }
 
@@ -225,6 +257,17 @@ pub(crate) fn count_value_decode() {
 
 pub(crate) fn count_weight_decode() {
     increment(&WEIGHT_DECODES);
+}
+
+pub(crate) fn count_prefetch_block() {
+    increment(&PREFETCH_BLOCKS);
+}
+
+/// Counts one cursor miss that waited `waited` for a block that a prefetch was
+/// reading.
+pub(crate) fn count_prefetch_wait(waited: std::time::Duration) {
+    increment(&PREFETCH_WAITS);
+    add(&PREFETCH_WAIT_NS, waited.as_nanos() as u64);
 }
 
 pub(crate) fn count_memory_key_read() {
@@ -280,6 +323,7 @@ mod tests {
                 memory_key_reads: 5,
                 memory_value_reads: 2,
                 memory_weight_reads: 1,
+                ..RunReads::default()
             }
         );
     }
@@ -296,6 +340,7 @@ mod tests {
             memory_key_reads: 6,
             memory_value_reads: 7,
             memory_weight_reads: 8,
+            ..RunReads::default()
         };
         sum += RunReads {
             seeks: 10,
@@ -307,6 +352,7 @@ mod tests {
             memory_key_reads: 60,
             memory_value_reads: 70,
             memory_weight_reads: 80,
+            ..RunReads::default()
         };
         assert_eq!(
             sum,
@@ -320,6 +366,7 @@ mod tests {
                 memory_key_reads: 66,
                 memory_value_reads: 77,
                 memory_weight_reads: 88,
+                ..RunReads::default()
             }
         );
     }
@@ -341,6 +388,9 @@ mod tests {
         memory_key_reads: 0,
         memory_value_reads: 0,
         memory_weight_reads: 0,
+        prefetch_blocks: 0,
+        prefetch_waits: 0,
+        prefetch_wait_ns: 0,
     };
 
     /// The reads that `f` makes, in total and for each owner.

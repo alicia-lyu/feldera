@@ -415,6 +415,22 @@ pub trait FileReader: Send + Sync + Debug + FileRw + FileCommitter {
     /// as an error.
     fn read_block(&self, location: BlockLocation) -> Result<Arc<FBuf>, StorageError>;
 
+    /// Reads data at `location` like [`read_block`](Self::read_block), but
+    /// reports the bytes read to `charge` instead of to the calling thread's
+    /// own read attribution.
+    ///
+    /// A prefetch task runs on a thread of its own, yet its read belongs to
+    /// the thread that asked for it; that thread captures its attribution and
+    /// passes it here as `charge`. The default implementation ignores `charge`.
+    fn read_block_charged(
+        &self,
+        location: BlockLocation,
+        charge: &dyn Fn(usize),
+    ) -> Result<Arc<FBuf>, StorageError> {
+        let _ = charge;
+        self.read_block(location)
+    }
+
     /// Initiates an asynchronous read.  When the read completes, `callback`
     /// will be called.
     ///
