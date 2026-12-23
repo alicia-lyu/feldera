@@ -731,7 +731,6 @@ fn load(
     mut reference: Option<&mut Reference>,
     storage: Option<&Path>,
 ) -> Result<LoadRecord> {
-    #[cfg(feature = "merged-index")]
     if config.verify {
         pipeline.enable_contract_check();
     }
