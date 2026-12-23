@@ -22,7 +22,7 @@ def reconstructed_report() -> dict:
     V13's sources, `O-` V13's (its two, counted as one), and V22's `N+` and `D-` have the names of
     V4's."""
     return {"mode": "reconstructed",
-            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22", "V13"],
+            "configuration": {"views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22", "V13", "V21"],
                               "verification": False},
             "sequence": {"reader_counts": [
                 row("C+", "V3+V10+V5+V18+V7+V8+V22+V13", 6,
@@ -30,14 +30,20 @@ def reconstructed_report() -> dict:
                 row("O-", "V3+V10+V5+V18+V7+V8+V13", 7,
                     {"V3+V10+V5+V18+V7+V8": (3, 0), "V13": (7, 0)}),
                 row("J+", "V3+V10+V5+V18+V7+V8", 9, {"V3+V5+V18+V8": (9, 0), "V10": (4, 6), "V7": (5, 3)}),
-                row("L-", "V3+V12+V10+V5+V18+V7+V8", 9, {"V3+V10+V5+V18+V7+V8": (9, 0), "V12": (5, 0)}),
-                row("O+", "V12+V4", 6, {"V12": (5, 2), "V4": (3, 3)}),
+                row("L-", "V3+V12+V10+V5+V18+V7+V8+V21", 12,
+                    {"V3+V10+V5+V18+V7+V8": (9, 0), "V12": (5, 0), "V21": (6, 2)}),
+                row("O+", "V12+V4+V21", 7, {"V12": (5, 2), "V4": (3, 3), "V21": (3, 3)}),
                 row("N+", "V4", 3, {"V4": (3, 3)}),
                 row("D-", "V4", 8, {"V4": (8, 0)}),
                 row("S+", "V18", 6, {"V18": (6, 0)}),
                 row("Q-", "V18", 8, {"V18": (8, 0)}),
                 row("N+", "V22", 4, {"V22": (4, 0)}),
-                row("D-", "V22", 7, {"V22": (7, 0)})]}}
+                row("D-", "V22", 7, {"V22": (7, 0)}),
+                row("LO-", "V21", 6, {"V21": (6, 0)}),
+                row("P+", "V21", 3, {"V21": (3, 0)}),
+                row("N+", "V21", 6, {"V21": (6, 0)}),
+                row("D-", "V21", 6, {"V21": (6, 0)}),
+                row("LO+", "V21", 6, {"V21": (6, 0)})]}}
 
 
 def set_source(report: dict, reader: str, label: str, **fields: object) -> None:
@@ -102,7 +108,7 @@ class CheckManifestTest(unittest.TestCase):
     def test_n_plus_and_the_v4_source_match_beside_v12_on_the_orders_reader(self) -> None:
         # Before 2026-12-19 the filtered half held only if V4 alone fed `O+`.
         report = reconstructed_report()
-        self.assertEqual(report["sequence"]["reader_counts"][4]["consumers"], "V12+V4")
+        self.assertEqual(report["sequence"]["reader_counts"][4]["consumers"], "V12+V4+V21")
         self.assertEqual(check_manifest.reader_problems(report), [])
 
     def test_v4_alone_passes(self) -> None:
@@ -131,7 +137,7 @@ class CheckManifestTest(unittest.TestCase):
         report = reconstructed_report()
         set_row(report, "L-", requests=3)
         self.assertEqual(check_manifest.reader_problems(report),
-                         ["L- has 3 requests, outside its sources' [9, 5]"])
+                         ["L- has 3 requests, outside its sources' [9, 5, 6]"])
         # V22's and V13's sources of `C+` count in the union too: 4 requests, above the chain's 3.
         report = reconstructed_report()
         set_row(report, "C+", requests=3)
@@ -139,6 +145,17 @@ class CheckManifestTest(unittest.TestCase):
                          ["C+ has 3 requests, outside its sources' [3, 4, 4]"])
         set_row(report, "L-", requests=15)
         self.assertIn("outside its sources", check_manifest.reader_problems(report)[0])
+
+    def test_a_source_that_sums_two_does_not_bound_the_union_from_below(self) -> None:
+        # V21's two sources on `L-` (late lines of `dL`, and `dO`) are one label with the sum of
+        # their requests, which can exceed the union when both ask for the same order.
+        report = reconstructed_report()
+        set_source(report, "L-", "V21", requests=100)
+        set_row(report, "L-", requests=15)
+        self.assertEqual(check_manifest.reader_problems(report), [])
+        # Other sources still bound it.
+        set_row(report, "L-", requests=3)
+        self.assertEqual(len(check_manifest.reader_problems(report)), 1)
 
     def test_a_source_of_a_view_that_is_not_built_is_reported(self) -> None:
         report = reconstructed_report()
@@ -199,6 +216,25 @@ class CheckManifestTest(unittest.TestCase):
         report["configuration"]["views"] = ["V13"]
         report["sequence"]["reader_counts"] = [
             row("C+", "V13", 4, {"V13": (4, 0)}), row("O-", "V13", 7, {"V13": (7, 0)})]
+        self.assertEqual(check_manifest.reader_problems(report), [])
+
+    def test_v21s_five_readers_and_its_sources_of_the_shared_readers_need_requests(self) -> None:
+        report = reconstructed_report()
+        for reader in ("LO-", "P+", "N+", "D-", "LO+"):
+            set_source(report, reader, "V21", requests=0)
+        set_source(report, "O+", "V21", requests=0)
+        set_source(report, "L-", "V21", requests=0)
+        problems = check_manifest.reader_problems(report)
+        for reader in ("LO-", "P+", "O+", "L-"):
+            self.assertIn(f"{reader} has no requests", problems)
+        # V21 beside nothing else: its readers and its sources of the shared ones alone pass.
+        report = reconstructed_report()
+        report["configuration"]["views"] = ["V21"]
+        report["sequence"]["reader_counts"] = [
+            row("L-", "V21", 6, {"V21": (6, 2)}), row("O+", "V21", 3, {"V21": (3, 3)}),
+            row("LO-", "V21", 6, {"V21": (6, 0)}), row("P+", "V21", 3, {"V21": (3, 0)}),
+            row("N+", "V21", 6, {"V21": (6, 0)}), row("D-", "V21", 6, {"V21": (6, 0)}),
+            row("LO+", "V21", 6, {"V21": (6, 0)})]
         self.assertEqual(check_manifest.reader_problems(report), [])
 
     def test_a_view_outside_the_set_is_not_checked_and_native_has_no_readers(self) -> None:

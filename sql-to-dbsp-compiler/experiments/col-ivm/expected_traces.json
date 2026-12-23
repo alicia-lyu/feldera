@@ -1,5 +1,5 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10, V5, V18, V7, V8, V22, V13). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. A count is exact for a one-file trace and a lower bound for a trace of several files (trace_inventory.py). `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
+  "comment": "The traces of an image that the plan implies, per mode, for the full view set (V3, V12, V4, V10, V5, V18, V7, V8, V22, V13, V21). Read by trace_inventory.py; a new view adds its entries here (new-merged-index.md). `found_by` says how the trace is found in a pilot's profile graph (its writers, never its size; the notation is in trace_inventory.py's docstring). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace; more than one marks a shared trace. A count is exact for a one-file trace and a lower bound for a trace of several files (trace_inventory.py). `excluded` marks the native trace that size comparisons leave out (MEASUREMENT.md, the size comparison's exclusion).",
   "tables": {
     "customer": ["c_custkey", "c_name", "c_address", "c_nationkey", "c_phone", "c_acctbal", "c_mktsegment", "c_comment"],
     "orders": ["o_orderkey", "o_custkey", "o_orderstatus", "o_totalprice", "o_orderdate", "o_orderpriority", "o_clerk", "o_shippriority", "o_comment"],
@@ -73,8 +73,8 @@
           "count": {"keys": "SELECT COUNT(*) FROM orders JOIN customer ON c_custkey = o_custkey", "values": "SELECT COUNT(*) FROM orders JOIN customer ON c_custkey = o_custkey"}
         },
         {
-          "name": "v3_lineitem_by_orderkey", "views": ["V3", "V18"], "role": "V3 L: Lineitem by l_orderkey with V3's and V18's columns, read by the J delta (L- from dJ) and by V18's join with Orders (L- from dO)",
-          "found_by": {"circuit": 1, "descriptor": "lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity]"},
+          "name": "v3_lineitem_by_orderkey", "views": ["V3", "V18", "V21"], "role": "V3 L: Lineitem by l_orderkey with V3's and V18's columns, read by the J delta (L- from dJ), by V18's join with Orders (L- from dO), and, with l_suppkey, by V21's join of P with Lineitem",
+          "found_by": {"circuit": 1, "descriptor": "lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity,l_suppkey]"},
           "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem", "values": "SELECT COUNT(*) FROM lineitem"}
         },
         {
@@ -103,7 +103,7 @@
           "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_returnflag = 'R'", "values": "SELECT COUNT(*) FROM lineitem WHERE l_returnflag = 'R'"}
         },
         {
-          "name": "v10_nation_by_nationkey", "views": ["V10", "V7", "V8"], "role": "V10 N: Nation by n_nationkey, read by the customer delta (N- from dC)",
+          "name": "v10_nation_by_nationkey", "views": ["V10", "V7", "V8", "V21"], "role": "V10 N: Nation by n_nationkey, read by the customer delta (N- from dC)",
           "found_by": {"circuit": 1, "descriptor": "nation[key=n_nationkey; value=n_name]"},
           "count": {"keys": "SELECT COUNT(*) FROM nation", "values": "SELECT COUNT(*) FROM nation"}
         },
@@ -203,22 +203,22 @@
         },
         {
           "name": "v18_lo", "views": ["V18"], "role": "V18 LO = Lineitem join Orders, by o_custkey, read by the customer delta (LO- from dC)",
-          "found_by": {"circuit": 1, "descriptor": "Plus@join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice])"},
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity,l_suppkey], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice])"},
           "count": {"keys": "SELECT COUNT(DISTINCT o_custkey) FROM lineitem JOIN orders ON l_orderkey = o_orderkey", "values": "SELECT COUNT(*) FROM (SELECT DISTINCT o_custkey, o_orderkey, o_orderdate, o_totalprice, l_quantity FROM lineitem JOIN orders ON l_orderkey = o_orderkey)"}
         },
         {
           "name": "v18_loc", "views": ["V18"], "role": "V18 LOC = Customer join LO, by o_orderkey, read by the Q delta (LOC- from dQ)",
-          "found_by": {"circuit": 1, "descriptor": "Plus@join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))"},
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity,l_suppkey], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))"},
           "count": {"keys": "SELECT COUNT(DISTINCT o_orderkey) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey", "values": "SELECT COUNT(*) FROM (SELECT DISTINCT o_custkey, o_orderkey, o_orderdate, o_totalprice, l_quantity FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey)"}
         },
         {
           "name": "v18_sum_input", "views": ["V18"], "role": "V18 the outer aggregate's input integral: each order's rows of Q join LOC, grouped by the view's six columns, as the weight of a key-only row",
-          "found_by": {"circuit": 1, "descriptor": "Weigh(Plus@join(aggregate_linear_postprocess_persistent(lineitem[key=l_orderkey; value=l_quantity]), join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))))"},
+          "found_by": {"circuit": 1, "descriptor": "Weigh(Plus@join(aggregate_linear_postprocess_persistent(lineitem[key=l_orderkey; value=l_quantity]), join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity,l_suppkey], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))))"},
           "count": {"keys": "SELECT COUNT(DISTINCT o_orderkey) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey", "values": null}
         },
         {
           "name": "v18_sum_output", "views": ["V18"], "role": "V18 the outer aggregate's output: one row for each order with its sum of quantities, before the view's map",
-          "found_by": {"circuit": 1, "descriptor": "Upsert(AggregateIncremental(Weigh(Plus@join(aggregate_linear_postprocess_persistent(lineitem[key=l_orderkey; value=l_quantity]), join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))))))"},
+          "found_by": {"circuit": 1, "descriptor": "Upsert(AggregateIncremental(Weigh(Plus@join(aggregate_linear_postprocess_persistent(lineitem[key=l_orderkey; value=l_quantity]), join(customer[key=c_custkey; value=c_mktsegment,c_nationkey,c_name,c_phone,c_acctbal], join(lineitem[key=l_orderkey; value=l_linenumber,l_extendedprice,l_discount,l_shipdate,l_quantity,l_suppkey], orders[key=o_orderkey; value=o_orderpriority,o_orderdate,o_custkey,o_totalprice]))))))"},
           "count": {"keys": "SELECT COUNT(DISTINCT o_orderkey) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey", "values": "SELECT COUNT(DISTINCT o_orderkey) FROM customer JOIN orders ON c_custkey = o_custkey JOIN lineitem ON l_orderkey = o_orderkey"}
         },
         {
@@ -232,8 +232,8 @@
           "count": {"keys": "SELECT COUNT(*) FROM customer JOIN nation ON c_nationkey = n_nationkey", "values": "SELECT COUNT(*) FROM customer JOIN nation ON c_nationkey = n_nationkey"}
         },
         {
-          "name": "v7_supplier_by_nationkey", "views": ["V7", "V8"], "role": "V7, V8 S: Supplier by s_nationkey, read by the nation delta (S- from dN)",
-          "found_by": {"circuit": 1, "descriptor": "supplier[key=s_nationkey; value=s_suppkey]"},
+          "name": "v7_supplier_by_nationkey", "views": ["V7", "V8", "V21"], "role": "V7, V8 S: Supplier by s_nationkey (with s_name since V21), read by the nation delta (S- from dN); V21's NS join reads it too",
+          "found_by": {"circuit": 1, "descriptor": "supplier[key=s_nationkey; value=s_suppkey,s_name]"},
           "count": {"keys": "SELECT COUNT(DISTINCT s_nationkey) FROM supplier", "values": "SELECT COUNT(*) FROM supplier"}
         },
         {
@@ -248,7 +248,7 @@
         },
         {
           "name": "v7_ns", "views": ["V7", "V8"], "role": "V7, V8 NS = Nation join Supplier, by s_suppkey, read by the line delta",
-          "found_by": {"circuit": 1, "descriptor": "Plus@join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey])"},
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name])", "occurrence": 1},
           "count": {"keys": "SELECT COUNT(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey", "values": "SELECT COUNT(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey"}
         },
         {
@@ -288,7 +288,7 @@
         },
         {
           "name": "v8_lpns", "views": ["V8"], "role": "V8 LP join NS, read by the OCRN delta",
-          "found_by": {"circuit": 1, "descriptor": "Plus@join(join(lineitem[key=l_partkey; value=l_orderkey,l_linenumber,l_suppkey,l_extendedprice,l_discount], part[key=p_partkey; value=p_type]), join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey]))"},
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(join(lineitem[key=l_partkey; value=l_orderkey,l_linenumber,l_suppkey,l_extendedprice,l_discount], part[key=p_partkey; value=p_type]), join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]))"},
           "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem JOIN part ON l_partkey = p_partkey JOIN supplier ON l_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey", "values": "SELECT COUNT(*) FROM lineitem JOIN part ON l_partkey = p_partkey JOIN supplier ON l_suppkey = s_suppkey JOIN nation ON s_nationkey = n_nationkey"}
         },
         {
@@ -330,18 +330,98 @@
           "name": "view_v13", "views": ["V13"], "role": "the materialized view V13's integral: every customer with each of its orders, NULL-padded",
           "found_by": {"circuit": 1, "descriptor": "view v13"},
           "count": {"keys": "SELECT COUNT(*) FROM customer LEFT JOIN orders ON c_custkey = o_custkey", "values": null}
+        },
+        {
+          "name": "v21_sigma_late_lineitem_by_orderkey", "views": ["V21"], "role": "V21 sigma_late(L) by l_orderkey (the late lines with their supplier), read by the order delta of LO",
+          "found_by": {"circuit": 1, "descriptor": "lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey]"},
+          "count": {"keys": "SELECT COUNT(DISTINCT l_orderkey) FROM lineitem WHERE l_receiptdate > l_commitdate", "values": "SELECT COUNT(*) FROM lineitem WHERE l_receiptdate > l_commitdate"}
+        },
+        {
+          "name": "v21_sigma_f_orders_by_orderkey", "views": ["V21"], "role": "V21 sigma_F(O) by o_orderkey (the fulfilled orders with their customer), read by the line delta of LO",
+          "found_by": {"circuit": 1, "descriptor": "orders[where; key=o_orderkey; value=o_custkey]"},
+          "count": {"keys": "SELECT COUNT(*) FROM orders WHERE o_orderstatus = 'F'", "values": "SELECT COUNT(*) FROM orders WHERE o_orderstatus = 'F'"}
+        },
+        {
+          "name": "v21_lo", "views": ["V21"], "role": "V21 LO = sigma_late(L) join sigma_F(O), by l_suppkey, read by the NS delta",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate) SELECT COUNT(DISTINCT s) FROM lf", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate) SELECT COUNT(*) FROM lf"}
+        },
+        {
+          "name": "v21_ns", "views": ["V21"], "role": "V21 NS = Nation join Supplier, by s_suppkey (its own join; V7 and V8 have another), read by the LO delta",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name])", "occurrence": 2},
+          "count": {"keys": "SELECT COUNT(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey", "values": "SELECT COUNT(*) FROM supplier JOIN nation ON s_nationkey = n_nationkey"}
+        },
+        {
+          "name": "v21_w_map", "views": ["V21"], "role": "V21 W = NS join LO projected to the pair (order, supplier), as the key of a key-only row, one trace of the distinct's input",
+          "found_by": {"circuit": 1, "descriptor": "map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf) SELECT COUNT(*) FROM pairs", "values": null}
+        },
+        {
+          "name": "v21_p", "views": ["V21"], "role": "V21 P = distinct of the pairs of W, by o_orderkey: the pairs of the fulfilled orders' late lines, read by the join with Lineitem (E)",
+          "found_by": {"circuit": 1, "descriptor": "map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate) SELECT COUNT(DISTINCT o) FROM lf", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf) SELECT COUNT(*) FROM pairs"}
+        },
+        {
+          "name": "v21_e_input", "views": ["V21"], "role": "V21 E aggregate's input integral: the pairs of P with a line of another supplier in their order, as the weight (the count) of a key-only row",
+          "found_by": {"circuit": 1, "descriptor": "Weigh(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM e", "values": null}
+        },
+        {
+          "name": "v21_e_output", "views": ["V21"], "role": "V21 E the upsert's output: the same pairs, which the join with W reads",
+          "found_by": {"circuit": 1, "descriptor": "Upsert(AggregateIncremental(Weigh(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))))))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM e", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM e"}
+        },
+        {
+          "name": "v21_w_by_pair", "views": ["V21"], "role": "V21 W by the pair (order, supplier), with the line's columns, read by the E delta (WE)",
+          "found_by": {"circuit": 1, "descriptor": "map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf) SELECT COUNT(*) FROM pairs", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate) SELECT COUNT(*) FROM lf"}
+        },
+        {
+          "name": "v21_we_1", "views": ["V21"], "role": "V21 WE = E join W, the E side by pair: one of the join's two traces (key-only)",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(aggregate_linear_postprocess_persistent(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))))), map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))", "occurrence": 1},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM e", "values": null}
+        },
+        {
+          "name": "v21_p2", "views": ["V21"], "role": "V21 P' = distinct of WE's pairs, by o_orderkey: the pairs with another supplier's line, read by the join with the late lines (A)",
+          "found_by": {"circuit": 1, "descriptor": "map_index(distinct(join(aggregate_linear_postprocess_persistent(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))))), map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(DISTINCT o) FROM e", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM e"}
+        },
+        {
+          "name": "v21_a_input", "views": ["V21"], "role": "V21 A the second aggregate's input: the pairs of P' with a late line of another supplier",
+          "found_by": {"circuit": 1, "descriptor": "map_index(join_flatmap_balanced(map_index(distinct(join(aggregate_linear_postprocess_persistent(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))))), map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM a", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM a"}
+        },
+        {
+          "name": "v21_a_output", "views": ["V21"], "role": "V21 A the second aggregate's upsert output (MIN of the constant true): the pairs with a late line of another supplier",
+          "found_by": {"circuit": 1, "descriptor": "Upsert(AggregateIncremental(map_index(join_flatmap_balanced(map_index(distinct(join(aggregate_linear_postprocess_persistent(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))))), map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))))))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM a", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM a"}
+        },
+        {
+          "name": "v21_a_marks", "views": ["V21"], "role": "V21 A the aggregate's output marked and keyed by pair, which the left join from WE reads",
+          "found_by": {"circuit": 1, "descriptor": "map_index(aggregate_persistent(map_index(join_flatmap_balanced(map_index(distinct(join(aggregate_linear_postprocess_persistent(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))))), map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))))))))"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM a", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM a"}
+        },
+        {
+          "name": "v21_we_2", "views": ["V21"], "role": "V21 WE = E join W, the W side by pair: the other of the join's two traces, with the lines",
+          "found_by": {"circuit": 1, "descriptor": "Plus@join(aggregate_linear_postprocess_persistent(map_index(join_flatmap_balanced(map_index(distinct(map(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey])))))))), map_index(join(join(nation[key=n_nationkey; value=n_name], supplier[key=s_nationkey; value=s_suppkey,s_name]), join(lineitem[where; key=l_orderkey; value=l_linenumber,l_suppkey], orders[where; key=o_orderkey; value=o_custkey]))))", "occurrence": 2},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM e", "values": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)) SELECT COUNT(*) FROM lf JOIN e ON lf.o = e.o AND lf.s = e.s"}
+        },
+        {
+          "name": "view_v21", "views": ["V21"], "role": "the materialized view V21's integral: the late lines of fulfilled orders whose supplier is the only late one of an order that has another supplier",
+          "found_by": {"circuit": 1, "descriptor": "view v21"},
+          "count": {"keys": "WITH lf AS (SELECT l_orderkey o, l_suppkey s, l_linenumber n, o_custkey c FROM lineitem JOIN orders ON l_orderkey = o_orderkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM lf WHERE EXISTS (SELECT 1 FROM e WHERE e.o = lf.o AND e.s = lf.s) AND NOT EXISTS (SELECT 1 FROM a WHERE a.o = lf.o AND a.s = lf.s)", "values": null}
         }
       ]
     },
     "reconstructed": {
-      "state_above_region": {"integrate": 2, "shard_accumulate_trace": 2, "stored_w": 2},
+      "state_above_region": {"integrate": 2, "shard_accumulate_trace": 2, "stored_w": 3},
       "state_files": [
         {
           "name": "base_error_view_delay", "views": [], "role": "the base circuit's delay of the catalog's constant empty input to its error view; no view's state",
           "found_by": {"circuit": 0, "descriptor": "Z^-1 in root"}
         },
         {
-          "name": "v10_nation_integral", "views": ["V10", "V5", "V7", "V8"], "role": "Nation's integral above the sort boundary (a stock integrate, 25 rows), joined by the re-indexed deltas of V10 and V5; shared by the two views",
+          "name": "v10_nation_integral", "views": ["V10", "V5", "V7", "V8", "V21"], "role": "Nation's integral above the sort boundary (a stock integrate, 25 rows), joined by the re-indexed deltas of V10 and V5; shared by the two views",
           "found_by": {"circuit": 1, "descriptor": "Z^-1 in integrate", "occurrence": 1}
         },
         {
@@ -386,7 +466,7 @@
           "count": {"keys": "SELECT COUNT(*) FROM part", "values": "SELECT COUNT(*) FROM part"}
         },
         {
-          "name": "merged_index", "views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22", "V13"], "role": "the COL merged index: one entry per customer, order and line item, shared by every view",
+          "name": "merged_index", "views": ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V8", "V22", "V13", "V21"], "role": "the COL merged index: one entry per customer, order and line item, shared by every view",
           "found_by": {"named": "q3_manual_merged_index"},
           "count": {"keys": "SELECT (SELECT COUNT(*) FROM customer) + (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM lineitem)", "values": "SELECT (SELECT COUNT(*) FROM customer) + (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM lineitem)"}
         },
@@ -396,7 +476,7 @@
           "count": {"keys": "SELECT COUNT(DISTINCT l_suppkey) FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON c_custkey = o_custkey", "values": "SELECT COUNT(*) FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON c_custkey = o_custkey"}
         },
         {
-          "name": "v5_supplier_by_suppkey", "views": ["V5", "V7", "V8"], "role": "V5 S: Supplier by s_suppkey, the stock join's trace above the sort boundary, read by the stored W's delta (S+ from dW)",
+          "name": "v5_supplier_by_suppkey", "views": ["V5", "V7", "V8", "V21"], "role": "V5 S: Supplier by s_suppkey, the stock join's trace above the sort boundary, read by the stored W's delta (S+ from dW)",
           "found_by": {"circuit": 1, "descriptor": "input", "occurrence": 1},
           "count": {"keys": "SELECT COUNT(*) FROM supplier", "values": "SELECT COUNT(*) FROM supplier"}
         },
@@ -459,6 +539,16 @@
           "name": "view_v13", "views": ["V13"], "role": "the materialized view V13's integral: every customer with each of its orders, NULL-padded",
           "found_by": {"circuit": 1, "descriptor": "view v13"},
           "count": {"keys": "SELECT COUNT(*) FROM customer LEFT JOIN orders ON c_custkey = o_custkey", "values": null}
+        },
+        {
+          "name": "w_21_stored_w", "views": ["V21"], "role": "V21's own stored W: the pipeline's rows (the late lines of fulfilled orders whose supplier is the only late one of an order with another supplier), re-indexed by l_suppkey and integrated, in the third region `stored_w`; the join with Supplier reuses it through the trace cache (the graph holds one trace of it), read by the supplier delta (W- from dS)",
+          "found_by": {"circuit": 1, "descriptor": "stored_w", "occurrence": 3},
+          "count": {"keys": "WITH lf AS (SELECT l_suppkey s, l_orderkey o, l_linenumber n FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON c_custkey = o_custkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(DISTINCT s) FROM lf WHERE EXISTS (SELECT 1 FROM e WHERE e.o = lf.o AND e.s = lf.s) AND NOT EXISTS (SELECT 1 FROM a WHERE a.o = lf.o AND a.s = lf.s)", "values": "WITH lf AS (SELECT l_suppkey s, l_orderkey o, l_linenumber n FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON c_custkey = o_custkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM lf WHERE EXISTS (SELECT 1 FROM e WHERE e.o = lf.o AND e.s = lf.s) AND NOT EXISTS (SELECT 1 FROM a WHERE a.o = lf.o AND a.s = lf.s)"}
+        },
+        {
+          "name": "view_v21", "views": ["V21"], "role": "the materialized view V21's integral",
+          "found_by": {"circuit": 1, "descriptor": "view v21"},
+          "count": {"keys": "WITH lf AS (SELECT l_suppkey s, l_orderkey o FROM lineitem JOIN orders ON l_orderkey = o_orderkey JOIN customer ON c_custkey = o_custkey WHERE o_orderstatus = 'F' AND l_receiptdate > l_commitdate), pairs AS (SELECT DISTINCT o, s FROM lf), e AS (SELECT o, s FROM pairs WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = pairs.o AND x.l_suppkey <> pairs.s)), a AS (SELECT o, s FROM e WHERE EXISTS (SELECT 1 FROM lineitem x WHERE x.l_orderkey = e.o AND x.l_suppkey <> e.s AND x.l_receiptdate > x.l_commitdate)) SELECT COUNT(*) FROM lf WHERE EXISTS (SELECT 1 FROM e WHERE e.o = lf.o AND e.s = lf.s) AND NOT EXISTS (SELECT 1 FROM a WHERE a.o = lf.o AND a.s = lf.s)", "values": null}
         }
       ]
     }
