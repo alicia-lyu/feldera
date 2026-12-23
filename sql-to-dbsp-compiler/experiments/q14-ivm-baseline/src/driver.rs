@@ -794,8 +794,8 @@ fn reopen(config: &Config, directory: &Path) -> Result<(Pipeline, ImageManifest,
         bail!("image has no storage directory: {}", storage.display());
     }
     let started = Instant::now();
-    let pipeline = Pipeline::reopen(config.circuit_config(Some(&storage))?, &manifest.checkpoint)?;
-    #[cfg(feature = "merged-index")]
+    let mut pipeline =
+        Pipeline::reopen(config.circuit_config(Some(&storage))?, &manifest.checkpoint)?;
     // A reopened pipeline's outputs are empty until a transaction runs.
     pipeline.transact(Change::default(), false)?;
     if !pipeline.view_delta()?.is_empty() {
