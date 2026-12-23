@@ -48,15 +48,16 @@
 //!
 //! # The hook
 //!
-//! [`Q21Query`] is the per-node hook ([`crate::per_node::NodeAccumulator`]) at an order, but its
-//! readers are keyed by the order and a column of its lines, the supplier. The pair
-//! `(custkey, orderkey, suppkey)` is not a trie node, yet it sorts under the order's prefix, so
-//! every request is an order node and every read stays inside that node's lines. The hook opens
-//! an order if `P⁺` requests it (the order has a line in `ΔL`) or `ΔO` has a row there, adds every
-//! line's contribution to its supplier's counts before (`Old`) and after (`Old` plus `Dlt`), and
-//! when the order ends emits the five readers' rows for each supplier, in ascending order.
-//! Requests of the hook-built readers are the orders it opens, a superset of the keys of the
-//! circuit's deltas.
+//! [`Q21Query`] walks an order's lines with the skeleton of the per-node hook
+//! ([`crate::node_hook::NodeWalker`], shared with [`crate::per_node`]'s aggregate), and
+//! [`SupplierHook`] supplies what is V21's: its readers are keyed by the order and a column of its
+//! lines, the supplier. The pair `(custkey, orderkey, suppkey)` is not a trie node, yet it sorts
+//! under the order's prefix, so every request is an order node and every read stays inside that
+//! node's lines. The walker opens an order if `P⁺` requests it (the order has a line in `ΔL`) or
+//! `ΔO` has a row there; the hook reads the order's status from its own entry, adds every line's
+//! contribution to its supplier's counts before (`Old`) and after (`Old` plus `Dlt`), and when the
+//! order ends emits the five readers' rows for each supplier, in ascending order. Requests of the
+//! hook-built readers are the orders it opens, a superset of the keys of the circuit's deltas.
 
 use std::collections::BTreeMap;
 
@@ -64,9 +65,8 @@ use dbsp::{
     circuit::RootCircuit,
     mono::UpsertedKeys,
     trace::merged_index::{
-        AggregateInput, DeltaReader, DrivingDelta, JoinPartner, MergedIndexDefinition,
-        PartnerState, Position, Reader, ReaderDefinition, SealedReader, SourceId, StoredReader,
-        ZSetInput,
+        AggregateInput, DeltaReader, DrivingDelta, JoinPartner, PartnerState, Position, Reader,
+        ReaderDefinition, SealedReader, SourceId, StoredReader, ZSetInput,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2, Tup3},
@@ -81,6 +81,8 @@ use super::{
     col_scan::{LinesByNodeVector, OrderAfter, OrderNode, OrdersByNodeVector, SharedReaders},
     col_transaction::ColQuery,
     col_views::{order_request, ColViews, NamedReaderCounts},
+    node_hook::{NodeHook, NodeWalker, Side},
+    per_node::{AggregateLevel, OrderLevel},
     q4::{is_late, LateLines},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
@@ -240,13 +242,9 @@ struct SupplierCounts {
     after: Counts,
 }
 
-/// The order whose lines the hook is accumulating.
+/// The state of the order that the walker has open: each supplier's lines, and the order's status.
+#[derive(Default)]
 struct OpenOrder {
-    node: OrderNode,
-    /// The order's request prefix.
-    prefix: Vec<u8>,
-    /// Whether `P⁺` requests the order (a line of `ΔL`), so that the hook builds its rows.
-    counted: bool,
     /// Whether the order is fulfilled before the transaction and after it.
     fulfilled_before: bool,
     fulfilled_after: bool,
@@ -257,24 +255,13 @@ struct OpenOrder {
 }
 
 impl OpenOrder {
-    fn new(node: OrderNode, prefix: Vec<u8>, counted: bool) -> Self {
-        Self {
-            node,
-            prefix,
-            counted,
-            fulfilled_before: false,
-            fulfilled_after: false,
-            suppliers: BTreeMap::new(),
-            late_after: BTreeMap::new(),
-        }
-    }
-
-    /// Adds `weight` copies of a line, before the transaction if `in_old`, and after it always.
-    fn add_line(&mut self, line: &LineRow, weight: ZWeight, in_old: bool) {
+    /// Adds `weight` copies of a line, before the transaction if it is in `Old`, and after it
+    /// always.
+    fn add_line(&mut self, line: &LineRow, weight: ZWeight, side: Side) {
         let supplier = line.8;
         let late = i64::from(is_late(line));
         let counts = self.suppliers.entry(supplier).or_default();
-        if in_old {
+        if side == Side::Old {
             counts.before.lines += weight;
             counts.before.late += late * weight;
         }
@@ -298,66 +285,71 @@ fn fulfilled_weight<'a>(payloads: impl Iterator<Item = (&'a Payload, &'a ZWeight
         .sum()
 }
 
-/// Q21 as a query of COL's scan: its five hook-built readers and its sources on the shared `O⁺`
-/// and `L⁻`, registered when it is built.
-pub(crate) struct Q21Query {
+/// V21's five hook-built readers, as a [`NodeHook`] at an order. `P⁺` counts the orders (a line of
+/// `ΔL`); every open order is requested for the other four.
+struct SupplierHook {
     lo_before: Reader<LoWeightsBefore>,
     pairs_after: Reader<PairsAfter>,
     totals_after: Reader<ExistsTotalsAfter>,
     output_before: Reader<ExistsOutputBefore>,
     lo_after: Reader<LoLinesAfter>,
-    open: Option<OpenOrder>,
-    /// The request prefix of the last order the scan has reached, at its own entry or at its
-    /// first line, so that an order is visited once.
-    reached: Option<Vec<u8>>,
-    /// [`LateLines`] on the shared `O⁺`.
-    orders_source: SourceId,
-    /// [`LateLines`] and [`OrdersDriving`] on the shared `L⁻`.
-    late_lines_source: SourceId,
-    orders_driving_source: SourceId,
 }
 
-impl Q21Query {
-    /// Registers V21's sources on `shared`'s `O⁺` and `L⁻`.
-    pub(crate) fn new(shared: &mut SharedReaders) -> Result<Self, String> {
-        Ok(Self {
-            lo_before: Reader::new()?,
-            pairs_after: Reader::new()?,
-            totals_after: Reader::new()?,
-            output_before: Reader::new()?,
-            lo_after: Reader::new()?,
-            open: None,
-            reached: None,
-            orders_source: shared.orders_after.add_source::<LateLines>()?,
-            late_lines_source: shared.lines_before.add_source::<LateLines>()?,
-            orders_driving_source: shared.lines_before.add_source::<OrdersDriving>()?,
-        })
+impl NodeHook for SupplierHook {
+    type Node = OrderNode;
+    type Open = OpenOrder;
+
+    fn request_width(&self) -> usize {
+        self.pairs_after.request_width()
     }
 
-    /// Seals the readers.
-    pub(crate) fn into_collected(self) -> Result<Q21Readers, String> {
-        if self.open.is_some() {
-            return Err("an order is still open: the scan did not finish the query".into());
-        }
-        Ok(Q21Readers {
-            lo_before: self.lo_before.into_sealed()?,
-            pairs_after: self.pairs_after.into_sealed()?,
-            totals_after: self.totals_after.into_sealed()?,
-            output_before: self.output_before.into_sealed()?,
-            lo_after: self.lo_after.into_sealed()?,
-            orders_source: self.orders_source,
-            late_lines_source: self.late_lines_source,
-            orders_driving_source: self.orders_driving_source,
-        })
+    fn node_of(key: &Key) -> Result<OrderNode, String> {
+        OrderLevel::node(key)
     }
 
-    /// Closes the open order: emits, for each supplier of the order in ascending order, the rows
-    /// of the five readers.
-    fn close_order(&mut self) -> Result<(), String> {
-        let Some(order) = self.open.take() else {
-            return Ok(());
+    fn counts(&mut self, prefix: &[u8]) -> bool {
+        self.pairs_after.requests_mut().has(prefix)
+    }
+
+    fn open(&mut self, _order: &OrderNode, prefix: &[u8]) -> Result<OpenOrder, String> {
+        self.lo_before.request(prefix)?;
+        self.totals_after.request(prefix)?;
+        self.output_before.request(prefix)?;
+        self.lo_after.request(prefix)?;
+        Ok(OpenOrder::default())
+    }
+
+    /// The order's own entry gives its status, before and after.
+    fn read_own_entry(
+        order: &mut OpenOrder,
+        position: &mut Position<'_, '_, Definition>,
+    ) -> Result<(), String> {
+        let dlt = fulfilled_weight(position.dlt().iter().map(|(p, w)| (p, w)));
+        let old = if position.in_old() {
+            fulfilled_weight(position.decoded()?.old.iter().map(|(p, w)| (p, w)))
+        } else {
+            0
         };
-        let Tup2(custkey, orderkey) = order.node;
+        order.fulfilled_before = old > 0;
+        order.fulfilled_after = old + dlt > 0;
+        Ok(())
+    }
+
+    fn add_child(
+        order: &mut OpenOrder,
+        key: &Key,
+        payload: &Payload,
+        weight: ZWeight,
+        side: Side,
+    ) -> Result<(), String> {
+        let (_, line) = unfold_line_row(key, payload)?;
+        order.add_line(&line, weight, side);
+        Ok(())
+    }
+
+    /// Emits, for each supplier of the order in ascending order, the rows of the five readers.
+    fn close(&mut self, node: OrderNode, counted: bool, order: OpenOrder) -> Result<(), String> {
+        let Tup2(custkey, orderkey) = node;
         let total_before = order
             .suppliers
             .values()
@@ -388,8 +380,8 @@ impl Q21Query {
             if weight_before > 0 {
                 self.lo_before.push_ordered_row(pair, (), weight_before)?;
             }
-            if order.counted && weight_after > 0 {
-                self.pairs_after.push_ordered_row(order.node, supplier, 1)?;
+            if counted && weight_after > 0 {
+                self.pairs_after.push_ordered_row(node, supplier, 1)?;
             }
             if weight_after > 0 {
                 let other = Tup2(
@@ -424,109 +416,70 @@ impl Q21Query {
         Ok(())
     }
 
-    /// The request prefix of the order at or above `folded`.
-    fn order_prefix(&self, folded: &[u8]) -> Result<Vec<u8>, String> {
-        Ok(folded
-            .get(..self.pairs_after.request_width())
-            .ok_or_else(|| format!("key {folded:?} is shorter than its order's request prefix"))?
-            .to_vec())
+    /// `P⁺` notes its requests in the capture of `Dlt`; the other readers' requests come from the
+    /// hook.
+    fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
+        vec![&mut self.pairs_after]
+    }
+}
+
+/// Q21 as a query of COL's scan: the walk of its [`SupplierHook`], and its sources on the shared
+/// `O⁺` and `L⁻`, registered when it is built.
+pub(crate) struct Q21Query {
+    orders: NodeWalker<SupplierHook>,
+    /// [`LateLines`] on the shared `O⁺`.
+    orders_source: SourceId,
+    /// [`LateLines`] and [`OrdersDriving`] on the shared `L⁻`.
+    late_lines_source: SourceId,
+    orders_driving_source: SourceId,
+}
+
+impl Q21Query {
+    /// Registers V21's sources on `shared`'s `O⁺` and `L⁻`.
+    pub(crate) fn new(shared: &mut SharedReaders) -> Result<Self, String> {
+        Ok(Self {
+            orders: NodeWalker::around(SupplierHook {
+                lo_before: Reader::new()?,
+                pairs_after: Reader::new()?,
+                totals_after: Reader::new()?,
+                output_before: Reader::new()?,
+                lo_after: Reader::new()?,
+            }),
+            orders_source: shared.orders_after.add_source::<LateLines>()?,
+            late_lines_source: shared.lines_before.add_source::<LateLines>()?,
+            orders_driving_source: shared.lines_before.add_source::<OrdersDriving>()?,
+        })
     }
 
-    /// Closes the order before this one and opens this one if `P⁺` requests it or `ΔO` has a row
-    /// at the position (`order_here`). An open order is requested for the other four readers.
-    fn open_order(
-        &mut self,
-        position: &mut Position<'_, '_, Definition>,
-        order_here: bool,
-    ) -> Result<(), String> {
-        self.close_order()?;
-        let folded = position.key().ok_or("a routed position has a key")?;
-        let prefix = self.order_prefix(folded)?;
-        self.reached = Some(prefix.clone());
-        let counted = self.pairs_after.requests_mut().has(&prefix);
-        if !counted && !order_here {
-            return Ok(());
-        }
-        let node = match Definition::unfold(folded)? {
-            Key::OrdersByCustkeyOrderkey(key) => Tup2(key.custkey, key.orderkey),
-            Key::LineitemByCustkeyOrderkeyLinenumber(key) => Tup2(key.custkey, key.orderkey),
-            other => {
-                return Err(format!(
-                    "expected an Orders or Lineitem key, found {other:?}"
-                ))
-            }
-        };
-        self.lo_before.request(&prefix)?;
-        self.totals_after.request(&prefix)?;
-        self.output_before.request(&prefix)?;
-        self.lo_after.request(&prefix)?;
-        let mut order = OpenOrder::new(node, prefix, counted);
-        // The order's own entry, if the position is one, gives its status.
-        if matches!(Definition::unfold(folded)?, Key::OrdersByCustkeyOrderkey(_)) {
-            let dlt = fulfilled_weight(position.dlt().iter().map(|(p, w)| (p, w)));
-            let old = if position.in_old() {
-                fulfilled_weight(position.decoded()?.old.iter().map(|(p, w)| (p, w)))
-            } else {
-                0
-            };
-            order.fulfilled_before = old > 0;
-            order.fulfilled_after = old + dlt > 0;
-        }
-        self.open = Some(order);
-        Ok(())
-    }
-
-    /// The line step: adds the line at this position, before and after the transaction, to the
-    /// open order, if it belongs to it. An order with no entry of its own (its lines arrived
-    /// first) is reached at its first line and opened then.
-    fn line_position(&mut self, position: &mut Position<'_, '_, Definition>) -> Result<(), String> {
-        let folded = position.key().ok_or("a routed position has a key")?;
-        let prefix = self.order_prefix(folded)?;
-        if self.reached.as_ref() != Some(&prefix) {
-            self.open_order(position, false)?;
-        }
-        let Some(order) = &self.open else {
-            return Ok(());
-        };
-        let folded = position.key().ok_or("a routed position has a key")?;
-        if !folded.starts_with(&order.prefix) {
-            return Ok(());
-        }
-        let key = Definition::unfold(folded)?;
-        let mut lines = Vec::new();
-        for (payload, weight) in position.dlt() {
-            let (_, line) = unfold_line_row(&key, payload)?;
-            lines.push((line, *weight, false));
-        }
-        if position.in_old() {
-            for (payload, weight) in &position.decoded()?.old {
-                let (_, line) = unfold_line_row(&key, payload)?;
-                lines.push((line, *weight, true));
-            }
-        }
-        let order = self.open.as_mut().expect("the order was open above");
-        for (line, weight, in_old) in lines {
-            order.add_line(&line, weight, in_old);
-        }
-        Ok(())
+    /// Seals the readers.
+    pub(crate) fn into_collected(self) -> Result<Q21Readers, String> {
+        let hook = self.orders.into_hook()?;
+        Ok(Q21Readers {
+            lo_before: hook.lo_before.into_sealed()?,
+            pairs_after: hook.pairs_after.into_sealed()?,
+            totals_after: hook.totals_after.into_sealed()?,
+            output_before: hook.output_before.into_sealed()?,
+            lo_after: hook.lo_after.into_sealed()?,
+            orders_source: self.orders_source,
+            late_lines_source: self.late_lines_source,
+            orders_driving_source: self.orders_driving_source,
+        })
     }
 }
 
 impl ColQuery for Q21Query {
-    /// `P⁺` notes its requests in the capture of `Dlt`; the other readers' requests come from the
-    /// hook.
     fn readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
-        vec![&mut self.pairs_after]
+        self.orders.capture_readers()
     }
 
     /// Every reader's rows are built by the hook, so the routing has none to fill.
     fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
-        Vec::new()
+        self.orders.stored_readers()
     }
 
     /// A new group ends the last order of the previous one.
     fn enter_group(&mut self, _prefix: &[u8]) -> Result<(), String> {
-        self.close_order()
+        self.orders.enter_group()
     }
 
     /// The hook's step at a position, before the routing. An order closes the one before it and
@@ -544,16 +497,18 @@ impl ColQuery for Q21Query {
         match stream {
             INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY => {
                 let order_here = !position.dlt().is_empty();
-                self.open_order(position, order_here)
+                self.orders.node_position(position, |_| order_here)
             }
-            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => self.line_position(position),
+            INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER => {
+                self.orders.child_position(position)
+            }
             _ => Ok(()),
         }
     }
 
     /// The last order of the scan ends here.
     fn finish(&mut self) -> Result<(), String> {
-        self.close_order()
+        self.orders.finish()
     }
 }
 

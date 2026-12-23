@@ -27,11 +27,13 @@
 //!   [`NodeOutputBefore`] is its output before (Q4's and Q22's `D⁻`, Q18's `Q⁻`), which the upsert
 //!   and the join following the aggregate both read. [`NodeChildren`] is the request side of the
 //!   first, which a view also registers on a shared reader.
-//! - **The hook** ([`NodeAccumulator`]). The chain's hook acts at a parent, before its children,
-//!   but a node's total is known only after its last child. The accumulator therefore acts at both
-//!   ends of a node: it opens the node at its position, adds each child's contribution before
-//!   (`Old`) and after (`Old` plus `Dlt`) the transaction, and closes the node when the next node,
-//!   the next group, or the end of the scan arrives.
+//! - **The hook** ([`AggregateHook`], walked by [`NodeAccumulator`]). The chain's hook acts at a
+//!   parent, before its children, but a node's total is known only after its last child, so the
+//!   hook acts at both ends of a node. The walk itself (open at the node or at its first child,
+//!   the `Old` and `Dlt` sides, close at the next node, group or end of the scan) is
+//!   [`crate::node_hook::NodeWalker`], which V21's supplier map also uses. [`AggregateHook`] is the
+//!   aggregate's part: it adds each child's contribution before (`Old`) and after (`Old` plus
+//!   `Dlt`) the transaction, and pushes the two readers' rows at the close.
 //! - **The circuit** ([`aggregate`], and [`aggregate_then_join`] for an inner join after it): the
 //!   aggregate over the children that take part.
 //! - **The partner reads** of the two readers ([`ColViews::node_totals_after`] and the two output
@@ -45,9 +47,8 @@ use dbsp::{
     dynamic::{DynWeight, Erase},
     mono::UpsertedKeys,
     trace::merged_index::{
-        AggregateInput, DeltaReader, DrivingDelta, JoinPartner, MergedIndexDefinition,
-        PartnerState, Position, Reader, ReaderDefinition, RequestSource, SealedReader,
-        StoredReader,
+        AggregateInput, DeltaReader, DrivingDelta, JoinPartner, PartnerState, Reader,
+        ReaderDefinition, RequestSource, SealedReader,
     },
     typed_batch::SpineSnapshot,
     utils::{Tup1, Tup2},
@@ -59,6 +60,7 @@ use super::{
     col_deltas::{unfold_line_row, LineRow},
     col_scan::{CollectedReaders, OrderNode},
     col_views::{customer_request, order_request, ColViews},
+    node_hook::{NodeHook, NodeWalker, Side},
     q3::{ChainColumnsCol, ChainOrderRow},
     CustomerOrdersLineitemDefinition as Definition, Key, Payload, INDEX_ID_CUSTOMER_BY_CUSTKEY,
     INDEX_ID_LINEITEM_BY_CUSTKEY_ORDERKEY_LINENUMBER, INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY,
@@ -290,49 +292,38 @@ impl<A: PerNodeAggregate> ReaderDefinition for NodeOutputBefore<A> {
 
 // ---- The hook ----
 
-/// The node whose children the hook is accumulating.
-struct OpenNode<A: PerNodeAggregate> {
-    node: Node<A>,
-    /// The node's request prefix: the first `REQUEST_DEPTH` fields of its key and its children's.
-    prefix: Vec<u8>,
-    /// Whether the input reader requests the node (the aggregate reads its total). A node that
-    /// is open for another reason is open for the output reader alone.
-    counted: bool,
-    /// The total of the node's children before the transaction (`Old`).
+/// An open node's totals: the children's contributions before the transaction (`Old`) and after
+/// it (`Old` plus `Dlt`).
+pub(crate) struct OpenTotals<A: PerNodeAggregate> {
     before: A::Total,
-    /// The same after it (`Old` plus `Dlt`).
     after: A::Total,
 }
 
-/// The hook of a per-node aggregate: its two readers, and the node it is accumulating.
-pub(crate) struct NodeAccumulator<A: PerNodeAggregate> {
-    totals: Reader<NodeTotalAfter<A>>,
-    outputs: Reader<NodeOutputBefore<A>>,
-    open: Option<OpenNode<A>>,
-    /// The request prefix of the last node the scan has reached, at its own entry or at its
-    /// first child, so that a node is visited once.
-    reached: Option<Vec<u8>>,
+impl<A: PerNodeAggregate> OpenTotals<A> {
+    fn add(&mut self, contribution: &A::Total, side: Side) {
+        if side == Side::Old {
+            self.before.add_assign_by_ref(contribution);
+        }
+        self.after.add_assign_by_ref(contribution);
+    }
 }
 
-impl<A: PerNodeAggregate> NodeAccumulator<A> {
+/// The readers of a per-node aggregate, as a [`NodeHook`]: the input reader counts the nodes, and
+/// every open node is requested for the output reader.
+pub(crate) struct AggregateHook<A: PerNodeAggregate> {
+    totals: Reader<NodeTotalAfter<A>>,
+    outputs: Reader<NodeOutputBefore<A>>,
+}
+
+/// The hook of a per-node aggregate: [`AggregateHook`] walked by the skeleton.
+pub(crate) type NodeAccumulator<A> = NodeWalker<AggregateHook<A>>;
+
+impl<A: PerNodeAggregate> NodeWalker<AggregateHook<A>> {
     pub(crate) fn new() -> Result<Self, String> {
-        Ok(Self {
+        Ok(Self::around(AggregateHook {
             totals: Reader::new()?,
             outputs: Reader::new()?,
-            open: None,
-            reached: None,
-        })
-    }
-
-    /// The input reader notes its requests in the capture of `Dlt`; the output reader's requests
-    /// come from the hook.
-    pub(crate) fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
-        vec![&mut self.totals]
-    }
-
-    /// Both readers' rows are built by the hook, so the routing has none to fill.
-    pub(crate) fn stored_readers(&mut self) -> Vec<&mut dyn StoredReader<Definition>> {
-        Vec::new()
+        }))
     }
 
     /// Seals the readers: the input reader, then the output reader.
@@ -346,142 +337,92 @@ impl<A: PerNodeAggregate> NodeAccumulator<A> {
         ),
         String,
     > {
-        if self.open.is_some() {
-            return Err("a node is still open: the scan did not finish the query".into());
-        }
-        Ok((self.totals.into_sealed()?, self.outputs.into_sealed()?))
+        let hook = self.into_hook()?;
+        Ok((hook.totals.into_sealed()?, hook.outputs.into_sealed()?))
     }
+}
 
-    /// Closes the open node, if any: pushes the input reader's row with the after total, and the
-    /// output reader's row if the node had a child before. Nodes end in ascending order, so the
-    /// rows arrive ascending.
-    pub(crate) fn close_node(&mut self) -> Result<(), String> {
-        let Some(node) = self.open.take() else {
-            return Ok(());
-        };
-        if node.counted && A::count(&node.after) != 0 {
-            self.totals.push_ordered_row(node.node, (), node.after)?;
-        }
-        if A::count(&node.before) > 0 {
-            self.outputs
-                .push_ordered_row(node.node, A::output(&node.before), 1)?;
-        }
-        Ok(())
-    }
-
-    /// The node step: closes the node before this one, and opens this one if the input reader
-    /// requests it or `open_anyway` says so for the node's request prefix (the view's other
-    /// reason: V4's `ΔO` has a row here, V18's chain put the order in `ΔJ`, V22's `ΔC` has a row
-    /// here). An open node is requested for the output reader.
-    pub(crate) fn node_position(
-        &mut self,
-        position: &mut Position<'_, '_, Definition>,
-        open_anyway: impl FnOnce(&[u8]) -> bool,
-    ) -> Result<(), String> {
-        self.close_node()?;
-        let folded = position.key().ok_or("a routed position has a key")?;
-        let prefix = self.node_prefix(folded)?;
-        self.reached = Some(prefix.clone());
-        let counted = self.totals.requests_mut().has(&prefix);
-        if !counted && !open_anyway(&prefix) {
-            return Ok(());
-        }
-        let node = A::Level::node(&Definition::unfold(folded)?)?;
-        self.outputs.request(&prefix)?;
-        self.open = Some(OpenNode {
-            node,
-            prefix,
-            counted,
-            before: A::Total::zero(),
-            after: A::Total::zero(),
-        });
-        Ok(())
-    }
-
-    /// The request prefix of the node at or above `folded`.
-    fn node_prefix(&self, folded: &[u8]) -> Result<Vec<u8>, String> {
-        Ok(folded
-            .get(..self.totals.request_width())
-            .ok_or_else(|| format!("key {folded:?} is shorter than its node's request prefix"))?
-            .to_vec())
-    }
-
+impl<A: PerNodeAggregate> AggregateHook<A> {
     /// What a child adds to a total, for the child's weight in a run: zero if it takes no part.
     fn weighed_contribution(
         key: &Key,
         payload: &Payload,
-        weight: &ZWeight,
+        weight: ZWeight,
     ) -> Result<A::Total, String> {
         let (_, child) = A::Level::unfold_child(key, payload)?;
         if A::FILTERS_CHILDREN && !A::takes_part(&child) {
             return Ok(A::Total::zero());
         }
-        Ok(A::contribution(&child).mul_by_ref(weight))
+        Ok(A::contribution(&child).mul_by_ref(&weight))
+    }
+}
+
+impl<A: PerNodeAggregate> NodeHook for AggregateHook<A> {
+    type Node = Node<A>;
+    type Open = OpenTotals<A>;
+
+    fn request_width(&self) -> usize {
+        self.totals.request_width()
     }
 
-    /// The child step: adds the contribution of the children at this position that take part,
-    /// before (`Old`) and after (`Old` plus `Dlt`), to the open node, if the child belongs to it.
-    /// This is what the circuit's σ then weigh sums over the transaction's children. The caller
-    /// calls it at the children's stream only. With a constant contribution, it reads `Old`'s
-    /// weight at the position and decodes no payload.
-    ///
-    /// A node with no entry of its own in `Old` or `Dlt` (Q22: orders that arrived before their
-    /// customer) is reached at its first child, which opens it as [`Self::node_position`] would,
-    /// with no other reason to open it.
-    pub(crate) fn child_position(
-        &mut self,
-        position: &mut Position<'_, '_, Definition>,
-    ) -> Result<(), String> {
-        let folded = position.key().ok_or("a routed position has a key")?;
-        let prefix = self.node_prefix(folded)?;
-        if self.reached.as_ref() != Some(&prefix) {
-            self.node_position(position, |_| false)?;
-        }
-        let Some(node) = &self.open else {
-            return Ok(());
-        };
-        let folded = position.key().ok_or("a routed position has a key")?;
-        if !folded.starts_with(&node.prefix) {
-            return Ok(());
-        }
-        let (old, dlt) = match A::constant_contribution() {
-            Some(unit) => {
-                let dlt_weight: ZWeight = position.dlt().iter().map(|(_, weight)| weight).sum();
-                (
-                    unit.mul_by_ref(&position.old_weight()?),
-                    unit.mul_by_ref(&dlt_weight),
-                )
-            }
-            None => {
-                let key = Definition::unfold(folded)?;
-                let mut dlt = A::Total::zero();
-                for (payload, weight) in position.dlt() {
-                    dlt.add_assign_by_ref(&Self::weighed_contribution(&key, payload, weight)?);
-                }
-                let mut old = A::Total::zero();
-                if position.in_old() {
-                    for (payload, weight) in &position.decoded()?.old {
-                        old.add_assign_by_ref(&Self::weighed_contribution(&key, payload, weight)?);
-                    }
-                }
-                (old, dlt)
-            }
-        };
-        let node = self.open.as_mut().expect("the node was open above");
-        node.before.add_assign_by_ref(&old);
-        node.after.add_assign_by_ref(&old);
-        node.after.add_assign_by_ref(&dlt);
+    fn node_of(key: &Key) -> Result<Node<A>, String> {
+        A::Level::node(key)
+    }
+
+    fn counts(&mut self, prefix: &[u8]) -> bool {
+        self.totals.requests_mut().has(prefix)
+    }
+
+    fn open(&mut self, _node: &Node<A>, prefix: &[u8]) -> Result<OpenTotals<A>, String> {
+        self.outputs.request(prefix)?;
+        Ok(OpenTotals {
+            before: A::Total::zero(),
+            after: A::Total::zero(),
+        })
+    }
+
+    /// With a constant contribution, a child adds it by its weight and no payload is decoded.
+    fn adds_by_weight() -> bool {
+        A::constant_contribution().is_some()
+    }
+
+    fn add_by_weight(open: &mut OpenTotals<A>, weight: ZWeight, side: Side) -> Result<(), String> {
+        let unit =
+            A::constant_contribution().ok_or("the aggregate's contribution is not constant")?;
+        open.add(&unit.mul_by_ref(&weight), side);
         Ok(())
     }
 
-    /// A new group ends the last node of the previous one.
-    pub(crate) fn enter_group(&mut self) -> Result<(), String> {
-        self.close_node()
+    /// The contribution of the child, if it takes part. This is what the circuit's σ then weigh
+    /// sums over the transaction's children.
+    fn add_child(
+        open: &mut OpenTotals<A>,
+        key: &Key,
+        payload: &Payload,
+        weight: ZWeight,
+        side: Side,
+    ) -> Result<(), String> {
+        open.add(&Self::weighed_contribution(key, payload, weight)?, side);
+        Ok(())
     }
 
-    /// The last node of the scan ends here.
-    pub(crate) fn finish(&mut self) -> Result<(), String> {
-        self.close_node()
+    /// Pushes the input reader's row with the after total, and the output reader's row if the
+    /// node had a child before.
+    fn close(&mut self, node: Node<A>, counted: bool, open: OpenTotals<A>) -> Result<(), String> {
+        if counted && A::count(&open.after) != 0 {
+            self.totals.push_ordered_row(node, (), open.after)?;
+        }
+        if A::count(&open.before) > 0 {
+            self.outputs
+                .push_ordered_row(node, A::output(&open.before), 1)?;
+        }
+        Ok(())
+    }
+
+    /// The input reader notes its requests in the capture of `Dlt`; the output reader's requests
+    /// come from the hook.
+    fn capture_readers(&mut self) -> Vec<&mut dyn DeltaReader<Definition>> {
+        vec![&mut self.totals]
     }
 }
 

@@ -10,6 +10,7 @@ pub mod col_transaction;
 pub mod col_views;
 /// The definition, generated from `col.mi` by `generate.sh`. Do not edit it.
 pub mod generated;
+pub mod node_hook;
 pub mod owners;
 pub mod per_node;
 pub mod placeholder;
