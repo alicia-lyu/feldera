@@ -21,6 +21,7 @@ page-cache eviction and no ``/usr/bin/time``, so that the small-scale check can 
 Mac. A smoke run never qualifies, and its timings mean nothing.
 """
 import argparse
+import itertools
 import json
 import os
 import platform
@@ -34,8 +35,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODES = {"native": [], "reconstructed": ["merged-index"]}
-# The sets of views that generate.sh and the driver's features take.
-VIEW_SETS = ["V14,V19", "V14", "V19"]
+ALL_VIEWS = ["V14", "V19", "V20"]
+# The sets of views that generate.sh and the driver's features take, every view first.
+VIEW_SETS = [",".join(views) for size in range(len(ALL_VIEWS), 0, -1)
+             for views in itertools.combinations(ALL_VIEWS, size)]
 TOOLCHAIN = "+1.96.1"
 GIB = 1 << 30
 MIB = 1 << 20

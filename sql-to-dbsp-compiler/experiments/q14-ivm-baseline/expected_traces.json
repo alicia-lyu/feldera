@@ -1,5 +1,5 @@
 {
-  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V14, V19). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
+  "comment": "The traces of an image that the plan implies, per mode, for the views over MI_P (V14, V19, V20). Read by col-ivm/trace_inventory.py (its docstring gives the notation of `found_by`); MI_P's view_check.sh runs it, and a new view adds its entries here (new-merged-index.md, item 11). `count` holds SQLite statements over the base .tbl files: `keys` for the key level, `values` for the value level (null: the trace has no value level). `views` names every view that reads the trace. A count is exact for a one-file trace and a lower bound for a trace of several files. The hand-written circuit has no trie_pipeline region yet, so the reconstructed section says so (`trie_pipeline_region`).",
   "tables": {
     "part": [
       "p_partkey",
@@ -101,15 +101,16 @@
           }
         },
         {
-          "name": "v14_v19_part_by_partkey",
+          "name": "v14_v19_v20_part_by_partkey",
           "views": [
             "V14",
-            "V19"
+            "V19",
+            "V20"
           ],
-          "role": "V14 and V19 P: Part by p_partkey with both views' columns, read by each view's line delta (P+ from dL and from sigma(dL)); V19 filters no part, so the compiler shares one trace",
+          "role": "V14, V19 and V20 P: Part by p_partkey with the three views' columns, read by the line delta (P+ from dL and from sigma(dL)) and the supply delta (P+ from dPS); V19 filters no part, so the compiler shares one trace",
           "found_by": {
             "circuit": 1,
-            "descriptor": "part[key=p_partkey; value=p_type,p_brand,p_size,p_container]"
+            "descriptor": "part[key=p_partkey; value=p_type,p_brand,p_size,p_container,p_name]"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part",
@@ -147,6 +148,21 @@
           }
         },
         {
+          "name": "v20_partsupp_by_partkey",
+          "views": [
+            "V20"
+          ],
+          "role": "V20 PS: Partsupp by ps_partkey with V20's columns, read by the part delta (PS- from dP)",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "partsupp[key=ps_partkey; value=ps_suppkey,ps_availqty]"
+          },
+          "count": {
+            "keys": "SELECT COUNT(DISTINCT ps_partkey) FROM partsupp",
+            "values": "SELECT COUNT(*) FROM partsupp"
+          }
+        },
+        {
           "name": "view_v14",
           "views": [
             "V14"
@@ -173,6 +189,21 @@
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v20",
+          "views": [
+            "V20"
+          ],
+          "role": "the materialized view V20's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v20"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey",
             "values": null
           }
         }
@@ -235,7 +266,8 @@
           "name": "merged_index",
           "views": [
             "V14",
-            "V19"
+            "V19",
+            "V20"
           ],
           "role": "the MI_P merged index: one entry per part, supply and line item",
           "found_by": {
@@ -273,6 +305,21 @@
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM part JOIN lineitem ON p_partkey = l_partkey WHERE l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON'",
+            "values": null
+          }
+        },
+        {
+          "name": "view_v20",
+          "views": [
+            "V20"
+          ],
+          "role": "the materialized view V20's integral",
+          "found_by": {
+            "circuit": 1,
+            "descriptor": "view v20"
+          },
+          "count": {
+            "keys": "SELECT COUNT(*) FROM part JOIN partsupp ON p_partkey = ps_partkey",
             "values": null
           }
         }

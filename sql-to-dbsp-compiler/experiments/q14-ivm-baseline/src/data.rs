@@ -21,6 +21,7 @@ pub trait Row {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct Part {
     pub key: i64,
+    pub name: String,
     pub brand: String,
     pub part_type: String,
     pub size: i32,
@@ -50,8 +51,8 @@ pub struct Line {
 
 impl Row for Part {
     fn json(&self) -> Value {
-        json!({"p_partkey": self.key, "p_brand": self.brand, "p_type": self.part_type,
-            "p_size": self.size, "p_container": self.container})
+        json!({"p_partkey": self.key, "p_name": self.name, "p_brand": self.brand,
+            "p_type": self.part_type, "p_size": self.size, "p_container": self.container})
     }
 
     fn key_json(&self) -> Value {
@@ -65,6 +66,7 @@ impl Part {
         let f = tbl_fields(row, 9)?;
         Ok(Self {
             key: f[0].parse()?,
+            name: f[1].to_owned(),
             brand: f[3].to_owned(),
             part_type: f[4].to_owned(),
             size: f[5].parse()?,
@@ -75,6 +77,7 @@ impl Part {
     pub fn parse(row: &Value) -> Result<Self> {
         Ok(Self {
             key: integer(row, "p_partkey")?,
+            name: string(row, "p_name")?,
             brand: string(row, "p_brand")?,
             part_type: string(row, "p_type")?,
             size: i32::try_from(integer(row, "p_size")?)?,
@@ -301,12 +304,43 @@ impl V19Row {
     }
 }
 
+/// A row of `V20`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct V20Row {
+    pub part_key: i64,
+    pub part_name: String,
+    pub supplier_key: i64,
+    pub available: i32,
+}
+
+impl V20Row {
+    /// The row of a supply and its part: V20 keeps every pair.
+    fn of(part: &Part, supply: &Partsupp) -> Self {
+        Self {
+            part_key: part.key,
+            part_name: part.name.clone(),
+            supplier_key: supply.supplier_key,
+            available: supply.available,
+        }
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            part_key: integer(row, "p_partkey")?,
+            part_name: string(row, "p_name")?,
+            supplier_key: integer(row, "ps_suppkey")?,
+            available: i32::try_from(integer(row, "ps_availqty")?)?,
+        })
+    }
+}
+
 /// Every view's rows with their weights, or a change of them. A view outside
 /// this build's set has none.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewRows {
     pub v14: BTreeMap<V14Row, i64>,
     pub v19: BTreeMap<V19Row, i64>,
+    pub v20: BTreeMap<V20Row, i64>,
 }
 
 impl ViewRows {
@@ -315,11 +349,12 @@ impl ViewRows {
         Self {
             v14: difference(&before.v14, &self.v14),
             v19: difference(&before.v19, &self.v19),
+            v20: difference(&before.v20, &self.v20),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.v14.is_empty() && self.v19.is_empty()
+        self.v14.is_empty() && self.v19.is_empty() && self.v20.is_empty()
     }
 
     /// The weights of `view`'s rows.
@@ -327,6 +362,7 @@ impl ViewRows {
         match view {
             View::V14 => self.v14.values().copied().collect(),
             View::V19 => self.v19.values().copied().collect(),
+            View::V20 => self.v20.values().copied().collect(),
         }
     }
 
@@ -335,6 +371,7 @@ impl ViewRows {
         match view {
             View::V14 => json!(self.v14.iter().collect::<Vec<_>>()),
             View::V19 => json!(self.v19.iter().collect::<Vec<_>>()),
+            View::V20 => json!(self.v20.iter().collect::<Vec<_>>()),
         }
     }
 }
@@ -374,27 +411,46 @@ impl Reference {
         }
     }
 
-    /// The views of this build: each line item joined with its part, if the
-    /// part exists and the view keeps the pair.
+    /// The views of this build: each line item, or each supply for V20, joined
+    /// with its part, if the part exists and the view keeps the pair.
     pub fn evaluate(&self) -> ViewRows {
         ViewRows {
-            v14: self.join(View::V14, V14Row::of),
-            v19: self.join(View::V19, V19Row::of),
+            v14: self.join_lines(View::V14, V14Row::of),
+            v19: self.join_lines(View::V19, V19Row::of),
+            v20: count_rows(View::V20, || {
+                let supplies = self.partsupps.values();
+                supplies.filter_map(|supply| {
+                    let part = self.parts.get(&supply.part_key)?;
+                    Some(V20Row::of(part, supply))
+                })
+            }),
         }
     }
 
-    fn join<T: Ord>(&self, view: View, row: fn(&Part, &Line) -> Option<T>) -> BTreeMap<T, i64> {
-        let mut rows = BTreeMap::new();
-        if view.is_built() {
-            for line in self.lines.values() {
-                let part = self.parts.get(&line.part_key);
-                if let Some(row) = part.and_then(|part| row(part, line)) {
-                    *rows.entry(row).or_default() += 1;
-                }
-            }
-        }
-        rows
+    fn join_lines<T: Ord>(
+        &self,
+        view: View,
+        row: fn(&Part, &Line) -> Option<T>,
+    ) -> BTreeMap<T, i64> {
+        count_rows(view, || {
+            let lines = self.lines.values();
+            lines.filter_map(move |line| row(self.parts.get(&line.part_key)?, line))
+        })
     }
+}
+
+/// How often each row of `rows` occurs; nothing if the build leaves `view` out.
+fn count_rows<T: Ord, I: Iterator<Item = T>>(
+    view: View,
+    rows: impl FnOnce() -> I,
+) -> BTreeMap<T, i64> {
+    let mut counts = BTreeMap::new();
+    if view.is_built() {
+        for row in rows() {
+            *counts.entry(row).or_default() += 1;
+        }
+    }
+    counts
 }
 
 /// `after - before`, without zeros.
@@ -505,6 +561,7 @@ mod tests {
             .unwrap(),
             Part {
                 key: 7,
+                name: "name".into(),
                 brand: "Brand#13".into(),
                 part_type: "PROMO BRUSHED TIN".into(),
                 size: 7,
@@ -549,6 +606,7 @@ mod tests {
     fn v19_keeps_every_part_and_tests_the_line_alone() {
         let part = |container: &str, size| Part {
             key: 1,
+            name: "name".into(),
             brand: "Brand#12".into(),
             part_type: "T".into(),
             size,

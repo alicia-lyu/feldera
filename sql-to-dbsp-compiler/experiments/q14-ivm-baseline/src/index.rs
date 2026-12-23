@@ -212,6 +212,7 @@ fn part_row(part: &Part, weight: ZWeight) -> IndexRow {
     (
         Key::PartByPartkey(PartByPartkeyKey { partkey: part.key }),
         Payload::PartByPartkey(PartByPartkeyPayload {
+            p_name: part.name.as_str().into(),
             p_brand: part.brand.as_str().into(),
             p_type: part.part_type.as_str().into(),
             p_size: part.size,

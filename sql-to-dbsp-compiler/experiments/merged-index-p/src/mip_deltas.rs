@@ -2,27 +2,30 @@
 //! view joins, shared by every view.
 //!
 //! As COL's deltas (`merged_index_col::col_deltas`), each carries the union of
-//! the columns that any view reads. Both views join on `partkey`, so both
-//! deltas are keyed by it and no view re-keys them.
+//! the columns that any view reads. Every view joins on `partkey`, so every
+//! delta is keyed by it and no view re-keys them.
 //!
 //! | Delta | Key | Value: the columns, and the views that read them |
 //! | --- | --- | --- |
-//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14); `p_brand`, `p_size`, `p_container` (V19) |
+//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14); `p_brand`, `p_size`, `p_container` (V19); `p_name` (V20) |
+//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey`, `ps_availqty` (V20) |
 //! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice`, `l_discount` (V14, V19), `l_shipdate` (V14), `l_quantity`, `l_shipinstruct`, `l_shipmode` (V19) |
 //!
 //! The union does not narrow for a subset of the views, as native's view
-//! tables do not. No view reads Partsupp, so there is no `ΔPS`.
+//! tables do not. The capture decodes only the relations that some built view
+//! reads, so the delta of any other is empty.
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup4, Tup9},
+    utils::{Tup1, Tup2, Tup5, Tup9},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use crate::{
     Key, PartPartsuppLineitemDefinition as Definition, Payload,
-    INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PART_BY_PARTKEY,
+    INDEX_ID_LINEITEM_BY_PARTKEY_SUPPKEY_ORDERKEY_LINENUMBER, INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY,
+    INDEX_ID_PART_BY_PARTKEY,
 };
 
 /// A node of the trie at which the views' reads match: a part, the trie's root
@@ -30,9 +33,12 @@ use crate::{
 pub type PartNode = Tup1<i64>;
 
 /// The columns of a part that some view reads: `(p_type, p_brand, p_size,
-/// p_container)`. A column that a further view adds goes last, so the
+/// p_container, p_name)`. A column that a further view adds goes last, so the
 /// positions of the others stay.
-pub type PartColumns = Tup4<SqlString, SqlString, i32, SqlString>;
+pub type PartColumns = Tup5<SqlString, SqlString, i32, SqlString, SqlString>;
+
+/// A supply below its part: `(ps_suppkey, ps_availqty)`.
+pub type SupplyRow = Tup2<i64, i32>;
 
 /// A line item below its part: `(l_suppkey, l_orderkey, l_linenumber,
 /// l_extendedprice, l_discount, l_shipdate, l_quantity, l_shipinstruct,
@@ -58,6 +64,9 @@ pub type LineRow = Tup9<
 /// The parts, indexed by `partkey`: `ΔP`'s batch and `P⁺`'s.
 pub type PartByPartkeyVector = OrdIndexedZSet<PartNode, PartColumns>;
 
+/// The supplies, indexed by `partkey`: `ΔPS`'s batch and `PS⁻`'s.
+pub type PartsuppByPartkeyVector = OrdIndexedZSet<PartNode, SupplyRow>;
+
 /// The line items, indexed by `partkey`: `ΔL`'s batch and `L⁻`'s.
 pub type LineitemByPartkeyVector = OrdIndexedZSet<PartNode, LineRow>;
 
@@ -66,14 +75,25 @@ pub fn unfold_part(key: &Key, payload: &Payload) -> Result<(PartNode, PartColumn
     match (key, payload) {
         (Key::PartByPartkey(key), Payload::PartByPartkey(payload)) => Ok((
             Tup1(key.partkey),
-            Tup4(
+            Tup5(
                 payload.p_type.clone(),
                 payload.p_brand.clone(),
                 payload.p_size,
                 payload.p_container.clone(),
+                payload.p_name.clone(),
             ),
         )),
         other => Err(format!("expected a Part entry, found {other:?}")),
+    }
+}
+
+/// A Partsupp entry as a row of [`PartsuppByPartkeyVector`].
+pub fn unfold_supply(key: &Key, payload: &Payload) -> Result<(PartNode, SupplyRow), String> {
+    match (key, payload) {
+        (Key::PartsuppByPartkeySuppkey(key), Payload::PartsuppByPartkeySuppkey(payload)) => {
+            Ok((Tup1(key.partkey), Tup2(key.suppkey, payload.ps_availqty)))
+        }
+        other => Err(format!("expected a Partsupp entry, found {other:?}")),
     }
 }
 
@@ -118,6 +138,23 @@ impl RequestSource for PartsDriving {
     }
 }
 
+/// The source of `ΔPS`: every entry of the Partsupp stream.
+pub struct SuppliesDriving;
+
+impl RequestSource for SuppliesDriving {
+    type Index = Definition;
+    type DeltaKey = PartNode;
+    type DeltaVal = SupplyRow;
+    const DRIVING_DELTA: DrivingDelta = DrivingDelta::Stream(INDEX_ID_PARTSUPP_BY_PARTKEY_SUPPKEY);
+
+    fn unfold_delta(
+        key: &Key,
+        payload: &Payload,
+    ) -> Result<(Self::DeltaKey, Self::DeltaVal), String> {
+        unfold_supply(key, payload)
+    }
+}
+
 /// The source of `ΔL`: every entry of the Lineitem stream.
 pub struct LinesDriving;
 
@@ -136,17 +173,19 @@ impl RequestSource for LinesDriving {
     }
 }
 
-/// The two driving deltas while the build after the scan fills them.
+/// The driving deltas while the build after the scan fills them.
 pub(crate) struct MipDeltas {
     parts: Delta<PartsDriving>,
+    supplies: Delta<SuppliesDriving>,
     lines: Delta<LinesDriving>,
 }
 
-/// The driving deltas of one transaction, `ΔP` and `ΔL`, moved out to the
+/// The driving deltas of one transaction, `ΔP`, `ΔPS` and `ΔL`, moved out to the
 /// caller of [`MipViews::collect`](crate::mip_views::MipViews::collect), who
 /// hands them to the circuit's input handles.
 pub struct DrivingDeltas {
     pub parts: PartByPartkeyVector,
+    pub supplies: PartsuppByPartkeyVector,
     pub lines: LineitemByPartkeyVector,
 }
 
@@ -154,20 +193,22 @@ impl MipDeltas {
     pub(crate) fn new() -> Result<Self, String> {
         Ok(Self {
             parts: Delta::new()?,
+            supplies: Delta::new()?,
             lines: Delta::new()?,
         })
     }
 
     /// The deltas as the sinks that
     /// [`build_deltas`](dbsp::trace::merged_index::build_deltas) fills.
-    pub(crate) fn sinks(&mut self) -> [&mut dyn DeltaSink<Definition>; 2] {
-        [&mut self.parts, &mut self.lines]
+    pub(crate) fn sinks(&mut self) -> [&mut dyn DeltaSink<Definition>; 3] {
+        [&mut self.parts, &mut self.supplies, &mut self.lines]
     }
 
     /// Moves the sealed deltas out, not cloned.
     pub(crate) fn into_driving(self) -> Result<DrivingDeltas, String> {
         Ok(DrivingDeltas {
             parts: self.parts.into_batch()?,
+            supplies: self.supplies.into_batch()?,
             lines: self.lines.into_batch()?,
         })
     }

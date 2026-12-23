@@ -11,14 +11,16 @@ use dbsp::{
         WithSnapshot,
     },
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    utils::{Tup2, Tup8},
+    utils::{Tup2, Tup4, Tup8},
     DBData, DynZWeight, OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
 use crate::{
     build_batch,
-    mip_deltas::{unfold_line, unfold_part, LineRow, PartColumns, PartNode},
+    mip_deltas::{
+        unfold_line, unfold_part, unfold_supply, LineRow, PartColumns, PartNode, SupplyRow,
+    },
     Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
     LineitemByPartkeySuppkeyOrderkeyLinenumberPayload, PartByPartkeyKey, PartByPartkeyPayload,
     PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload, Payload, StoredPayload,
@@ -36,6 +38,8 @@ pub(crate) type Shipping = (&'static str, &'static str);
 pub(crate) const SMALL_BOX: Package = ("SM BOX", 5);
 pub(crate) const BY_AIR: Shipping = ("DELIVER IN PERSON", "AIR");
 
+/// A part of `part_type`, whose name is derived from the type so that a change of
+/// type is a change of name too.
 pub(crate) fn part_in(
     partkey: i64,
     part_type: &str,
@@ -45,6 +49,7 @@ pub(crate) fn part_in(
     (
         Key::PartByPartkey(PartByPartkeyKey { partkey }),
         Payload::PartByPartkey(PartByPartkeyPayload {
+            p_name: format!("{part_type} name").as_str().into(),
             p_brand: "Brand#12".into(),
             p_type: part_type.into(),
             p_size: size,
@@ -109,6 +114,12 @@ pub(crate) fn line(path: LinePath, price: i128, weight: i64) -> SourceRow {
 /// `row` as the readers of the parts hold it.
 pub(crate) fn part_row((key, payload, weight): SourceRow) -> (PartNode, PartColumns, i64) {
     let (node, columns) = unfold_part(&key, &payload).unwrap();
+    (node, columns, weight)
+}
+
+/// `row` as the readers of the supplies hold it.
+pub(crate) fn supply_row((key, payload, weight): SourceRow) -> (PartNode, SupplyRow, i64) {
+    let (node, columns) = unfold_supply(&key, &payload).unwrap();
     (node, columns, weight)
 }
 
@@ -204,6 +215,15 @@ pub(crate) fn parts_of(state: &State) -> Vec<(PartNode, PartColumns, i64)> {
     in_reader_order(state, |key| matches!(key, Key::PartByPartkey(_)), part_row)
 }
 
+/// The supplies of a state, in the readers' form and order.
+pub(crate) fn supplies_of(state: &State) -> Vec<(PartNode, SupplyRow, i64)> {
+    in_reader_order(
+        state,
+        |key| matches!(key, Key::PartsuppByPartkeySuppkey(_)),
+        supply_row,
+    )
+}
+
 /// The line items of a state, in the readers' form and order.
 pub(crate) fn lines_of(state: &State) -> Vec<(PartNode, LineRow, i64)> {
     in_reader_order(
@@ -227,7 +247,7 @@ fn in_reader_order<V: Ord>(
     rows
 }
 
-/// A row of either view in the tests: the part's key, its columns that a view
+/// A row of V14 or V19 in the tests: the part's key, its columns that a view
 /// reads (`p_type`, `p_brand`, `p_container`), and the line item's path below
 /// the part and its price.
 pub(crate) type ViewRow =
@@ -246,21 +266,50 @@ pub(crate) fn view_row(part: &PartNode, line: &LineRow, columns: &PartColumns) -
     )
 }
 
-/// `lines ⋈ parts` on `partkey` by nested loops, keeping the pairs that
+/// A row of V20 in the tests: `(p_partkey, p_name, ps_suppkey, ps_availqty)`.
+pub(crate) type SupplyViewRow = Tup4<i64, SqlString, i64, i32>;
+
+pub(crate) fn supply_view_row(
+    part: &PartNode,
+    supply: &SupplyRow,
+    columns: &PartColumns,
+) -> SupplyViewRow {
+    Tup4(part.0, columns.4.clone(), supply.0, supply.1)
+}
+
+/// `children ⋈ parts` on `partkey` by nested loops: `row` of each pair that
 /// `keeps` accepts.
+fn nested_loops<C, R: Ord>(
+    children: &[(PartNode, C, i64)],
+    parts: &[(PartNode, PartColumns, i64)],
+    keeps: fn(&C, &PartColumns) -> bool,
+    row: fn(&PartNode, &C, &PartColumns) -> R,
+) -> BTreeMap<R, i64> {
+    let pairs = children
+        .iter()
+        .flat_map(|child| parts.iter().map(move |part| (child, part)));
+    summed(
+        pairs
+            .filter(|(child, part)| child.0 == part.0 && keeps(&child.1, &part.1))
+            .map(|(child, part)| (row(&child.0, &child.1, &part.1), child.2 * part.2)),
+    )
+}
+
+/// `lines ⋈ parts` on `partkey`, keeping the pairs that `keeps` accepts.
 pub(crate) fn join(
     lines: &[(PartNode, LineRow, i64)],
     parts: &[(PartNode, PartColumns, i64)],
     keeps: fn(&LineRow, &PartColumns) -> bool,
 ) -> BTreeMap<ViewRow, i64> {
-    let pairs = lines
-        .iter()
-        .flat_map(|line| parts.iter().map(move |part| (line, part)));
-    summed(
-        pairs
-            .filter(|(line, part)| line.0 == part.0 && keeps(&line.1, &part.1))
-            .map(|(line, part)| (view_row(&line.0, &line.1, &part.1), line.2 * part.2)),
-    )
+    nested_loops(lines, parts, keeps, view_row)
+}
+
+/// V20's join, `supplies ⋈ parts` on `partkey`, which keeps every pair.
+pub(crate) fn join_supplies(
+    supplies: &[(PartNode, SupplyRow, i64)],
+    parts: &[(PartNode, PartColumns, i64)],
+) -> BTreeMap<SupplyViewRow, i64> {
+    nested_loops(supplies, parts, |_, _| true, supply_view_row)
 }
 
 /// V14 keeps every pair.
@@ -282,10 +331,15 @@ pub(crate) fn v19_keeps_line(line: &LineRow) -> bool {
     )
 }
 
-/// `view`'s rows over a state.
+/// The rows of V14 or V19, as `keeps` says, over a state.
 pub(crate) fn evaluate(
     state: &State,
     keeps: fn(&LineRow, &PartColumns) -> bool,
 ) -> BTreeMap<ViewRow, i64> {
     join(&lines_of(state), &parts_of(state), keeps)
+}
+
+/// V20's rows over a state.
+pub(crate) fn evaluate_v20(state: &State) -> BTreeMap<SupplyViewRow, i64> {
+    join_supplies(&supplies_of(state), &parts_of(state))
 }

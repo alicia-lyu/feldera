@@ -118,6 +118,7 @@ pub struct PartByPartkeyKey {
 /// The payload of `PartByPartkey`, in payload order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PartByPartkeyPayload {
+    pub p_name: SqlString,
     pub p_brand: SqlString,
     pub p_type: SqlString,
     pub p_size: i32,
@@ -128,6 +129,7 @@ impl PartByPartkeyPayload {
     /// Packs the fields back to back, in order.
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
+            .field(&self.p_name)
             .field(&self.p_brand)
             .field(&self.p_type)
             .field(&self.p_size)
@@ -139,6 +141,7 @@ impl PartByPartkeyPayload {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
+            p_name: fields.field()?,
             p_brand: fields.field()?,
             p_type: fields.field()?,
             p_size: fields.field()?,

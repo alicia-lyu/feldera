@@ -387,12 +387,13 @@ fn packed_payloads_have_golden_bytes() {
     // length and its bytes, an integer 4 bytes.
     assert_eq!(
         encode_payload(&Payload::PartByPartkey(PartByPartkeyPayload {
+            p_name: "forest azure".into(),
             p_brand: "Brand#13".into(),
             p_type: "PROMO BRUSHED".into(),
             p_size: 7,
             p_container: "SM BOX".into(),
         })),
-        b"\x08Brand#13\x0dPROMO BRUSHED\x07\0\0\0\x06SM BOX"
+        b"\x0cforest azure\x08Brand#13\x0dPROMO BRUSHED\x07\0\0\0\x06SM BOX"
     );
     assert_eq!(
         encode_payload(&partsupp_payload(-2)),
@@ -467,7 +468,7 @@ fn packed_payloads_reject_truncated_trailing_and_out_of_range_bytes() {
     // Strings: a padded length, invalid UTF-8, and a length past the input, in
     // the last field, `p_container`.
     let part = part_key(1);
-    let with_container = |container: &[u8]| [&b"\0\0\0\0\0\0"[..], container].concat();
+    let with_container = |container: &[u8]| [&b"\0\0\0\0\0\0\0"[..], container].concat();
     assert!(decode_payload(&part, &with_container(b"\x01A")).is_ok());
     assert!(decode_payload(&part, &with_container(b"\x81\x00A")).is_err());
     assert!(decode_payload(&part, &with_container(b"\x01\xff")).is_err());

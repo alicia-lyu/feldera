@@ -1,13 +1,20 @@
 -- Native view circuit: the tables that the views read, without keys, so they compile to Z-set
--- inputs. generate.sh puts the chosen views after them (views/V14.sql, views/V19.sql). The driver
+-- inputs. generate.sh puts the chosen views after them (views/V14.sql and its siblings). The driver
 -- feeds each table the base circuit's net delta (../base.sql), with full rows for deletions. The
--- columns are the union of the views'. No view reads Partsupp, so this circuit has none.
+-- columns are the union of the views'. The compiler leaves out a table that no chosen view reads.
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL,
+    p_name VARCHAR NOT NULL,
     p_brand VARCHAR NOT NULL,
     p_type VARCHAR NOT NULL,
     p_size INTEGER NOT NULL,
     p_container VARCHAR NOT NULL
+);
+
+CREATE TABLE Partsupp (
+    ps_partkey BIGINT NOT NULL,
+    ps_suppkey BIGINT NOT NULL,
+    ps_availqty INTEGER NOT NULL
 );
 
 CREATE TABLE Lineitem (

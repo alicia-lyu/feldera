@@ -278,7 +278,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 3;
+    const FORMAT: u32 = 4;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -978,9 +978,10 @@ mod tests {
     }
 
     /// The changes `(inserted, deleted, rows)` of V14 and V19, without a view
-    /// that this build leaves out.
+    /// that this build leaves out. V20 keeps the two supplies that were loaded:
+    /// TPC-H's refreshes change neither of its tables.
     fn changes(v14: (i64, i64, i64), v19: (i64, i64, i64)) -> BTreeMap<String, ViewChange> {
-        [(View::V14, v14), (View::V19, v19)]
+        [(View::V14, v14), (View::V19, v19), (View::V20, (0, 0, 2))]
             .into_iter()
             .filter(|(view, _)| view.is_built())
             .map(|(view, (inserted, deleted, rows))| {
@@ -1048,6 +1049,7 @@ mod tests {
             let deleted = match view {
                 View::V14 => 4,
                 View::V19 => 2,
+                View::V20 => 0,
             };
             assert_eq!(
                 written["refreshes"][1]["views"][view.name()]["deleted"],

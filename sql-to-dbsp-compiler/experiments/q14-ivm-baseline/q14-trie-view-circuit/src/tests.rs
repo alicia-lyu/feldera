@@ -14,7 +14,7 @@ use dbsp::{
         SpineSnapshot,
     },
     typed_batch::BatchReader,
-    utils::{Tup7, Tup9},
+    utils::{Tup4, Tup7, Tup9},
     DBData, DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
 use feldera_sqllib::{Date, SqlDecimal};
@@ -27,18 +27,20 @@ use merged_index_p::{
 };
 use proptest::prelude::*;
 
-use super::{views, TrieInputs, V14Tuple, V19Tuple};
+use super::{views, TrieInputs, V14Tuple, V19Tuple, V20Tuple};
 
 type Row = (Key, Payload);
 
 /// A state of the base tables, as the index stores it: each row once.
 type State = BTreeMap<Row, i64>;
 
-/// A part whose size and container are `package`.
+/// A part whose size and container are `package`, and whose name follows its
+/// type.
 fn packed_part(partkey: i64, part_type: &str, (container, size): (&str, i32)) -> Row {
     (
         Key::PartByPartkey(PartByPartkeyKey { partkey }),
         Payload::PartByPartkey(PartByPartkeyPayload {
+            p_name: format!("{part_type} name").as_str().into(),
             p_brand: "Brand#12".into(),
             p_type: part_type.into(),
             p_size: size,
@@ -98,13 +100,41 @@ fn state(rows: impl IntoIterator<Item = Row>) -> State {
     rows.into_iter().map(|row| (row, 1)).collect()
 }
 
-/// The rows of `V14` and of `V19`.
-type Views = (BTreeMap<V14Tuple, i64>, BTreeMap<V19Tuple, i64>);
+/// The rows of `V14`, `V19` and `V20`.
+type Views = (
+    BTreeMap<V14Tuple, i64>,
+    BTreeMap<V19Tuple, i64>,
+    BTreeMap<V20Tuple, i64>,
+);
 
-/// Both views of `state` by nested loops. The tests' rows fail V19's predicate
+/// `V20` of `state` by nested loops.
+fn brute_force_v20(state: &State) -> BTreeMap<V20Tuple, i64> {
+    let mut v20 = BTreeMap::new();
+    for ((supply_key, supply_payload), supply_weight) in state {
+        let (Key::PartsuppByPartkeySuppkey(ps), Payload::PartsuppByPartkeySuppkey(psp)) =
+            (supply_key, supply_payload)
+        else {
+            continue;
+        };
+        for ((part_key, part_payload), part_weight) in state {
+            let (Key::PartByPartkey(p), Payload::PartByPartkey(pp)) = (part_key, part_payload)
+            else {
+                continue;
+            };
+            if p.partkey == ps.partkey {
+                let row = Tup4::new(p.partkey, pp.p_name.clone(), ps.suppkey, psp.ps_availqty);
+                *v20.entry(row).or_default() += supply_weight * part_weight;
+            }
+        }
+    }
+    v20.retain(|_, weight| *weight != 0);
+    v20
+}
+
+/// Every view of `state` by nested loops. The tests' rows fail V19's predicate
 /// only by their ship mode; a part's size and container are columns of V19.
 fn brute_force_views(state: &State) -> Views {
-    let (mut v14, mut v19) = Views::default();
+    let (mut v14, mut v19, v20) = (BTreeMap::new(), BTreeMap::new(), brute_force_v20(state));
     for ((line_key, line_payload), line_weight) in state {
         let (
             Key::LineitemByPartkeySuppkeyOrderkeyLinenumber(l),
@@ -150,7 +180,7 @@ fn brute_force_views(state: &State) -> Views {
     }
     v14.retain(|_, weight| *weight != 0);
     v19.retain(|_, weight| *weight != 0);
-    (v14, v19)
+    (v14, v19, v20)
 }
 
 /// `after - before`, without zeros.
@@ -191,12 +221,13 @@ fn check(states: &[State], set: ViewSet, pass: Pass) -> Result<(), String> {
     let state = MipViews::new(set);
     state.enable_contract_check();
     let build_state = state.clone();
-    let (mut circuit, (inputs, v14, v19)) =
+    let (mut circuit, (inputs, v14, v19, v20)) =
         Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
             let (inputs, views): (TrieInputs, _) = views(circuit, build_state.clone());
             let v14 = views.v14.map(|view| view.output());
             let v19 = views.v19.map(|view| view.output());
-            Ok((inputs, v14, v19))
+            let v20 = views.v20.map(|view| view.output());
+            Ok((inputs, v14, v19, v20))
         })
         .map_err(|error| error.to_string())?;
 
@@ -219,14 +250,21 @@ fn check(states: &[State], set: ViewSet, pass: Pass) -> Result<(), String> {
         circuit.transaction().map_err(|error| error.to_string())?;
         state.finish()?;
 
-        let observed: Views = (rows_of(&v14), rows_of(&v19));
+        let observed: Views = (rows_of(&v14), rows_of(&v19), rows_of(&v20));
         let (old, new) = (brute_force_views(&before), brute_force_views(after));
-        let mut wanted = (difference(&old.0, &new.0), difference(&old.1, &new.1));
+        let mut wanted = (
+            difference(&old.0, &new.0),
+            difference(&old.1, &new.1),
+            difference(&old.2, &new.2),
+        );
         if !set.contains(MipView::V14) {
             wanted.0.clear();
         }
         if !set.contains(MipView::V19) {
             wanted.1.clear();
+        }
+        if !set.contains(MipView::V20) {
+            wanted.2.clear();
         }
         if observed != wanted {
             return Err(format!(
@@ -238,10 +276,11 @@ fn check(states: &[State], set: ViewSet, pass: Pass) -> Result<(), String> {
     Ok(())
 }
 
-const VIEW_SETS: [ViewSet; 3] = [
+const VIEW_SETS: [ViewSet; 4] = [
     ViewSet::ALL,
     ViewSet::NONE.with(MipView::V14, true),
     ViewSet::NONE.with(MipView::V19, true),
+    ViewSet::NONE.with(MipView::V20, true),
 ];
 
 fn check_every_set_and_pass(states: &[State]) {
@@ -257,9 +296,10 @@ fn check_every_set_and_pass(states: &[State]) {
 /// from part 3 to part 4 and another to a different supplier; part 5 arrives
 /// with its line; part 6 changes only in Partsupp. Part 1's suppliers carry
 /// orderkeys out of order. Then an empty transaction, a part deleted while its
-/// line stays, and its return with a new type. Last, a transaction that only
+/// line stays, and its return with a new type. Then a transaction that only
 /// V19 sees: part 1 changes its size, a column of V19 alone, and a line of part
-/// 3 changes its ship mode.
+/// 3 changes its ship mode. Last, one for V20: part 1 is renamed while one of its
+/// supplies goes and the other changes, and part 3 gets its first supply.
 #[test]
 fn general_deltas_match_the_brute_force_join() {
     let load = state([
@@ -306,6 +346,14 @@ fn general_deltas_match_the_brute_force_join() {
     leaving_v19.remove(&line(3, 20, 104, 1, 310));
     leaving_v19.insert(shipped_line((3, 20, 104, 1), 310, "TRUCK"), 1);
 
+    let mut supplies_change = leaving_v19.clone();
+    supplies_change.remove(&packed_part(1, "AB", ("MED BAG", 11)));
+    supplies_change.insert(packed_part(1, "AC", ("MED BAG", 11)), 1);
+    supplies_change.remove(&partsupp(1, 10, 5));
+    supplies_change.remove(&partsupp(1, 20, 5));
+    supplies_change.insert(partsupp(1, 20, 6), 1);
+    supplies_change.insert(partsupp(3, 10, 1), 1);
+
     check_every_set_and_pass(&[
         load,
         general.clone(),
@@ -313,6 +361,7 @@ fn general_deltas_match_the_brute_force_join() {
         part_1_deleted,
         part_1_returns,
         leaving_v19,
+        supplies_change,
     ]);
 }
 

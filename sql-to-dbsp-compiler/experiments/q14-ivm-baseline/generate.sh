@@ -5,10 +5,11 @@
 # The reconstructed build's view circuit is written by hand (q14-trie-view-circuit), so it needs
 # no generation.
 #
-# `--views LIST` (comma-separated, such as V14) generates the view circuit with only those views
-# of views/ (default: V14,V19). The program is built with a chosen set of views in both modes
-# (decision of 2026-12-14): this is the native side, and the Cargo features `view-v14` and
-# `view-v19` are the other. The driver refuses a circuit of another set than its features'.
+# `--views LIST` (comma-separated, in ascending order, such as V14,V20) generates the view circuit
+# with only those views of views/ (default: every view). The program is built with a chosen set of
+# views in both modes (decision of 2026-12-14): this is the native side, and the Cargo features
+# `view-v14`, `view-v19` and `view-v20` are the other. The driver refuses a circuit of another set
+# than its features'.
 set -euo pipefail
 
 experiment_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,20 +19,25 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
   export PATH="${JAVA_HOME}/bin:${PATH}"
 fi
 
-views="V14,V19"
+all_views="V14,V19,V20"
+views="${all_views}"
 if [[ "$#" -eq 2 && "$1" == "--views" ]]; then
   views="$2"
 elif [[ "$#" -ne 0 ]]; then
   echo "usage: $0 [--views LIST]" >&2
   exit 2
 fi
-case "${views}" in
-  V14 | V19 | V14,V19) ;;
-  *)
-    echo "$0: --views takes V14, V19, or V14,V19, not '${views}'" >&2
-    exit 2
-    ;;
-esac
+# The views of the list that exist, in order: the list itself, unless it is malformed.
+known_views=""
+for view in ${all_views//,/ }; do
+  if [[ ",${views}," == *",${view},"* ]]; then
+    known_views+="${known_views:+,}${view}"
+  fi
+done
+if [[ -z "${views}" || "${views}" != "${known_views}" ]]; then
+  echo "$0: --views takes a list of ${all_views}, in that order, not '${views}'" >&2
+  exit 2
+fi
 
 # generate_circuit SQL CRATE_DIR PLAN_FILE [COMPILER_ARG...]
 # An empty PLAN_FILE skips the relational plan. The compiler wrapper always exits 0, so each
