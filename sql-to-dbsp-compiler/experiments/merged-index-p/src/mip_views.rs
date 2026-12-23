@@ -234,6 +234,10 @@ impl SharedReaders {
     /// and the session moves on to the next group without reading the rest.
     /// For a refresh that changes only line items, the session reads one entry
     /// per touched part.
+    ///
+    /// The part's row sorts first because `KeyEncoder::finish` ends a complete key
+    /// with the terminator `0x00`, where a child's key goes on with a tag, `0x01` or
+    /// above. COL's scan leaves no group early: it reads each one end to end.
     fn scan(&mut self, session: &mut ScanSession<'_, Definition>) -> Result<(), String> {
         while let Some(group) = session.next_group() {
             let whole_group = self.lines_before.contains(group);
