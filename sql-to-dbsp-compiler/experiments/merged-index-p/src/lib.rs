@@ -64,6 +64,9 @@ pub mod mip_views;
 /// Q14's view and its join.
 pub mod q14;
 
+/// Q17's view: its aggregate, its readers and their hook, and its joins.
+pub mod q17;
+
 /// Q19's view: its predicates, its request sources, and its join.
 pub mod q19;
 

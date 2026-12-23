@@ -1,6 +1,6 @@
 # Native Part–Partsupp–Lineitem merged index
 
-A standalone library with the concrete Part–Partsupp–Lineitem (MI_P) definition for DBSP's general merged-index module, `dbsp::trace::merged_index`. It serves Q14, Q19, and Q20; Q2, Q9, Q16, and Q17 can follow.
+A standalone library with the concrete Part–Partsupp–Lineitem (MI_P) definition for DBSP's general merged-index module, `dbsp::trace::merged_index`. It serves Q14, Q17, Q19, and Q20; Q2, Q9, and Q16 can follow.
 
 - Definition, key and payload table, and tests: [CLAUDE.md](CLAUDE.md).
 - How the work proceeds: [new-merged-index.md](../../../docs/design/merged-index/new-merged-index.md).

@@ -11,7 +11,7 @@ use dbsp::{
         WithSnapshot,
     },
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    utils::{Tup2, Tup4, Tup8},
+    utils::{Tup2, Tup4, Tup6, Tup8},
     DBData, DynZWeight, OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -21,6 +21,7 @@ use crate::{
     mip_deltas::{
         unfold_line, unfold_part, unfold_supply, LineRow, PartColumns, PartNode, SupplyRow,
     },
+    q17::JoinedPart,
     Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
     LineitemByPartkeySuppkeyOrderkeyLinenumberPayload, PartByPartkeyKey, PartByPartkeyPayload,
     PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload, Payload, StoredPayload,
@@ -77,8 +78,10 @@ pub(crate) fn partsupp(partkey: i64, suppkey: i64, available: i32, weight: i64) 
 /// A line item's key: `(l_partkey, l_suppkey, l_orderkey, l_linenumber)`.
 pub(crate) type LinePath = (i64, i64, i64, i32);
 
-pub(crate) fn line_by(
+/// A line item of `quantity` and `price`, in hundredths.
+fn line_item(
     (partkey, suppkey, orderkey, linenumber): LinePath,
+    quantity: i128,
     price: i128,
     (instruction, mode): Shipping,
     weight: i64,
@@ -94,7 +97,7 @@ pub(crate) fn line_by(
         ),
         Payload::LineitemByPartkeySuppkeyOrderkeyLinenumber(
             LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
-                l_quantity: SqlDecimal::new(700, 2).unwrap(),
+                l_quantity: SqlDecimal::new(quantity, 2).unwrap(),
                 l_extendedprice: SqlDecimal::new(price, 2).unwrap(),
                 l_discount: SqlDecimal::new(4, 2).unwrap(),
                 l_shipdate: Date::from_days(30),
@@ -104,6 +107,15 @@ pub(crate) fn line_by(
         ),
         weight,
     )
+}
+
+pub(crate) fn line_by(path: LinePath, price: i128, shipping: Shipping, weight: i64) -> SourceRow {
+    line_item(path, 700, price, shipping, weight)
+}
+
+/// A line item of `quantity` hundredths, which V17's average and predicate read.
+pub(crate) fn line_of(path: LinePath, quantity: i128, weight: i64) -> SourceRow {
+    line_item(path, quantity, 1_000, BY_AIR, weight)
 }
 
 /// A line item that V19 keeps.
@@ -342,4 +354,50 @@ pub(crate) fn evaluate(
 /// V20's rows over a state.
 pub(crate) fn evaluate_v20(state: &State) -> BTreeMap<SupplyViewRow, i64> {
     join_supplies(&supplies_of(state), &parts_of(state))
+}
+
+/// A row of V17 in the tests: `(p_partkey, p_brand, p_container, l_orderkey,
+/// l_linenumber, l_extendedprice)`.
+pub(crate) type SmallLineRow = Tup6<i64, SqlString, SqlString, i64, i32, SqlDecimal<15, 2>>;
+
+pub(crate) fn small_line(part: &PartNode, line: &LineRow, joined: &JoinedPart) -> SmallLineRow {
+    Tup6(
+        part.0,
+        joined.0.clone(),
+        joined.1.clone(),
+        line.1,
+        line.2,
+        line.3,
+    )
+}
+
+/// V17's rows over a state, by integer arithmetic on hundredths (a quantity's
+/// mantissa), apart from the library's decimals: the average is cut to hundredths, and a line passes if
+/// five times its quantity is below it.
+pub(crate) fn evaluate_v17(state: &State) -> BTreeMap<SmallLineRow, i64> {
+    let lines = lines_of(state);
+    let mut totals: BTreeMap<PartNode, (i128, i128)> = BTreeMap::new();
+    for (part, line, weight) in &lines {
+        let (sum, count) = totals.entry(*part).or_default();
+        *sum += line.6.mantissa() * i128::from(*weight);
+        *count += i128::from(*weight);
+    }
+    let mut rows = Vec::new();
+    for (part, columns, part_weight) in parts_of(state) {
+        for (_, line, weight) in lines.iter().filter(|(of, ..)| *of == part) {
+            let (sum, count) = totals[&part];
+            if 5 * line.6.mantissa() < sum / count {
+                let row = Tup6(
+                    part.0,
+                    columns.1.clone(),
+                    columns.3.clone(),
+                    line.1,
+                    line.2,
+                    line.3,
+                );
+                rows.push((row, weight * part_weight));
+            }
+        }
+    }
+    summed(rows)
 }

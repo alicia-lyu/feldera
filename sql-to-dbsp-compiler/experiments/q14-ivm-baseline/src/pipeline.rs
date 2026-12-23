@@ -45,7 +45,7 @@ use merged_index_p::mip_views::{MipViews, NamedReaderCounts};
 use serde_json::json;
 use serde_json::Value;
 
-use crate::data::{Change, Line, Part, Partsupp, Row, V14Row, V19Row, V20Row, ViewRows};
+use crate::data::{Change, Line, Part, Partsupp, Row, V14Row, V17Row, V19Row, V20Row, ViewRows};
 #[cfg(feature = "merged-index")]
 use crate::index::{index_rows, ManualIndex};
 use crate::views::{names, View};
@@ -590,6 +590,7 @@ impl Pipeline {
     pub fn view_output(&self) -> Result<(ViewRows, ViewRows)> {
         let rows = ViewRows {
             v14: self.view_rows(View::V14, V14Row::parse)?,
+            v17: self.view_rows(View::V17, V17Row::parse)?,
             v19: self.view_rows(View::V19, V19Row::parse)?,
             v20: self.view_rows(View::V20, V20Row::parse)?,
         };
@@ -601,6 +602,7 @@ impl Pipeline {
     pub fn view_delta(&self) -> Result<ViewRows> {
         Ok(ViewRows {
             v14: self.view_changes(View::V14, V14Row::parse)?,
+            v17: self.view_changes(View::V17, V17Row::parse)?,
             v19: self.view_changes(View::V19, V19Row::parse)?,
             v20: self.view_changes(View::V20, V20Row::parse)?,
         })
@@ -668,13 +670,13 @@ fn check_view_set(catalog: &Catalog) -> Result<()> {
 }
 
 /// One reader's counts for the report. Its own work is shared by the views;
-/// `sources` gives what each view asked for.
+/// `sources` gives what each view, or several that ask for the same, asked for.
 #[cfg(feature = "merged-index")]
 fn reader_counts_json(reader: &NamedReaderCounts) -> Value {
     let sources: serde_json::Map<_, _> = reader
         .sources
         .iter()
-        .map(|(view, counts)| ((*view).to_owned(), json!(counts)))
+        .map(|(views, counts)| (views.clone(), json!(counts)))
         .collect();
     json!({
         "reader": reader.reader,

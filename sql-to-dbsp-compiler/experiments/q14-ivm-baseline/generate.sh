@@ -8,7 +8,7 @@
 # `--views LIST` (comma-separated, in ascending order, such as V14,V20) generates the view circuit
 # with only those views of views/ (default: every view). The program is built with a chosen set of
 # views in both modes (decision of 2026-12-14): this is the native side, and the Cargo features
-# `view-v14`, `view-v19` and `view-v20` are the other. The driver refuses a circuit of another set
+# `view-v14` and its siblings are the other. The driver refuses a circuit of another set
 # than its features'.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
   export PATH="${JAVA_HOME}/bin:${PATH}"
 fi
 
-all_views="V14,V19,V20"
+all_views="V14,V17,V19,V20"
 views="${all_views}"
 if [[ "$#" -eq 2 && "$1" == "--views" ]]; then
   views="$2"
@@ -65,9 +65,9 @@ generate_circuit() {
     echo "$0: could not remove the allocator preamble from ${sql}'s circuit" >&2
     exit 1
   fi
-  # The compiler emits redundant conversions and dereferences in generated Rust.
-  # Keep their Clippy allowances scoped to this file so handwritten code remains strict.
-  perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity)]\n}' "${scratch}/lib.rs"
+  # The compiler emits redundant conversions, references, unwraps and parentheses in generated
+  # Rust. Keep their Clippy allowances scoped to this file so handwritten code remains strict.
+  perl -0pi -e 's{\A// Automatically-generated file\n}{// Automatically-generated file\n#![allow(clippy::useless_conversion, clippy::explicit_auto_deref, clippy::clone_on_copy, clippy::type_complexity, clippy::redundant_closure, clippy::needless_borrow, clippy::unnecessary_literal_unwrap, clippy::double_parens)]\n}' "${scratch}/lib.rs"
   mv -- "${scratch}/lib.rs" "${crate}/src/lib.rs"
   if [[ -f "${scratch}/stubs.rs" ]]; then
     mv -- "${scratch}/stubs.rs" "${crate}/src/stubs.rs"

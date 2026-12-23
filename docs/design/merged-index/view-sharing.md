@@ -66,15 +66,17 @@ V4's `N⁺` and `D⁻`, V18's `S⁺` and `Q⁻`, and V22's `N⁺` and `D⁻`, ha
 
 ### MI_P's shared readers
 
-V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both of its readers. V19's constant predicate, on Lineitem alone, is its `P⁺` source's filter and its join's residual test, as V12's is on COL. V20 is `PS ⋈ P` on `partkey`, so it shares `P⁺`: the reads agree on the stream, the state, and the depth, and differ only in what drives them. Code: `merged_index_p::mip_views`.
+V14 and V19 are the same join, `L ⋈ P` on `partkey`, so they share both of its readers. V17 starts with the same join, `J₁ = L ⋈ P`, and names V14's sources, as V5 names V3's on COL. V19's constant predicate, on Lineitem alone, is its `P⁺` source's filter and its join's residual test, as V12's is on COL. V20 is `PS ⋈ P` on `partkey`, so it shares `P⁺`: the reads agree on the stream, the state, and the depth, and differ only in what drives them. Code: `merged_index_p::mip_views`.
 
 | Reader | Partner stream, state, depth | Consumers and their sources |
 | --- | --- | --- |
-| `P⁺` | Part, `After`, 1 | V14: a stream source on `ΔL`, every line. V19: a stream source on `ΔL` with Q19's line predicate. V20: a stream source on `ΔPS`, every row. |
-| `L⁻` | Lineitem, `Before`, 1 | V14 and V19: each a stream source on `ΔP`, every row. |
+| `P⁺` | Part, `After`, 1 | V14 and V17: one stream source on `ΔL`, every line. V19: a stream source on `ΔL` with Q19's line predicate. V20: a stream source on `ΔPS`, every row. |
+| `L⁻` | Lineitem, `Before`, 1 | V14, V17 and V19: one stream source on `ΔP`, every row. |
 | `PS⁻` | Partsupp, `Before`, 1 | V20: a stream source on `ΔP`, every row. |
 
-Native shares Part: V19 filters no part, so the compiler keeps one trace of Part for V14, V19 and V20, with the three views' columns. It pushes V19's line predicate below its join, so V19 has a filtered trace of Lineitem beside V14's.
+V17's `S⁺`, `A⁻`, `A⁺` and `J₁⁻`, which its hook builds, have no second consumer. `A⁺` has two sources, `ΔL` and `ΔP`, since `ΔJ₁` has rows at the parts of both.
+
+Native shares too. V14, V17, V19 and V20 read one Part index and V14 and V17 one Lineitem index, each widened to the union of their columns. The compiler pushes V19's line predicate below its join, so V19 has a filtered trace of Lineitem of its own.
 
 ### V5 shares V3's every-line source
 

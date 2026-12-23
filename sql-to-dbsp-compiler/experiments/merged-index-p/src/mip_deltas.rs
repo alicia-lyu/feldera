@@ -7,9 +7,9 @@
 //!
 //! | Delta | Key | Value: the columns, and the views that read them |
 //! | --- | --- | --- |
-//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14); `p_brand`, `p_size`, `p_container` (V19); `p_name` (V20) |
+//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14); `p_brand`, `p_container` (V17, V19); `p_size` (V19); `p_name` (V20) |
 //! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey`, `ps_availqty` (V20) |
-//! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice`, `l_discount` (V14, V19), `l_shipdate` (V14), `l_quantity`, `l_shipinstruct`, `l_shipmode` (V19) |
+//! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice` (V14, V17, V19), `l_discount` (V14, V19), `l_shipdate` (V14), `l_quantity` (V17, V19), `l_shipinstruct`, `l_shipmode` (V19) |
 //!
 //! The union does not narrow for a subset of the views, as native's view
 //! tables do not. The capture decodes only the relations that some built view

@@ -62,6 +62,14 @@ fn line(order_key: i64, number: i32, part_key: i64, supplier_key: i64) -> Line {
     }
 }
 
+/// `line` of another quantity, in whole units.
+fn of_quantity(line: Line, quantity: i64) -> Line {
+    Line {
+        quantity_hundredths: 100 * quantity,
+        ..line
+    }
+}
+
 /// `line` with another ship instruction and ship mode.
 fn shipped(line: Line, instruction: &str, mode: &str) -> Line {
     Line {
@@ -264,6 +272,68 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             false,
         ),
+        // The rest only V17 tells apart. Part 2 gets lines of 1.00 and of 50.00,
+        // so the light ones are below a fifth of its average.
+        (
+            "a-heavy-line-brings-light-ones-in",
+            Change {
+                lines: inserted([
+                    line(110, 1, 2, 10),
+                    line(111, 1, 2, 20),
+                    of_quantity(line(112, 1, 2, 10), 50),
+                ]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Only the average changes, so the light lines leave and nothing else of
+        // them does; then they return with the heavy line, one of them heavier.
+        (
+            "the-average-falls",
+            Change {
+                lines: inserted([of_quantity(line(112, 1, 2, 10), 3)]),
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "the-average-rises-and-a-line-outgrows-it",
+            Change {
+                lines: inserted([
+                    of_quantity(line(112, 1, 2, 10), 50),
+                    of_quantity(line(111, 1, 2, 20), 40),
+                ]),
+                ..Change::default()
+            },
+            true,
+        ),
+        // Part 2 changes container; then it goes while the heavy line moves to
+        // part 8, whose own line is light; then it returns.
+        (
+            "a-part-changes-under-its-average",
+            Change {
+                parts: inserted([packed_part(2, "B", "WRAP JAR", 15)]),
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "a-part-goes-and-its-heavy-line-moves",
+            Change {
+                parts: deleted([part(2, "B")]),
+                lines: inserted([of_quantity(line(112, 1, 8, 10), 50), line(113, 1, 8, 10)]),
+                ..Change::default()
+            },
+            true,
+        ),
+        (
+            "the-part-returns-to-its-average",
+            Change {
+                parts: inserted([part(2, "BB")]),
+                ..Change::default()
+            },
+            false,
+        ),
     ]
 }
 
@@ -392,6 +462,49 @@ fn every_constant_of_v19_matches_the_reference() -> Result<()> {
     Ok(())
 }
 
+/// V17 compares with the average cut to hundredths, as the native circuit computes
+/// it. Lines of 2.00, 14.00 and 14.01 average 10.00333.., whose fifth is above
+/// 2.00; cut to 10.00, its fifth is 2.00, and the line of 2.00 stays out. An
+/// average of 10.01 takes it in.
+#[test]
+fn v17_cuts_the_average_to_hundredths() -> Result<()> {
+    let line_of = |number, quantity_hundredths| Line {
+        quantity_hundredths,
+        ..line(1, number, 1, 10)
+    };
+    let fixtures = vec![
+        (
+            "a-cut-average-keeps-the-line-out",
+            Change {
+                parts: inserted([part(1, "A")]),
+                lines: inserted([line_of(1, 200), line_of(2, 1_400), line_of(3, 1_401)]),
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "one-more-hundredth-takes-it-in",
+            Change {
+                lines: inserted([line_of(3, 1_403)]),
+                ..Change::default()
+            },
+            false,
+        ),
+    ];
+    let mut reference = Reference::default();
+    let small_lines: Vec<usize> = fixtures
+        .iter()
+        .map(|(_, change, _)| {
+            reference.apply(change);
+            reference.evaluate().v17.len()
+        })
+        .collect();
+    let built = usize::from(views::View::V17.is_built());
+    assert_eq!(small_lines, [0, built]);
+    replay(&mut Pipeline::new(config())?, fixtures)?;
+    Ok(())
+}
+
 /// The base circuit's net delta: an upsert is a deletion of the old row and an
 /// insertion of the new one, and a deletion carries the whole row.
 #[test]
@@ -446,11 +559,18 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
 
 /// One random state of small tables: 4 parts (each absent or of 2 types and 2
 /// sizes, a column of V19), Partsupp rows over 2 suppliers, and 6
-/// line items, each absent or on a random part and supplier, by air or by truck.
+/// line items, each absent or on a random part and supplier, by air or by truck,
+/// and light or heavy.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
     let parts = prop::collection::vec(prop::option::of((0..2usize, 5..=6i32)), 4);
     let partsupps = prop::collection::vec(prop::option::of(0..2i32), 8);
-    let lines = prop::collection::vec(prop::option::of((0..4i64, 0..2i64, any::<bool>())), 6);
+    let line_slot = (
+        0..4i64,
+        0..2i64,
+        any::<bool>(),
+        prop::sample::select(vec![1, 9, 50]),
+    );
+    let lines = prop::collection::vec(prop::option::of(line_slot), 6);
     (parts, partsupps, lines).prop_map(|(parts, partsupps, lines)| {
         let mut state = Reference::default();
         let mut change = Change::default();
@@ -469,11 +589,12 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
             }
         }
         for (slot, owner) in lines.into_iter().enumerate() {
-            if let Some((part_key, supplier_key, by_air)) = owner {
+            if let Some((part_key, supplier_key, by_air, quantity)) = owner {
                 // Orderkeys fall as `slot` rises, so a later supplier's line
                 // can carry a smaller orderkey.
                 let order_key = 10 - slot as i64 / 2;
                 let line = line(order_key, slot as i32 % 2, part_key, supplier_key);
+                let line = of_quantity(line, quantity);
                 let mode = if by_air { "AIR" } else { "TRUCK" };
                 change
                     .lines
