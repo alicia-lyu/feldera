@@ -20,11 +20,13 @@
 //!
 //! `V16`, `V2` and `V9` go on with tables outside the index, as COL's `V5` does
 //! (`docs/design/merged-index/pipeline-boundary.md`). Above a sort boundary, where the
-//! pipeline's output is re-indexed on the column of the next join, everything is stock
-//! DBSP with its own state ([`off_trie`]). Supplier and Orders may change, so what the
-//! pipeline emits is stored there, in the region [`STORED_W_REGION`]: once for `V16` and
-//! `V2`, by supplier, and once for `V9`, by order. `V2` then joins Nation and Region,
-//! and `V9` Supplier and Nation. Nation and Region are assumed unchanging.
+//! pipeline's output is re-indexed on the column of the next join, everything has its own
+//! state ([`off_trie`]). Supplier and Orders may change, so what the pipeline emits is
+//! stored there, in the region [`STORED_W_REGION`]: once for `V16` and `V2`, by supplier,
+//! and once for `V9`, by order. `V9` also stores its join with Orders, by supplier.
+//! `Stream::shared_pipeline_output` builds each stored `W` and the joins that read it
+//! (decision of 2026-12-21); the other operators are stock DBSP. `V2` then joins Nation
+//! and Region, and `V9` Nation, both assumed unchanging.
 //!
 //! The inputs are the transaction's driving deltas `ΔP`, `ΔPS` and `ΔL`, which
 //! [`MipViews::collect`] returns, each indexed by `partkey`, and the changes of the
@@ -86,8 +88,9 @@ pub const VIEWS: ViewSet = ViewSet::NONE
 pub const TRIE_PIPELINE_REGION: &str = "trie_pipeline";
 
 /// The name of the circuit region that holds each stored `W`, above the sort boundary:
-/// the integral of `Δ(PS ⋈ P)` re-indexed by `ps_suppkey`, for `V16` and `V2`, and that of
-/// `Δ(L ⋈ PS ⋈ P)` re-indexed by `l_orderkey`, for `V9`.
+/// the integral of `Δ(PS ⋈ P)` re-indexed by `ps_suppkey`, for `V16` and `V2`; that of
+/// `Δ(L ⋈ PS ⋈ P)` re-indexed by `l_orderkey`, for `V9`; and that of `V9`'s join with
+/// Orders, re-indexed by `l_suppkey`.
 pub const STORED_W_REGION: &str = "stored_w";
 
 /// A row of `V2`: `(p_partkey, p_mfgr, p_type, p_size, s_suppkey, ps_supplycost,
@@ -242,39 +245,40 @@ pub fn views(circuit: &mut RootCircuit, state: MipViews) -> (TrieInputs, ViewStr
         )
     });
 
-    // The stored `W`s. V16's antijoin and V2's join integrate the same stream, and
-    // DBSP's trace cache hands them this trace instead of building another. V9's `W`,
-    // by order, gets its own.
-    circuit.region(STORED_W_REGION, || {
-        if let Some(supplied_parts) = &pipeline.supplied_parts {
-            supplied_parts.shard_accumulate_integrate_trace();
-        }
-        if let Some(sold_lines) = &pipeline.sold_lines {
-            sold_lines.shard_accumulate_integrate_trace();
-        }
-    });
-    let supplied_by = pipeline
+    // `W` by `ps_suppkey`: the one stored `W` that V16 and V2 join
+    // ([`Stream::shared_pipeline_output`]), integrated in the region [`STORED_W_REGION`].
+    let stored_w_s = pipeline
         .supplied_parts
         .as_ref()
-        .zip(suppliers.as_ref().map(|(suppliers, _)| suppliers));
-    let v16 = supplied_by
-        .filter(|_| built.contains(MipView::V16))
-        .map(|(supplied_parts, suppliers)| view_v16(supplied_parts, suppliers));
-    let v2 = supplied_by.zip(nations.as_ref().zip(regions.as_ref())).map(
-        |((supplied_parts, suppliers), ((nations, _), (regions, _)))| {
-            view_v2(supplied_parts, suppliers, nations, regions)
-        },
-    );
-    let v9 = pipeline
-        .sold_lines
-        .as_ref()
-        .zip(orders.as_ref())
-        .zip(suppliers.as_ref().zip(nations.as_ref()))
-        .map(
-            |((sold_lines, (orders, _)), ((suppliers, _), (nations, _)))| {
-                view_v9(sold_lines, orders, suppliers, nations)
-            },
-        );
+        .map(|supplied_parts| supplied_parts.shared_pipeline_output(STORED_W_REGION));
+    // One integral of Nation, for V2 and V9.
+    let nation_integral = nations.as_ref().map(|(nations, _)| nations.integrate());
+    let region_integral = regions.as_ref().map(|(regions, _)| regions.integrate());
+    let supplier_stream = suppliers.as_ref().map(|(suppliers, _)| suppliers);
+    let v16 = built.contains(MipView::V16).then(|| {
+        view_v16(
+            pipeline.supplied_parts.as_ref().expect("V16 reads W"),
+            stored_w_s.as_ref().expect("V16 joins the stored W"),
+            supplier_stream.expect("V16 reads Supplier"),
+        )
+    });
+    let v2 = built.contains(MipView::V2).then(|| {
+        view_v2(
+            stored_w_s.as_ref().expect("V2 joins the stored W"),
+            supplier_stream.expect("V2 joins Supplier"),
+            nation_integral.as_ref().expect("V2 joins Nation"),
+            region_integral.as_ref().expect("V2 joins Region"),
+        )
+    });
+    // V9's `W`, by `l_orderkey`, is another; V9 stores its second copy itself, by supplier.
+    let v9 = pipeline.sold_lines.as_ref().map(|sold_lines| {
+        view_v9(
+            &sold_lines.shared_pipeline_output(STORED_W_REGION),
+            &orders.as_ref().expect("V9 joins Orders").0,
+            supplier_stream.expect("V9 joins Supplier"),
+            nation_integral.as_ref().expect("V9 joins Nation"),
+        )
+    });
 
     let inputs = TrieInputs {
         parts,

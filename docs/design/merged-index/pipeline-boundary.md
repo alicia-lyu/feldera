@@ -76,7 +76,7 @@ Q16's view on MI_P ([decisions.md](decisions.md#2026-12-20-q16-is-the-fifth-view
 
 - **The pipeline** is `W = PS ⋈ P` on `partkey`, which V16 shares with V20.
 - **The boundary** re-indexes `ΔW` by `ps_suppkey`. V16 reads the brand, the type, and the size.
-- **The antijoin** is DBSP's: `W − W ⋈ distinct(keys of σ(S))`. Its join keeps both inputs, so `W` is stored, in `stored_w`, for the term that a change of Supplier drives. DBSP's trace cache hands the join that trace, and a test asserts it (`the_graph_holds_one_trace_of_each_w_and_none_in_the_trie_pipeline`).
+- **The antijoin** is DBSP's identity, `W − W ⋈ distinct(keys of σ(S))`, with its join built by [`shared_pipeline_output`](#the-boundary-join) (decided 2026-12-22, [decisions.md](decisions.md#2026-12-22-mi_ps-boundary-joins-use-shared_pipeline_output-too)). The join's term for a change of the complaining suppliers reads the stored `W`, in `stored_w`. A test asserts that the graph holds no other integral of `ΔW` (`the_graph_holds_one_trace_of_each_w_and_none_in_the_trie_pipeline`).
 - **The count** is a stock `distinct` over the pairs of group and supplier, since a supplier counts once however many parts of the group it supplies, and a stock count of each group's pairs. Both keep their own state. The group `(p_brand, p_type, p_size)` is not a node of the trie, so the index cannot supply it.
 
 Native plans the antijoin as a left join that keeps the unmatched rows, and computes the same `distinct` and count.
@@ -86,7 +86,7 @@ Native plans the antijoin as a left join that keeps the unmatched rows, and comp
 Q2's view on MI_P ([decisions.md](decisions.md#2026-12-20-q2-is-the-sixth-view-over-mi_p)) joins each supply to its supplier, and that to its nation and region.
 
 - **The pipeline and the boundary are V16's.** V2 reads the same `W` by `ps_suppkey`, so the circuit re-indexes and stores it once, with both views' columns ([view-sharing.md](view-sharing.md#mi_ps-shared-readers)).
-- **The join with Supplier** is V5's: `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`.
+- **The join with Supplier** is V5's: `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`, through the handle of [`shared_pipeline_output`](#the-boundary-join) that V16 uses (decided 2026-12-22). V16's partner is another stream, the complaining suppliers, so the two views share the stored `W` but not the second term.
 - **Nation and Region** are index nested loops, as in V5, with the guard below.
 
 Native joins Supplier with Partsupp first, then the nations with their regions, then Part, and keeps both inputs of each join. As for V5, three of its traces answer only a change of Nation or Region, so size comparisons leave them out: Region by `r_regionkey`, Nation by `n_regionkey`, and `S ⋈ PS` by `s_nationkey`.
@@ -96,8 +96,8 @@ Native joins Supplier with Partsupp first, then the nations with their regions, 
 Q9's view on MI_P ([decisions.md](decisions.md#2026-12-20-q9-is-the-seventh-view-over-mi_p)) joins each line item to its order and its supplier, which can both change, and the supplier to its nation.
 
 - **The pipeline** is `W = (L ⋈ PS) ⋈ P`, two joins on the trie, in the workbook's order (its Table 4.13). It shares `P⁺` with the other views, but no join.
-- **The boundary** re-indexes `ΔW` by `l_orderkey`, and its integral is the stored `W`, in `stored_w`.
-- **Two stock joins follow.** The join with Orders reads the stored `W` and Orders' trace. Its output is re-indexed by `l_suppkey` for the join with Supplier, which keeps that input too, as any stock join does. So the state above the boundary holds two copies of `W`'s rows, in two orders. One copy per partner that can change is what DBSP's join rule costs.
+- **The boundary** re-indexes `ΔW` by `l_orderkey`, and its integral is the stored `W`, `W_o`, in `stored_w`.
+- **Two joins follow,** each built by [`shared_pipeline_output`](#the-boundary-join), as V8's are (decided 2026-12-22). The join with Orders reads `W_o` and Orders' trace. Its output is re-indexed by `l_suppkey` and stored too, as `W_s`, for the join with Supplier. So the state above the boundary holds two copies of `W`'s rows, in two orders. One copy per partner that can change is what DBSP's join rule costs; a stock join would keep the second copy as its own input.
 - **The order of the two** follows the appendix's table (O, S, N). The refreshes change Orders and never Supplier.
 - **Nation** is an index nested loop, as in V2.
 
@@ -108,7 +108,7 @@ Native joins Orders with Lineitem, and Nation with Supplier, then those two on `
 Decided 2026-12-14 ([decisions.md](decisions.md#2026-12-14-an-unchanging-off-trie-table-is-joined-by-index-nested-loop)). Nation and Region are assumed unchanging, since TPC-H fixes them at 25 and 5 rows.
 
 - **The join.** `W⁻ ⋈ ΔN` is zero, so the join is `ΔW ⋈ N⁺`: an index nested-loop join driven by `ΔW`, as in a query plan. Stock DBSP builds it from `stream_join` of the re-indexed `ΔW` with `N.integrate()`. These keep no integral of the pipeline side; the only state above the boundary is Nation's rows.
-- **The guard.** Each such table loads in the first load transaction, before any order or line (on MI_P, any supply or line), and both modes refuse a change to it in any later transaction. Without the guard, a Nation change would leave the view silently wrong.
+- **The guard.** Each such table loads in the first load transaction, before any order or line (on MI_P, any order, supply or line), and both modes refuse a change to it in any later transaction. Without the guard, a Nation change would leave the view silently wrong.
 - **Native under the same assumption.** Feldera cannot declare a table unchanging, so native's plan keeps state for a Nation change that never comes. Size comparisons exclude exactly the native traces that only the zeroed terms read. Then native is compared as if Feldera had the declaration, and both modes run under the same assumption. Decided 2026-12-14; no extra run is needed. In V10's bushy plan that is one trace, Customer by nationkey (read only by `C⁺ ← ΔN`), since `NC = N ⋈ C` becomes `ΔC ⋈ N⁺`. `N`, `NC`, and `LO` stay, because customer changes are not assumed away. RF1 and RF2 never change customers, so the excluded trace costs no refresh time, only load time and image size.
 
 ### Accounting and the guard
