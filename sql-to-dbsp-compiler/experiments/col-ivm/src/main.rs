@@ -1217,6 +1217,10 @@ impl Stage {
 #[cfg(feature = "merged-index")]
 const ORPHAN_LINES_FILE: &str = "q3-orphan-lines.json";
 
+/// The prefetch window of a run that does not pass `--prefetch-window`: one block outstanding per
+/// run and column, ahead of each cursor (decided 2026-12-23).
+const DEFAULT_PREFETCH_WINDOW: usize = 1;
+
 /// Keeps the tests' pipelines out of the diagnostics scan's way. DBSP's registry of spines is
 /// process-wide and the tests run in parallel, so a scan that reads it while another test's
 /// pipeline is alive meets that pipeline's run files, which are in no directory the scan knows.
@@ -1324,7 +1328,12 @@ impl Pipeline {
         #[cfg(test)]
         let registry_share = registry_exclusion::shared();
         #[cfg(feature = "merged-index")]
-        let q3_state = ColViews::new(q3_trie_view_circuit::VIEWS);
+        let q3_state = {
+            let state = ColViews::new(q3_trie_view_circuit::VIEWS);
+            // The index scan reads ahead with the window of the joins' tweak.
+            state.set_readahead_window(config.dev_tweaks.prefetch_window());
+            state
+        };
         let base_constructor = CircuitConstructor::new(|circuit: &mut RootCircuit| {
             q3_base_circuit::circuit::SqlCircuit::build(circuit).map_err(anyhow::Error::from)
         });
@@ -2545,6 +2554,13 @@ struct Config {
     /// storage files (the merged index's value level); see the DBSP dev
     /// tweak of the same name.
     elide_value_headers: bool,
+    /// The most blocks that one run's cursor has outstanding per column while it visits keys known
+    /// ahead of time: the native joins' partner traces (from the delta's keys) and the merged
+    /// index's scan (from the touched groups) ask the device for those blocks ahead of the cursor,
+    /// into the shared buffer cache (`--prefetch-window`, measurement version 38; 0 is off, the
+    /// parsed default is `DEFAULT_PREFETCH_WINDOW`). Both modes use the one setting. Not an image
+    /// setting: no stored byte depends on it.
+    prefetch_window: usize,
     /// Give the merged index's files a prefix filter over the customer group, in place of the
     /// whole-key filter, and let group seeks skip the runs it rules out
     /// (`--index-prefix-filter`, measurement version 17; an A/B arm, off by default). Native
@@ -2605,6 +2621,7 @@ impl Config {
             runs: 3,
             verify: true,
             compaction_timeout_secs: 300.0,
+            prefetch_window: DEFAULT_PREFETCH_WINDOW,
             ..Self::default()
         };
         let mut args = arguments.into_iter();
@@ -2663,6 +2680,12 @@ impl Config {
                 "--setup-full-compaction" => config.setup_full_compaction = true,
                 "--front-code-byte-keys" => config.front_code_byte_keys = true,
                 "--elide-value-headers" => config.elide_value_headers = true,
+                "--prefetch-window" => {
+                    config.prefetch_window = args
+                        .next()
+                        .context("--prefetch-window needs number of blocks")?
+                        .parse()?
+                }
                 "--index-prefix-filter" => config.index_prefix_filter = true,
                 "--memtable-mib" => {
                     config.memtable_mib = Some(
@@ -3906,6 +3929,11 @@ fn runtime_config(config: &Config, storage_path: Option<&Path>) -> Result<Circui
     // Native joins probe their traces through run cursors, as the reconstructed readers do, so
     // both modes' run reads are counted alike (user decision of 2026-11-04).
     circuit_config.dev_tweaks.fetch_join = Some(false);
+    // Both modes read their partners through cursors that ask the device ahead of themselves
+    // for the blocks of keys known in advance, into the shared buffer cache; `fetch_join` stays
+    // off since it copies rows into memory, outside the counters and the budgets (decided
+    // 2026-12-23).
+    circuit_config.dev_tweaks.prefetch_window = Some(config.prefetch_window);
     circuit_config.dev_tweaks.front_code_byte_keys = Some(config.front_code_byte_keys);
     circuit_config.dev_tweaks.elide_value_headers = Some(config.elide_value_headers);
     if let Some(path) = storage_path {
@@ -4474,7 +4502,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 37,
+        "measurement_version": 38,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -4507,6 +4535,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
             "front_code_byte_keys": config.front_code_byte_keys,
             "elide_value_headers": config.elide_value_headers,
             "index_prefix_filter": config.index_prefix_filter,
+            "prefetch_window": config.prefetch_window,
             "memtable_mib": config.memtable_mib,
             "memory_model": memory_model_name(config.memory_model),
             "compaction_memory": config.effective_compaction_memory().map(compaction_memory_name),
@@ -6418,7 +6447,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 37);
+        assert_eq!(output["measurement_version"], 38);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -6604,7 +6633,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 37);
+        assert_eq!(output["measurement_version"], 38);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart

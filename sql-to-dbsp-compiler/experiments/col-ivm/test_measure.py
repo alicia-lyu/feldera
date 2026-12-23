@@ -826,6 +826,7 @@ class MeasureTest(unittest.TestCase):
         resources.update(changes)
         return {"mode": mode,
                 "configuration": {"index_prefix_filter": True, "memtable_mib": None,
+                                  "prefetch_window": measure.DEFAULT_PREFETCH_WINDOW,
                                   "memory_model": "rss", "compaction_memory": None,
                                   "compaction_jobs": None, "views": measure.ALL_VIEWS},
                 "sequence": {"resources": resources},
@@ -1142,6 +1143,39 @@ class MeasureTest(unittest.TestCase):
             # A driver older than measurement version 18 does not report it at all.
             self.assertIn("missing", measure.memtable_mib_problems(report(mode, {}), None)[0])
         self.assertEqual(measure.memtable_mib_problems({}, 64), [])
+
+    def test_reported_prefetch_window_must_be_the_requested_window(self) -> None:
+        def report(mode: str, configuration: dict) -> dict:
+            return {"mode": mode, "configuration": configuration}
+        for mode in ("native", "reconstructed"):
+            self.assertEqual(
+                measure.prefetch_window_problems(report(mode, {"prefetch_window": 1}), 1), [])
+            self.assertEqual(
+                measure.prefetch_window_problems(report(mode, {"prefetch_window": 0}), 0), [])
+            self.assertIn("is 0, expected 1",
+                          measure.prefetch_window_problems(report(mode, {"prefetch_window": 0}),
+                                                           1)[0])
+            # A driver older than measurement version 38 does not report it at all.
+            self.assertIn("missing", measure.prefetch_window_problems(report(mode, {}), 1)[0])
+        self.assertEqual(measure.prefetch_window_problems({}, 1), [])
+
+    def test_prefetch_window_flag_reaches_the_driver_and_defaults_to_one(self) -> None:
+        spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
+                "args": {"cache_bytes": 1024, "memory_target_bytes": 2048,
+                         "compaction_timeout_secs": 5, "no_verify": True,
+                         "prefetch_window": 4}}
+        inputs = {key: key for key in ("customer", "orders", "lineitem", "refresh_list")}
+        command = measure.driver_command(spec, inputs)
+        self.assertEqual(command[command.index("--prefetch-window") + 1], "4")
+        spec["args"]["prefetch_window"] = 0
+        command = measure.driver_command(spec, inputs)
+        self.assertEqual(command[command.index("--prefetch-window") + 1], "0")
+        self.assertEqual(measure.parse_args(self.args).prefetch_window,
+                         measure.DEFAULT_PREFETCH_WINDOW)
+        self.assertEqual(
+            measure.parse_args(self.args + ["--prefetch-window", "0"]).prefetch_window, 0)
+        with self.assertRaises(SystemExit):
+            measure.parse_args(self.args + ["--prefetch-window", "-1"])
 
     def test_memtable_mib_flag_reaches_the_driver(self) -> None:
         spec = {"run_dir": str(self.root / "run"), "executable": "/bin/driver",
@@ -1686,7 +1720,7 @@ class MeasureTest(unittest.TestCase):
             driver = {**zero, "merged_index": self.expansion_count(number, number)}
             return {"view_worker": view, "driver": driver,
                     "index_upkeep": self.expansion_count(number, 0)}
-        return {"mode": mode, "measurement_version": 37,
+        return {"mode": mode, "measurement_version": 38,
                 "configuration": {"front_code_byte_keys": truncation,
                                   "elide_value_headers": elision},
                 "sequence": {"block_expansions": block_expansions(3)},
@@ -1793,7 +1827,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(measure.measurement_version_problems(report), [])
         report["measurement_version"] = 13
         self.assertEqual(measure.measurement_version_problems(report),
-                         ["measurement_version is 13, expected 37"])
+                         ["measurement_version is 13, expected 38"])
         del report["measurement_version"]
         self.assertIn("is None", measure.measurement_version_problems(report)[0])
         self.assertEqual(measure.measurement_version_problems({"mode": "other"}), [])

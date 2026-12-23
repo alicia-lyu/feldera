@@ -56,9 +56,14 @@ VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE = frozenset({"V5", "V7", "V8", "V21"})
 INDEX_READERS = ("session",)
 # `filtered_probes`: exact probes that a file run's filters (key range, then Roaring bitmap or
 # Bloom filter) answer with no seek.
+# `prefetch_blocks`: blocks that a cursor's read-ahead asked the device for, into the buffer cache
+# (measurement version 38); `prefetch_waits` and `prefetch_wait_ns`: cursor misses that found their
+# block being read by a prefetch and waited for it, and the time they waited. Zero with
+# `--prefetch-window 0`.
 RUN_READ_FIELDS = ("seeks", "filtered_probes", "filtered_prefix_probes", "key_decodes",
                    "value_decodes", "weight_decodes",
-                   "memory_key_reads", "memory_value_reads", "memory_weight_reads")
+                   "memory_key_reads", "memory_value_reads", "memory_weight_reads",
+                   "prefetch_blocks", "prefetch_waits", "prefetch_wait_ns")
 # The scan session's moves per transaction (`SessionCounts`, measurement version 8).
 SESSION_COUNT_FIELDS = ("groups", "cursor_opens", "logical_seeks", "logical_steps", "positions",
                         "payload_decodes_old", "payload_decodes_dlt", "cancelled")
@@ -166,7 +171,16 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # pipeline, joined with Supplier's trace. Orders gained `o_orderstatus` and Supplier `s_name` in
 # the view circuit, so the native view circuit changed and the index crate's sources too: both
 # modes' images are invalid.
-MEASUREMENT_VERSION = 37
+# 38 adds the prefetch window (decided 2026-12-23, `docs/design/merged-index/batched-partner-reads.md`):
+# a cursor that visits keys known ahead of time (native's joins from the delta's keys, the index
+# scan from the touched groups) asks the device for the blocks it will need, at most
+# `--prefetch-window` outstanding per run and column, into the shared buffer cache. `fetch_join`
+# stays off. Every run-read group gains `prefetch_blocks`, `prefetch_waits` and `prefetch_wait_ns`,
+# and the configuration gains `prefetch_window` (default 1; 0 is off). No stored byte depends on it,
+# so the images stay valid, but a result of version 37 has no window to compare with.
+MEASUREMENT_VERSION = 38
+# The window of a run that passes no `--prefetch-window`, as the driver's own default.
+DEFAULT_PREFETCH_WINDOW = 1
 # The base files a load reads, in the driver's flag order. Nation, Supplier, Region and Part lie
 # outside COL: a build with V10 needs Nation, one with V5 the first three, V7 Nation and
 # Supplier, V8 all four, and a build with none of them may omit them (`OFF_TRIE_INPUTS`).
@@ -575,6 +589,20 @@ def memtable_mib_problems(report: dict[str, Any], asked: int | None) -> list[str
         return [f"configuration.memtable_mib is missing, expected {asked!r}"]
     if configuration["memtable_mib"] != asked:
         return [f"configuration.memtable_mib is {configuration['memtable_mib']!r}, "
+                f"expected {asked!r}"]
+    return []
+
+
+def prefetch_window_problems(report: dict[str, Any], asked: int) -> list[str]:
+    """List a mismatch between the prefetch window the runner asked for (`--prefetch-window`) and
+    the one the driver reports. A report that names neither mode is not checked."""
+    if report.get("mode") not in ("native", "reconstructed"):
+        return []
+    configuration = report.get("configuration", {})
+    if "prefetch_window" not in configuration:
+        return [f"configuration.prefetch_window is missing, expected {asked!r}"]
+    if configuration["prefetch_window"] != asked:
+        return [f"configuration.prefetch_window is {configuration['prefetch_window']!r}, "
                 f"expected {asked!r}"]
     return []
 
@@ -1079,6 +1107,8 @@ def driver_command(spec: dict[str, Any], inputs: dict[str, str]) -> list[str]:
         command.extend(["--memory-model", args["memory_model"]])
     if args.get("compaction_jobs") is not None:
         command.extend(["--compaction-jobs", str(args["compaction_jobs"])])
+    if args.get("prefetch_window") is not None:
+        command.extend(["--prefetch-window", str(args["prefetch_window"])])
     return command
 
 
@@ -1247,6 +1277,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                              "the cache and memtable budgets, which needs --memtable-mib and "
                              "writes every merge output and seal to a file without filling the "
                              "cache; a campaign setting, since images are built under rss")
+    parser.add_argument("--prefetch-window", type=int, default=DEFAULT_PREFETCH_WINDOW,
+                        metavar="BLOCKS",
+                        help="the blocks that one run's cursor has outstanding per column while "
+                             "it visits keys known ahead of time, in both modes (measurement "
+                             f"version 38; default {DEFAULT_PREFETCH_WINDOW}, 0 is off): native's "
+                             "joins read ahead for the delta's keys and the index scan for the "
+                             "touched groups, into the shared buffer cache; not a storage "
+                             "setting, so images need no rebuild per window")
     parser.add_argument("--compaction-jobs", type=int, default=None,
                         help="the pool's limit on the merges open at once (measurement version "
                              f"22; default {DEFAULT_COMPACTION_JOBS}, as RocksDB's "
@@ -1334,6 +1372,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if args.memtable_mib is None:
             parser.error("--memory-model budgets needs --memtable-mib: the memtable is its "
                          "write budget")
+    if args.prefetch_window < 0:
+        parser.error("--prefetch-window must not be negative; 0 turns the read-ahead off")
     if args.compaction_jobs is not None:
         if loading:
             parser.error("--compaction-jobs applies to a campaign: images are built without it")
@@ -1778,6 +1818,7 @@ def run(argv: list[str]) -> int:
                           "diagnostics": args.diagnostics,
                           "setup_full_compaction": args.setup_full_compaction,
                           "memtable_mib": args.memtable_mib,
+                          "prefetch_window": args.prefetch_window,
                           "memory_model": args.memory_model,
                           "compaction_jobs": args.compaction_jobs,
                           "views": args.views,
@@ -1854,6 +1895,7 @@ def run(argv: list[str]) -> int:
                                  "diagnostics": args.diagnostics,
                                  "setup_full_compaction": args.setup_full_compaction,
                                  "memtable_mib": args.memtable_mib,
+                                 "prefetch_window": args.prefetch_window,
                                  "memory_model": args.memory_model,
                                  "compaction_jobs": args.compaction_jobs,
                                  "warm_up": str(args.warm_up.resolve()) if args.warm_up else None}}
@@ -1900,6 +1942,7 @@ def run(argv: list[str]) -> int:
                 problems = (report_problems(raw)
                             + index_prefix_filter_problems(raw)
                             + memtable_mib_problems(raw, args.memtable_mib)
+                            + prefetch_window_problems(raw, args.prefetch_window)
                             + memory_model_problems(raw, args.memory_model)
                             + views_problems(raw, args.views)
                             + compaction_memory_problems(

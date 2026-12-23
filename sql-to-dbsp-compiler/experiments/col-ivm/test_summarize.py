@@ -31,7 +31,8 @@ def index_reads(seeks: int) -> dict[str, dict[str, int]]:
                      "key_decodes": 2 * seeks,
                      "value_decodes": 2 * seeks, "weight_decodes": 2 * seeks,
                      "memory_key_reads": seeks, "memory_value_reads": seeks,
-                     "memory_weight_reads": seeks}
+                     "memory_weight_reads": seeks, "prefetch_blocks": 0,
+                     "prefetch_waits": 0, "prefetch_wait_ns": 0}
             for reader in summarize.INDEX_READERS}
 
 
@@ -142,7 +143,7 @@ def driver_report(mode: str, scale: float, writes: tuple[int, int, int] = (1, 2,
         refresh["block_expansions"] = block_expansions(mode, refresh["refresh"])
     return {
         "status": "complete", "mode": "native" if mode == "native" else "reconstructed",
-        "measurement_version": 37, "os": "linux",
+        "measurement_version": 38, "os": "linux",
         "configuration": {"front_code_byte_keys": True, "elide_value_headers": True},
         "front_coding": {"blocks": 5, "layout_fallbacks": 0, "size_fallbacks": 1},
         "value_header_elision": {"blocks": 6, "layout_fallbacks": 0, "size_fallbacks": 0},
@@ -443,17 +444,17 @@ class SummarizeTest(unittest.TestCase):
         # index in combined_maintenance_ms and not in base_ms.
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][0]["driver"]["measurement_version"] = 2
-        self.failing(content, "native run 1: measurement_version is 2, not 37")
+        self.failing(content, "native run 1: measurement_version is 2, not 38")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][0]["driver"]["measurement_version"] = 3
-        self.failing(content, "native run 1: measurement_version is 3, not 37")
+        self.failing(content, "native run 1: measurement_version is 3, not 38")
         # Version 4 has no merged-index run reads.
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         content["runs"][1]["driver"]["measurement_version"] = 4
-        self.failing(content, "merged-index run 1: measurement_version is 4, not 37")
+        self.failing(content, "merged-index run 1: measurement_version is 4, not 38")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         del content["runs"][1]["driver"]["measurement_version"]
-        self.failing(content, "merged-index run 1: measurement_version is None, not 37")
+        self.failing(content, "merged-index run 1: measurement_version is None, not 38")
         content = manifest({"native": [1.0], "merged-index": [1.0]})
         del content["runs"][0]["driver"]["refreshes"][0]["base_ms"]
         self.failing(content, "native run 1 refresh 1: missing field base_ms")
