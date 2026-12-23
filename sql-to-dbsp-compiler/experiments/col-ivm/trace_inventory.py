@@ -203,8 +203,8 @@ class GeneratedCircuit:
 
     def stream_columns(self, stream: str) -> dict[int, str] | None:
         """The column of each field of `stream`'s rows: an input's table columns, or, through a
-        `map` that only picks fields (MI_P's native circuit projects Lineitem to the columns of
-        the views that read it before indexing it), the picked columns. None for anything else."""
+        `map` that only picks fields (MI_P's native circuit keeps only the columns of Lineitem
+        that its views read before indexing it), the picked columns. None for anything else."""
         if stream in self.table_of:
             return self.columns[self.table_of[stream]]
         text = self._text(stream)
