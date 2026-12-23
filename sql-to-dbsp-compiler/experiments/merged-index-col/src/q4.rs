@@ -71,14 +71,12 @@ use dbsp::{
     mono::UpsertedKeys,
     trace::merged_index::{DeltaReader, Position, SealedReader, SourceId, StoredReader},
     typed_batch::SpineSnapshot,
-    utils::Tup2,
     DBData, OrdZSet, Stream, ZWeight,
 };
-use feldera_sqllib::{Date, SqlString};
 
 use super::{
     col_deltas::LineRow,
-    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector, SharedReaders},
+    col_scan::{LinesByNodeVector, OrderAfter, OrderNode, OrdersByNodeVector, SharedReaders},
     col_transaction::ColQuery,
     col_views::{ColViews, NamedReaderCounts},
     per_node::{
@@ -297,7 +295,7 @@ pub fn view_v4<F, OV>(
 ) -> Stream<RootCircuit, OrdZSet<OV>>
 where
     OV: DBData,
-    F: Fn(&OrderNode, &Tup2<Date, SqlString>) -> OV + Clone + 'static,
+    F: Fn(&OrderNode, &OrderAfter) -> OV + Clone + 'static,
 {
     aggregate_then_join::<Q4Aggregate, _, _, _, _, _>(
         lines,

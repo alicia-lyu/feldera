@@ -47,9 +47,9 @@ WRITE_OWNERS = ("query", "base_relation", "merged_index", "requested_slice", "pa
 READ_ONLY_OWNERS = ("requested_slice", "partner_trace")
 # Views whose stock joins above the trie pipeline's sort boundary keep traces in reconstructed
 # mode: V5, V7 and V8 join their stored `W` with Supplier's integral (V8 also joins its second
-# stored `W` with Part's), and those joins read under `partner_trace` (measurement versions 31
-# and 34).
-VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE = frozenset({"V5", "V7", "V8"})
+# stored `W` with Part's), and V21 joins its own stored `W` with it; those joins read under
+# `partner_trace` (measurement versions 31, 34 and 37).
+VIEWS_WITH_TRACES_ABOVE_THE_PIPELINE = frozenset({"V5", "V7", "V8", "V21"})
 # The merged index's readers, and the run counts reported for each (measurement version 8). The
 # view phase reads the index only through its scan session, so there is one reader. The decodes
 # are file runs'; the memory reads are in-memory runs', kept apart from them.
@@ -158,7 +158,15 @@ FIXED_DRIVER_FLAGS = ("--front-code-byte-keys", "--elide-value-headers", "--inde
 # reads the other expansion, `ΔC ⋈ O⁻ + C⁺ ⋈ ΔO`. The orders table of the view circuit gained
 # `o_comment`, so the native view circuit changed and the index crate's sources too: both modes'
 # images are invalid.
-MEASUREMENT_VERSION = 36
+# 37 adds Q21's view `V21` as the eleventh and last view (decided 2026-12-22): the late lines of
+# fulfilled orders whose supplier is the only late one of an order that has another supplier, with
+# the supplier's name and nation, the first view with an EXISTS and a NOT EXISTS together. `views_ms`
+# covers eleven views; the shared `O+` and `L-` gain V21's sources, V21 has five readers of its own
+# (`LO-`, `P+`, `N+`, `D-`, `LO+`), and its stored `W` is a third `stored_w` region above the
+# pipeline, joined with Supplier's trace. Orders gained `o_orderstatus` and Supplier `s_name` in
+# the view circuit, so the native view circuit changed and the index crate's sources too: both
+# modes' images are invalid.
+MEASUREMENT_VERSION = 37
 # The base files a load reads, in the driver's flag order. Nation, Supplier, Region and Part lie
 # outside COL: a build with V10 needs Nation, one with V5 the first three, V7 Nation and
 # Supplier, V8 all four, and a build with none of them may omit them (`OFF_TRIE_INPUTS`).
@@ -169,6 +177,7 @@ OFF_TRIE_INPUTS = {
     "V5": ("nation", "supplier", "region"),
     "V7": ("nation", "supplier"),
     "V8": ("nation", "supplier", "region", "part"),
+    "V21": ("nation", "supplier"),
 }
 # The views of an image whose manifest records none: images of measurement version 28, which
 # predate the view set and held these three. A campaign refuses them in any case (new images

@@ -232,7 +232,10 @@ impl NarrowDeltas for Collection {
         let driving = &self.driving;
         Q4DrivingDeltas {
             orders: project(&driving.orders, |key, value| {
-                (Tup2(key.0, key.1), Tup2(value.0, value.2.clone()))
+                (
+                    Tup2(key.0, key.1),
+                    Tup3(value.0, value.2.clone(), value.5.clone()),
+                )
             }),
             lines: project(&driving.lines, |key, value| {
                 (
