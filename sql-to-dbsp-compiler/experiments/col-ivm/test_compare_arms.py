@@ -10,7 +10,7 @@ import compare_arms
 
 def refresh(number: int, phase: str, ivm: list[float], *, pressure: str = "critical",
             memtable: dict | None = None, merges: int = 3,
-            reader_counts: list | None = None) -> dict:
+            reader_counts: list | None = None, base: list[float] | None = None) -> dict:
     spine = {"owner": "query", "runs_at_end": 4, "completed_merges": merges,
              "merge_real_ms": 1000.0}
     if memtable is not None:
@@ -19,7 +19,7 @@ def refresh(number: int, phase: str, ivm: list[float], *, pressure: str = "criti
         "refresh": number, "phase": phase, "transactions": len(ivm),
         "reader_counts": reader_counts,
         "transaction_latency": {"ivm_ms": {"values": ivm},
-                                "base_ms": {"values": [10.0] * len(ivm)}},
+                                "base_ms": {"values": [10.0] * len(ivm) if base is None else base}},
         "memory_pressure": {"before": {"runtime": "low"}, "after": {"runtime": pressure}},
         "index_run_reads": {"session": {"seeks": 4 * len(ivm),
                                         "filtered_prefix_probes": 2 * len(ivm)}},
@@ -52,14 +52,27 @@ class CompareArmsTest(unittest.TestCase):
         path = self.write([run("merged-index", [refresh(1, "rf1", [999.0] * 100),
                                                 refresh(2, "rf1", values)])])
         text = compare_arms.render([path], first_refresh=2)
-        self.assertIn("| arm-x | merged-index | RF1 | 50.00 / 95.00 / 99.00 | 3.0 | 4.0 | 2.0 "
-                      "| 1.00 | 10.00 |", text)
+        self.assertIn("| arm-x | merged-index | RF1 | 60.00 / 105.00 / 109.00 | 50.00 | 10.00 "
+                      "| 3.0 | 4.0 | 2.0 | 1.00 |", text)
         self.assertNotIn("999", text)
 
     def test_a_single_transaction_gives_every_percentile(self) -> None:
         path = self.write([run("native", [refresh(2, "rf2", [7.0])])])
         text = compare_arms.render([path], first_refresh=2)
-        self.assertIn("| arm-x | native | RF2 | 7.00 / 7.00 / 7.00 | 3.0 | — | — | — |", text)
+        self.assertIn("| arm-x | native | RF2 | 17.00 / 17.00 / 17.00 | 7.00 | 10.00 "
+                      "| 3.0 | — | — | — |", text)
+
+    def test_the_total_is_added_per_transaction_not_from_the_medians(self) -> None:
+        # The medians are 2 and 2; the per-transaction sums are 101, 4 and 101.
+        path = self.write([run("native", [refresh(2, "rf1", [1.0, 2.0, 100.0],
+                                                  base=[100.0, 2.0, 1.0])])])
+        text = compare_arms.render([path], first_refresh=2)
+        self.assertIn("| RF1 | 101.00 / 101.00 / 101.00 | 2.00 | 2.00 |", text)
+
+    def test_unequal_latency_lists_are_refused(self) -> None:
+        path = self.write([run("native", [refresh(2, "rf1", [1.0, 2.0], base=[1.0])])])
+        with self.assertRaises(ValueError):
+            compare_arms.render([path], first_refresh=2)
 
     def test_reports_before_version_18_show_no_memtable(self) -> None:
         path = self.write([run("native", [refresh(2, "rf1", [1.0])])])

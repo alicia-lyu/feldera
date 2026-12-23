@@ -188,6 +188,8 @@ A campaign used to reopen an image only with the byte-identical executable that 
 
 ### 2026-11-18: Base-table blocks leave the cache after each base transaction
 
+*The report order of this entry (view first, base amortized) is superseded for `col-ivm` by [2026-12-23](#2026-12-23-the-total-latency-leads-the-breakdown-is-secondary); the eviction stays.*
+
 Report the view circuit (user direction): the base circuit's cost, merged-index upkeep included, is assumed amortized over the views an index serves (two indexes cover 18 of the 22 TPC-H queries), and its side effects on the view are mitigated ad hoc in both modes. Neither view reads the base tables, but in the version 15 pilot the base tables and the merged index evicted each other's blocks from the one cache. Keeping base blocks out of the cache altogether was rejected, since it would also starve their compaction. So the base circuit uses the cache normally, and when its transaction commits the driver evicts its tables' blocks before the view phase (measurement version 16). Later, one base circuit will feed several chained view circuits on the same index.
 
 ### 2026-11-18: One memory budget: the cache about equals the memory target
@@ -419,6 +421,15 @@ The user chose on 2026-12-22 the runs of a new Linux host (available until 2026-
 - **The matrix.** stock and budgets-m64 × {dbgen, uuid} × K = {10, 100, 1,000}, clustered customers only: 12 of the 24 combinations of the full cross, one timed pilot each, 3 pairs, on new images `images-v36` and `images-v36-uuid`. The user trimmed the scattered arm. K = 100 and 1,000, left open on [2026-12-04](#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), run for the first time.
 - **The `--diagnostics` reruns** of the four K = 10 pilots follow, in an 8 GiB cgroup with the memory target and cache unchanged. This settles the limit proposed on [2026-12-09](#2026-12-09-the-version-28-cross-runs-clustered-customers-only).
 - **Not run:** `--runs 3`, the hard-disk probe, and the image sets that isolate one view's cost. They stay open.
+
+### 2026-12-23: The total latency leads, the breakdown is secondary
+
+- **The figure.** `col-ivm` reports the total latency of a transaction first: `base_ms + ivm_ms`, added per transaction before the percentiles are taken. The view (`ivm_ms`) and the base (`base_ms`) follow as its breakdown. The sum of two published p50s is not the p50 of the total, so none is quoted.
+- **Why.** The two phases were reported apart only to simulate the merged index's upkeep being amortized over many views. Most of COL's views are now implemented and maintained together, so the upkeep is shared in the measurement itself.
+- **What the total holds.** The merged index's upkeep is in it (`index_ms`, a part of `base_ms`). The driver's own work is not: `checks_input_preparation_ms`, `discovery_ms`, `forward_ms`, `base_eviction_ms`, `publication_cleanup_ms` and `run_counts_sampling_ms`. The foreground wall time, `total_ms`, holds these too and is not the reported figure.
+- **Scope.** `col-ivm` only. Other experiments still lead with the view circuit (root [CLAUDE.md](../../../CLAUDE.md)). This supersedes the report order of [2026-11-18](#2026-11-18-base-table-blocks-leave-the-cache-after-each-base-transaction).
+- **No new measurement version.** Each report already holds both values of every transaction; `compare_arms.py` adds them.
+- **The archive.** Superseded results and version history move from `MEASUREMENT.md` to [MEASUREMENT_ARCHIVE.md](MEASUREMENT_ARCHIVE.md). The main file keeps older data only where no newer run gives the same information.
 
 ## Superseded and withdrawn
 

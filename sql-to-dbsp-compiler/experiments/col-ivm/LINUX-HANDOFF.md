@@ -515,7 +515,7 @@ python3 summarize.py "$R5_OUT"/campaign-*/manifest.json --out "$R5_OUT/summary"
 
 ## Report back
 
-**Report, view circuit first:**
+**Report, total latency first** ([decided 2026-12-23](DECISIONS.md#2026-12-23-the-total-latency-leads-the-breakdown-is-secondary)):
 - **Setup.** The pre-flight results, with `uname -r`, and the storage path's filesystem and sector size.
 - **Outcome.** Each manifest's `status` and `errors`, each run's `qualification`, and `cgroup.proof.inputs_evicted`.
 - **Window evidence.** `window_peak_rss_error` and `peak.window_peak_supported`.
@@ -523,7 +523,7 @@ python3 summarize.py "$R5_OUT"/campaign-*/manifest.json --out "$R5_OUT/summary"
   - `manifest.revision`;
   - `git_status_short`, which must be empty: don't edit the checkout during a campaign, and use a separate worktree for edits;
   - `measurement_version`, `storage_device`, and the arm's `configuration`.
-- **Timing.** Per refresh: `delta_ms`, `views_ms`, `ivm_ms` and their percentiles first, then `base_ms`, amortized. Say that `views_ms` covers all the build's views together (`configuration.views`).
+- **Timing.** The total, `base_ms + ivm_ms` per transaction, with its p50, p95 and p99 (`compare_arms.py`), first. Then its breakdown: `ivm_ms` (with `delta_ms` and `views_ms`) and `base_ms`. Never add two percentiles. Say that `views_ms` covers all the build's views together (`configuration.views`).
 - **Per reader.** The `reader_counts` rows, labeled with the views each reader serves, merged-index runs only; native has no reader counters.
 - **Reads, writes and spines.** The run reads as `summarize.py` prints them (shared by all the views), `block_expansions`, the per-phase and spine tables of `compare_arms.py`, and for diagnostics runs the `spill_kinds.py` table.
 - **Pressure** per refresh, in both modes.
