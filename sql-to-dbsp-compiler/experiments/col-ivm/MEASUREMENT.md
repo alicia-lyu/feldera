@@ -80,7 +80,7 @@ Nothing here infers an unmeasured quantity.
 
 ## Version 36: the clustered pilots, ten views (2026-12-23, in progress)
 
-**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) and the four K = 10 `--diagnostics` reruns are not yet recorded here ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
+**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) and the four K = 10 `--diagnostics` reruns are not yet recorded here; the first dbgen stock rerun failed when the disk filled ([below](#the-diagnostics-reruns-at-version-36)) ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
 
 **Settings.**
 - **The views.** `V3 V12 V4 V10 V5 V18 V7 V8 V22 V13`, timed together in `ivm_ms`. `V21` (version 37) is not in these runs.
@@ -145,6 +145,30 @@ All pilots below completed, qualified in both modes, and recorded no errors. A c
 | dbgen | 1,000 | stock | merged-index | critical × 5 | 757 (166 s) | 714 / 685 |
 | dbgen | 1,000 | budgets-m64 | native | critical × 5 | 21 (56 s) | 817 / 806 |
 | dbgen | 1,000 | budgets-m64 | merged-index | critical × 5 | 8 (34 s) | 700 / 649 |
+
+### The diagnostics reruns at version 36
+
+**The dbgen stock rerun failed** (2026-12-23, 8 GiB cgroup): native filled the 368 GB partition after it had reported two of its six refreshes. The files it had written, 673,000 of them and 58.4 GB, were all still in its storage directory, beside the 110.7 GB image copy, whereas the timed native run of the same arm wrote 75.5 GB in its window and grew by 9 GB. Why a `--diagnostics` run keeps them is not known. Its process RSS after the first refresh was 1.94 GB, against 0.93 GB in the timed run.
+
+### Disk space at version 36 (dbgen keys)
+
+Measured on `images-v36` with `image_space.py`, before any refresh. GB, the sum of run files.
+
+| Part | native | merged-index |
+| --- | ---: | ---: |
+| View operators' state (native: the operators' traces; merged-index: the traces above the trie pipeline) | 67.10 | 9.04 |
+| Merged index | — | 6.79 |
+| **State that maintains the views** | **67.10** | **15.82** |
+| Materialized views (ten) | 23.90 | 23.91 |
+| Base tables | 15.42 | 15.43 |
+| **Total compared** | **106.42** | **55.16** |
+| Left out of the comparison (below) | 4.30 | — |
+| Total on disk | 110.72 | 55.16 |
+
+- **The state that maintains the views is 76% smaller in the merged-index mode**, and the whole image 48% smaller.
+- **Left out** ([the exclusion](#the-size-comparisons-exclusion)): the four native traces that only a Nation or Region delta reads, `0-c1-193` (`SL` by `s_nationkey`, 3.92 GB), `0-c1-127` (`Customer` by `c_nationkey`, 0.38 GB), and `0-c1-161` and `0-c1-166` (Region and Nation, under 1 MB). Their ids were resolved by `trace_inventory.py` at SF 0.01 on this host, for the same circuit.
+- **The merged-index mode's largest trace above the trie pipeline** is `0-c1-104`, the stored `W` that `V5`, `V7` and `V8` share: 7.04 GB, more than the index itself.
+- **Not like-for-like in columns.** COL's payloads carry the columns of all eleven COL queries; native holds only those of the ten views.
 
 ## Version 28: the clustered K = 10 pilots, V3, V12 and V4 (2026-12-10)
 
