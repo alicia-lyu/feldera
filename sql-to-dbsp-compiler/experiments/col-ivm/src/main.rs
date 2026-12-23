@@ -11,6 +11,8 @@ mod q13_reference;
 #[cfg(test)]
 mod q18_reference;
 #[cfg(test)]
+mod q21_reference;
+#[cfg(test)]
 mod q22_reference;
 #[cfg(test)]
 mod q4_reference;
@@ -542,6 +544,30 @@ impl ViewRow for Q13Row {
     }
 }
 
+/// A row of `V21`, Q21's view: the five columns of the workbook's `q21_view.sql`, a late line of a
+/// fulfilled order that is the only late line among the suppliers of its order, with its
+/// supplier's name and nation.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Q21Row {
+    customer_key: i64,
+    order_key: i64,
+    line_number: i32,
+    supplier_name: String,
+    nation_name: String,
+}
+
+impl ViewRow for Q21Row {
+    fn from_output(row: &Value) -> Result<Self> {
+        Ok(Self {
+            customer_key: integer(row, "o_custkey")?,
+            order_key: integer(row, "o_orderkey")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            supplier_name: string(row, "s_name")?,
+            nation_name: string(row, "n_name")?,
+        })
+    }
+}
+
 #[derive(Clone, Default, SizeOf)]
 struct Reference {
     nations: HashMap<i64, Nation>,
@@ -689,6 +715,50 @@ impl Reference {
                         );
                     }
                 }
+            }
+        }
+        result
+    }
+
+    /// `V21`: each late line of a fulfilled order (`o_orderstatus = 'F'`), joined with its supplier
+    /// and the supplier's nation, if the order has a line of another supplier (`EXISTS`) and none
+    /// of those lines is late (`NOT EXISTS`). The order's customer is only a column: the customer
+    /// need not exist. The subqueries range over every line of the order, whatever its supplier
+    /// is, so a line whose supplier is unknown still counts for the others.
+    fn evaluate_q21(&self) -> BTreeMap<Q21Row, i64> {
+        let late = |line: &Line| line.commit_date < line.receipt_date;
+        let mut lines_of: HashMap<i64, Vec<&Line>> = HashMap::new();
+        for line in self.lines.values() {
+            lines_of.entry(line.order_key).or_default().push(line);
+        }
+        let mut result = BTreeMap::new();
+        for order in self.orders.values().filter(|order| order.status == "F") {
+            let Some(lines) = lines_of.get(&order.key) else {
+                continue;
+            };
+            for line in lines.iter().filter(|line| late(line)) {
+                let others: Vec<_> = lines
+                    .iter()
+                    .filter(|other| other.supplier_key != line.supplier_key)
+                    .collect();
+                if others.is_empty() || others.iter().any(|other| late(other)) {
+                    continue;
+                }
+                let Some(supplier) = self.suppliers.get(&line.supplier_key) else {
+                    continue;
+                };
+                let Some(nation) = self.nations.get(&supplier.nation_key) else {
+                    continue;
+                };
+                *result
+                    .entry(Q21Row {
+                        customer_key: order.customer_key,
+                        order_key: order.key,
+                        line_number: line.number,
+                        supplier_name: supplier.name.clone(),
+                        nation_name: nation.name.clone(),
+                    })
+                    .or_default() += 1;
             }
         }
         result
@@ -1147,6 +1217,51 @@ impl Stage {
 #[cfg(feature = "merged-index")]
 const ORPHAN_LINES_FILE: &str = "q3-orphan-lines.json";
 
+/// Keeps the tests' pipelines out of the diagnostics scan's way. DBSP's registry of spines is
+/// process-wide and the tests run in parallel, so a scan that reads it while another test's
+/// pipeline is alive meets that pipeline's run files, which are in no directory the scan knows.
+/// A pipeline holds the lock shared for its lifetime; a run with `--diagnostics` holds it
+/// exclusively, and so waits for the other pipelines to end and keeps new ones from starting.
+#[cfg(test)]
+mod registry_exclusion {
+    use std::cell::Cell;
+    use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+    static REGISTRY: RwLock<()> = RwLock::new(());
+
+    thread_local! {
+        /// Whether this thread holds the exclusive guard, so that its own pipeline does not wait.
+        static EXCLUSIVE_HERE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A pipeline's share of the registry. Empty on a thread that holds the exclusive guard.
+    pub struct Shared(#[allow(dead_code)] Option<RwLockReadGuard<'static, ()>>);
+
+    pub fn shared() -> Shared {
+        if EXCLUSIVE_HERE.with(Cell::get) {
+            return Shared(None);
+        }
+        Shared(Some(
+            REGISTRY.read().unwrap_or_else(PoisonError::into_inner),
+        ))
+    }
+
+    /// The scan's exclusive hold; it ends when the value is dropped.
+    pub struct Exclusive(#[allow(dead_code)] RwLockWriteGuard<'static, ()>);
+
+    pub fn exclusive() -> Exclusive {
+        let guard = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
+        EXCLUSIVE_HERE.with(|here| here.set(true));
+        Exclusive(guard)
+    }
+
+    impl Drop for Exclusive {
+        fn drop(&mut self) {
+            EXCLUSIVE_HERE.with(|here| here.set(false));
+        }
+    }
+}
+
 struct Pipeline {
     base: Stage,
     view: Stage,
@@ -1185,6 +1300,10 @@ struct Pipeline {
     /// test that the index's thread shares it.
     #[cfg(all(test, feature = "merged-index"))]
     view_worker_cache: Arc<OnceLock<Arc<dbsp::storage::buffer_cache::BufferCache>>>,
+    /// Held while the pipeline lives, so that no diagnostics scan runs beside it
+    /// ([`registry_exclusion`]).
+    #[cfg(test)]
+    _registry_share: registry_exclusion::Shared,
 }
 
 impl Pipeline {
@@ -1202,6 +1321,8 @@ impl Pipeline {
     /// group in place of the whole-key filter (`--index-prefix-filter`); native mode ignores it.
     #[cfg_attr(not(feature = "merged-index"), allow(unused_variables))]
     fn new(config: CircuitConfig, index_prefix_filter: bool) -> Result<Self> {
+        #[cfg(test)]
+        let registry_share = registry_exclusion::shared();
         #[cfg(feature = "merged-index")]
         let q3_state = ColViews::new(q3_trie_view_circuit::VIEWS);
         let base_constructor = CircuitConstructor::new(|circuit: &mut RootCircuit| {
@@ -1277,6 +1398,8 @@ impl Pipeline {
             view_inputs,
             #[cfg(all(test, feature = "merged-index"))]
             view_worker_cache,
+            #[cfg(test)]
+            _registry_share: registry_share,
         })
     }
 
@@ -1401,7 +1524,7 @@ impl Pipeline {
 
 /// The transaction's changes to the tables outside the index, as the view circuit's input
 /// handles take them: Nation by `n_nationkey` with `(n_name, n_regionkey)`, Supplier by `s_suppkey`
-/// with `(s_nationkey)`, Region by `r_regionkey` with `(r_name)`, and Part by `p_partkey` with
+/// with `(s_nationkey, s_name)`, Region by `r_regionkey` with `(r_name)`, and Part by `p_partkey` with
 /// `(p_type)`; `+1` for an insertion and
 /// `-1` for a deletion. None of them reaches the index.
 #[cfg(feature = "merged-index")]
@@ -1433,7 +1556,16 @@ fn off_trie_deltas(change: &Change) -> q3_trie_view_circuit::OffTrieDeltas {
                 .suppliers
                 .iter()
                 .map(|(row, insert)| {
-                    Tup2(Tup2(Tup1(row.key), Tup1(row.nation_key)), weight(insert))
+                    Tup2(
+                        Tup2(
+                            Tup1(row.key),
+                            Tup2(
+                                row.nation_key,
+                                feldera_sqllib::SqlString::from(row.name.as_str()),
+                            ),
+                        ),
+                        weight(insert),
+                    )
                 })
                 .collect(),
         ),
@@ -1633,6 +1765,10 @@ struct Measurements {
     v13_delta_positive: Option<i64>,
     v13_delta_negative: Option<i64>,
     v13_view_rows: Option<i64>,
+    /// The same three, for `V21`.
+    v21_delta_positive: Option<i64>,
+    v21_delta_negative: Option<i64>,
+    v21_view_rows: Option<i64>,
     /// What each reader did, summed over the view transactions: one row per reader, keyed by the
     /// views it serves and its name (reconstructed mode; measurement versions 27 and 30).
     #[cfg(feature = "merged-index")]
@@ -1750,6 +1886,10 @@ fn transact_inner(
     let before_q13 = state
         .as_ref()
         .map(|state| views::evaluate_built(View::V13, state, Reference::evaluate_q13))
+        .unwrap_or_default();
+    let before_q21 = state
+        .as_ref()
+        .map(|state| views::evaluate_built(View::V21, state, Reference::evaluate_q21))
         .unwrap_or_default();
     let reference_change = state.as_ref().map(|_| change.clone());
     stats.verification += verification_started.elapsed();
@@ -2016,6 +2156,14 @@ fn transact_inner(
             *stats.v13_delta_positive.get_or_insert(0) += positive;
             *stats.v13_delta_negative.get_or_insert(0) += negative;
             stats.v13_view_rows = Some(after_q13.values().sum());
+        }
+        if View::V21.is_built() {
+            let after_q21 = state.evaluate_q21();
+            let (positive, negative) =
+                check_view(pipeline, View::V21.name(), &before_q21, &after_q21)?;
+            *stats.v21_delta_positive.get_or_insert(0) += positive;
+            *stats.v21_delta_negative.get_or_insert(0) += negative;
+            stats.v21_view_rows = Some(after_q21.values().sum());
         }
     } else {
         let cleanup_started = Instant::now();
@@ -3811,6 +3959,12 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     // Both circuits share one runtime, and so its storage directory and its buffer cache.
     let pipeline_config = runtime_config(config, storage_root.as_deref())?;
+    // A diagnostics scan reads the process-wide registry of spines, so under test it runs alone.
+    #[cfg(test)]
+    let _registry_exclusion = config
+        .diagnostics
+        .is_some()
+        .then(registry_exclusion::exclusive);
     // Diagnostics must be on before any spine exists, so that all are registered.
     let diagnostics = config
         .diagnostics
@@ -3855,10 +4009,10 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     // V10, V5, V7 and V8 join Nation; V5, V7 and V8 join Supplier; V5 and V8 join Region; V8 joins
     // Part: a load without them would leave the views silently empty.
     let joins_any = |views: &[View]| views.iter().any(|view| view.is_built());
-    if joins_any(&[View::V10, View::V5, View::V7, View::V8]) && config.nation.is_none() {
+    if joins_any(&[View::V10, View::V5, View::V7, View::V8, View::V21]) && config.nation.is_none() {
         bail!("--nation is required: this build maintains a view that joins Nation");
     }
-    if joins_any(&[View::V5, View::V7, View::V8]) && config.supplier.is_none() {
+    if joins_any(&[View::V5, View::V7, View::V8, View::V21]) && config.supplier.is_none() {
         bail!("--supplier is required: this build maintains a view that joins Supplier");
     }
     if joins_any(&[View::V5, View::V8]) && config.region.is_none() {
@@ -4320,7 +4474,7 @@ fn run(config: &Config, run_number: usize) -> Result<()> {
     }
     let mut report = json!({
         "status": "complete",
-        "measurement_version": 36,
+        "measurement_version": 37,
         "os": std::env::consts::OS,
         "mode": mode_name(),
         "qualification": "runner determines cgroup qualification; macOS is smoke only",
@@ -4926,6 +5080,8 @@ mod general_delta_tests {
         Supplier {
             key,
             nation_key,
+            // The name follows the nation, so a change of nation also changes Q21's `s_name`.
+            name: format!("Supplier#{key}-{nation_key}"),
             ..Supplier::sample()
         }
     }
@@ -5298,6 +5454,9 @@ mod general_delta_tests {
             // Q8 filters the order's date: some orders are placed outside its range.
             new.date =
                 ["1994-12-31", "1996-01-02", "1997-01-01"][generator.below(3) as usize].to_owned();
+            // Q21 keeps the lines of fulfilled orders, and a status that flips moves them in or
+            // out of V21.
+            new.status = ["F", "F", "O"][generator.below(3) as usize].to_owned();
             // Q13 reads the order's comment, and a change of it alone changes V13 only.
             new.comment =
                 ["special requests", "furiously quiet"][generator.below(2) as usize].to_owned();
@@ -5370,6 +5529,7 @@ mod general_delta_tests {
         let (mut v8_nonempty, mut v8_changed) = (0, 0);
         let (mut v22_nonempty, mut v22_changed) = (0, 0);
         let (mut v13_nonempty, mut v13_changed) = (0, 0);
+        let (mut v21_nonempty, mut v21_changed) = (0, 0);
         for seed in 0..8 {
             let mut generator = Generator(seed);
             let mut pipeline = Pipeline::with_workers(1)?;
@@ -5406,6 +5566,7 @@ mod general_delta_tests {
                 v8_nonempty += usize::from(stats.v8_view_rows.is_some_and(|rows| rows > 0));
                 v22_nonempty += usize::from(stats.v22_view_rows.is_some_and(|rows| rows > 0));
                 v13_nonempty += usize::from(stats.v13_view_rows.is_some_and(|rows| rows > 0));
+                v21_nonempty += usize::from(stats.v21_view_rows.is_some_and(|rows| rows > 0));
             }
             assert_eq!(stats.transactions, 31);
             v12_changed += usize::from(stats.v12_delta_positive.is_some_and(|rows| rows > 0));
@@ -5417,6 +5578,7 @@ mod general_delta_tests {
             v8_changed += usize::from(stats.v8_delta_positive.is_some_and(|rows| rows > 0));
             v22_changed += usize::from(stats.v22_delta_positive.is_some_and(|rows| rows > 0));
             v13_changed += usize::from(stats.v13_delta_positive.is_some_and(|rows| rows > 0));
+            v21_changed += usize::from(stats.v21_delta_positive.is_some_and(|rows| rows > 0));
         }
         assert!(moves_with_lines > 0, "no order moved with its line items");
         assert!(orphan_lines_seen > 0, "no line item was ever an orphan");
@@ -5438,6 +5600,8 @@ mod general_delta_tests {
         assert!(v22_changed > 0, "V22 never changed");
         assert!(v13_nonempty > 0, "V13 was never populated");
         assert!(v13_changed > 0, "V13 never changed");
+        assert!(v21_nonempty > 0, "V21 was never populated");
+        assert!(v21_changed > 0, "V21 never changed");
         Ok(())
     }
 }
@@ -5584,8 +5748,8 @@ mod reconstructed_tests {
         // which are in the same graph) and no aggregate traces. The state above it is the stock
         // integrals of Nation and Region (the index nested-loop joins of `V10`, `V5`, `V7` and
         // `V8`, decided 2026-12-14), the traces of Supplier (for the joins of `V5`, `V7` and `V8`)
-        // and of Part (`V8`'s), and the two stored `W`s that those joins reuse (`w_s`, shared by
-        // `V5`, `V7` and `V8`, and `V8`'s `w_p`; the class `stored_w`). The base circuit has no
+        // and of Part (`V8`'s), and the three stored `W`s that those joins reuse (`w_s`, shared
+        // by `V5`, `V7` and `V8`, `V8`'s `w_p`, and `V21`'s own; the class `stored_w`). The base circuit has no
         // joins.
         let graph = pipeline.view.circuit.graph_profile()?.worker_graphs[0].to_json();
         let traces = traces_by_region(
@@ -5608,7 +5772,7 @@ mod reconstructed_tests {
             BTreeMap::from([
                 ("integrate".to_owned(), 2),
                 ("shard_accumulate_trace".to_owned(), 2),
-                ("stored_w".to_owned(), 2),
+                ("stored_w".to_owned(), 3),
             ]),
             "{:?}",
             traces.outside
@@ -5616,16 +5780,16 @@ mod reconstructed_tests {
         // Supplier's trace and Part's: each partner stream has one.
         assert_eq!(graph.matches("shard_accumulate_trace").count(), 2);
         assert!(graph.contains("JoinTrace"));
-        // The seven joins read their partners from readers: the chain's two, which `V3`, `V10` and
-        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, `V18`'s, and the left joins of
-        // `V22` and `V13`; `V4`'s, `V18`'s and `V22`'s aggregates read their two integrals from
-        // readers.
-        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 7);
+        // The ten joins read their partners from readers: the chain's two, which `V3`, `V10` and
+        // `V5` share (`J = O ⋈ C` and `W = L ⋈ J`), `V12`'s, `V4`'s, `V18`'s, the left joins of
+        // `V22` and `V13`, and `V21`'s three; `V4`'s, `V18`'s and `V22`'s aggregates, and `V21`'s
+        // aggregate and `distinct`, read their integrals from readers.
+        assert_eq!(graph.matches("join_with_snapshot_readers").count(), 10);
         assert_eq!(
             graph
                 .matches("aggregate_linear_with_snapshot_readers")
                 .count(),
-            3
+            4
         );
         let base_graph = pipeline.base.circuit.graph_profile()?.worker_graphs[0].to_json();
         assert!(!base_graph.contains("JoinTrace"));
@@ -6254,7 +6418,7 @@ mod measurement_tests {
         let output: Value = serde_json::from_reader(File::open(&image_report)?)?;
         assert!(output["load"].is_null());
         assert_eq!(output["image"]["settings"]["mode"], mode_name());
-        assert_eq!(output["measurement_version"], 36);
+        assert_eq!(output["measurement_version"], 37);
         // The refreshes evicted the base tables' blocks after each base transaction.
         assert_eq!(
             output["configuration"]["evict_base_after_transaction"],
@@ -6440,7 +6604,7 @@ mod measurement_tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output["measurement_version"], 36);
+        assert_eq!(output["measurement_version"], 37);
         // Version 8 reports the merged index's run reads of the view phase as the scan
         // session's (`index_run_reads.session`, with the session's moves in
         // `index_session_counts`), and the reads of base maintenance apart
@@ -7304,11 +7468,16 @@ mod native_worked_transaction_tests {
     /// itemized by operator; the difference of the pinned totals is its only source, so it is
     /// observed, not derived.
     ///
+    /// The view circuit also maintains `V21` since measurement version 37. Its row is likewise the
+    /// reads that the totals gained when `V21` joined the circuit (native's plan: the joins of
+    /// `Supplier` with `Nation` and of the late lines with the fulfilled orders, the two subqueries'
+    /// aggregates and their joins), not itemized by operator, observed and not derived.
+    ///
     /// The view circuit also maintains `V13` since measurement version 36. Its row is likewise the
     /// reads that the totals gained when `V13` joined the circuit (the same transaction: native's
     /// one left join of `Customer` by customer with `Orders` by customer, no aggregate), not
     /// itemized by operator, observed and not derived.
-    const OPERATOR_TALLY: [OperatorReads; 13] = [
+    const OPERATOR_TALLY: [OperatorReads; 14] = [
         OperatorReads {
             probes: 2,
             keys: 3,
@@ -7387,6 +7556,12 @@ mod native_worked_transaction_tests {
             values: 19,
             weights: 17,
         },
+        OperatorReads {
+            probes: 0,
+            keys: 8,
+            values: 6,
+            weights: 6,
+        },
     ];
 
     /// The tally's sums: what native reads in all.
@@ -7442,16 +7617,16 @@ mod native_worked_transaction_tests {
             tally_totals(),
             Totals {
                 probes: 39,
-                keys: 97,
-                values: 182,
-                weights: 173
+                keys: 105,
+                values: 188,
+                weights: 179
             }
         );
     }
 
     /// Default placement at low memory pressure: every run is in memory, so the reads are
     /// memory reads and nothing is decoded. The 39 probes are seeks; the tally's sums are 39
-    /// seeks and 97 key, 182 value, and 173 weight reads.
+    /// seeks and 105 key, 188 value, and 179 weight reads.
     #[test]
     fn worked_transaction_default_arm() -> Result<()> {
         let (reads, _pressures, files) = run_arm(Arm::Default)?;
@@ -7460,9 +7635,9 @@ mod native_worked_transaction_tests {
             reads,
             RunReads {
                 seeks: 39,
-                memory_key_reads: 97,
-                memory_value_reads: 182,
-                memory_weight_reads: 173,
+                memory_key_reads: 105,
+                memory_value_reads: 188,
+                memory_weight_reads: 179,
                 ..RunReads::default()
             }
         );
@@ -7494,7 +7669,7 @@ mod native_worked_transaction_tests {
             assert_eq!(reads.seeks + reads.filtered_probes, 39);
             assert_eq!(
                 (reads.key_decodes, reads.value_decodes, reads.weight_decodes),
-                (97, 182, 173)
+                (105, 188, 179)
             );
         }
         Ok(())

@@ -285,9 +285,10 @@ impl Supplier {
             "s_acctbal": decimal_string(self.balance_cents), "s_comment": self.comment})
     }
 
-    /// The row of the view circuit's `Supplier` table (`q3.sql`), which has the columns of Q5.
+    /// The row of the view circuit's `Supplier` table (`q3.sql`), which has the columns of Q5 and
+    /// Q21 (`s_name`).
     pub fn view_json(&self) -> Value {
-        json!({"s_suppkey": self.key, "s_nationkey": self.nation_key})
+        json!({"s_suppkey": self.key, "s_nationkey": self.nation_key, "s_name": self.name})
     }
 
     /// Reads a row of the base circuit's `Supplier` table, as `json` writes it.
@@ -404,12 +405,13 @@ impl Order {
     }
 
     /// The row of the view circuit's `Orders` table (`q3.sql`), which has the columns of Q3,
-    /// Q12, Q4, Q10, Q18, and Q13.
+    /// Q12, Q4, Q10, Q18, Q13, and Q21 (`o_orderstatus`).
     pub fn view_json(&self) -> Value {
         json!({"o_orderkey": self.key, "o_custkey": self.customer_key,
             "o_orderdate": self.date, "o_totalprice": decimal_string(self.total_price_cents),
             "o_orderpriority": self.priority,
-            "o_shippriority": self.ship_priority, "o_comment": self.comment})
+            "o_shippriority": self.ship_priority, "o_comment": self.comment,
+            "o_orderstatus": self.status})
     }
 
     /// Reads a row of the base circuit's `Orders` table, as `json` writes it.
@@ -754,7 +756,7 @@ mod tests {
         );
         assert_eq!(
             names(Supplier::sample().view_json()),
-            ["s_nationkey", "s_suppkey"]
+            ["s_name", "s_nationkey", "s_suppkey"]
         );
         assert_eq!(
             names(Region::sample().view_json()),
@@ -769,6 +771,7 @@ mod tests {
                 "o_orderdate",
                 "o_orderkey",
                 "o_orderpriority",
+                "o_orderstatus",
                 "o_shippriority",
                 "o_totalprice"
             ]

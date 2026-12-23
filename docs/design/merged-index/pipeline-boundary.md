@@ -154,11 +154,11 @@ Each is a COL pipeline view `W_q` plus stock DBSP above a sort boundary:
 - **Q5 (built as V5):** `W = C ⋈ O ⋈ L`; above it, Supplier on `l_suppkey` with a stored `W` and the nation equality as a filter, then Nation and Region by index nested loop ([above](#a-partner-that-can-change-the-stored-w)).
 - **Q7 (built as V7):** `W = σ_shipdate(L) ⋈ (O ⋈ C)`; above it, Supplier joins the shared `W_s`, then both Nations by index nested loop (the customer's by `c_nationkey`, the supplier's by `s_nationkey`).
 - **Q8 (built as V8):** `W = C ⋈ O ⋈ L` with σ on `o_orderdate` applied to `ΔW` above the chain; above it, Supplier joins the shared `W_s`, Part joins V8's own `W_p` keyed by `l_partkey`, then both Nations and Region by index nested loop.
-- **Q21:** `W = σ(L₁) ⋈ O` with its semijoin and antijoin on Lineitem inside the pipeline (all on `(custkey, orderkey)`); above it, Supplier with a stored `W`, then Nation by index nested loop.
+- **Q21 (built as V21):** `W = σ(L₁) ⋈ O` with its semijoin and antijoin on Lineitem inside the pipeline (the pairs `(order, supplier)` sort under the order's prefix, so the readers stay on the trie); above it, Supplier with V21's own stored `W` (the third `stored_w` region, joined with the one Supplier trace), then Nation by index nested loop. The subqueries run below Supplier and Nation, where native runs them above (decided 2026-12-22).
 
-Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). V5, V7, V8, and V10 are built. The COL library holds the chain as one component of the hook, `ColumnChain`.
+Q5, Q7, Q8, and Q10 (not Q21) share V3's pipeline `C ⋈ O ⋈ L`: they join the one chain, which carries the union of their columns, and each keeps its own predicate above it ([view-sharing.md](view-sharing.md)). V5, V7, V8, V10, and V21 are built. The COL library holds the chain as one component of the hook, `ColumnChain`.
 
-The stored `W` is shared as the sharing rule requires: `W_s` carries the union of V5's, V7's, and V8's columns, and each view applies its predicate above it ([the boundary join](#the-boundary-join)). Each query's own join keys still decide whether a stored `W` can be keyed alike; Q21's `W` differs.
+The stored `W` is shared as the sharing rule requires: `W_s` carries the union of V5's, V7's, and V8's columns, and each view applies its predicate above it ([the boundary join](#the-boundary-join)). Each query's own join keys still decide whether a stored `W` can be keyed alike; Q21's `W` differs, so V21 keeps its own, keyed by `l_suppkey` like `W_s` but holding the rows of its pair pipeline rather than the chain's.
 
 ## Open questions
 

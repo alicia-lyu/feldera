@@ -71,7 +71,8 @@ use crate::{
         SpineSnapshot as DynamicSnapshot,
     },
     typed_batch::{
-        Batch as TypedBatchTrait, BatchReader, OrdIndexedZSet, OrdWSet, SpineSnapshot, TypedBatch,
+        Batch as TypedBatchTrait, BatchReader, OrdIndexedZSet, OrdWSet, OrdZSet, SpineSnapshot,
+        TypedBatch,
     },
 };
 
@@ -239,6 +240,42 @@ impl<K: DBData, W: DBWeight + Erase<DynWeight>> ReaderClass<K, ()> for Aggregate
     fn sum(mut left: W, right: W) -> Result<W, String> {
         left.add_assign_by_ref(&right);
         Ok(left)
+    }
+}
+
+/// The input of an operator that reads a plain Z-set as its integral, such as `distinct` with a
+/// supplied snapshot reader: an [`OrdZSet`] whose key-only rows carry the index's `ZWeight`. As
+/// for [`AggregateInput`], a hook builds the rows.
+pub struct ZSetInput;
+
+impl<K: DBData> ReaderClass<K, ()> for ZSetInput {
+    type Weight = ZWeight;
+    type Batch = OrdZSet<K>;
+    type Builder = <<OrdZSet<K> as BatchReader>::Inner as DynBatch>::Builder;
+
+    fn new_builder() -> Self::Builder {
+        Builder::new_builder(&OrdZSet::<K>::factories())
+    }
+
+    fn push_value(builder: &mut Self::Builder, value: &(), weight: &ZWeight) {
+        builder.push_val_diff(value.erase(), weight.erase());
+    }
+
+    fn push_key(builder: &mut Self::Builder, key: &K) {
+        builder.push_key(key.erase());
+    }
+
+    fn done(builder: Self::Builder) -> OrdZSet<K> {
+        TypedBatch::new(builder.done())
+    }
+
+    fn weight_of_index_entry(_weight: ZWeight) -> Result<ZWeight, String> {
+        Err("a reader of a Z-set integral holds only the rows that its hook builds".into())
+    }
+
+    fn sum(left: ZWeight, right: ZWeight) -> Result<ZWeight, String> {
+        left.checked_add(right)
+            .ok_or_else(|| "reader row weight overflow".into())
     }
 }
 

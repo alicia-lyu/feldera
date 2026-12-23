@@ -8,8 +8,10 @@ use crate::circuit::metadata::{
 use crate::circuit::{splitter_output_chunk_size, splitter_output_first_chunk_size};
 use crate::dynamic::{ClonableTrait, Data, DynData};
 use crate::operator::async_stream_operators::{StreamingBinaryOperator, StreamingBinaryWrapper};
+use crate::storage::attribution::Component;
+use crate::trace::cursor::ReadOwnerCursor;
 use crate::trace::spine_async::{SpineCursor, WithSnapshot};
-use crate::trace::{Spine, TupleBuilder};
+use crate::trace::{Spine, SpineSnapshot, TupleBuilder, with_read_owner};
 use crate::{
     DBData, Runtime, Timestamp, ZWeight,
     algebra::{
@@ -450,6 +452,57 @@ where
     }
 }
 
+/// Supplies a distinct operator's input integral before the step, given the step's complete
+/// delta ([`Stream::dyn_distinct_with_snapshot_reader`]).
+pub type DistinctSnapshotReader<Z> = Box<dyn Fn(&SpineSnapshot<Z>) -> SpineSnapshot<Z>>;
+
+impl<Z> Stream<RootCircuit, Z>
+where
+    Z: IndexedZSet + Send,
+{
+    /// [`Self::dyn_distinct`] with the input's integral before the step supplied by
+    /// `read_before` instead of the delayed trace that the operator keeps.
+    ///
+    /// `read_before` sees the complete delta (consolidated, sharded as native's is) and returns the
+    /// input's integral before this update, holding every `(key, value)` of the delta that has a
+    /// nonzero old weight; a missing one reads as weight zero, as in native. The operator keeps no
+    /// trace of the input: an empty placeholder keeps its binary scheduling. The callback and the
+    /// reads of what it returns count for the `RequestedSlice` read owner. The root scope only,
+    /// where `distinct` is [`DistinctIncrementalTotal`]. Not cached: each call builds its own
+    /// operators.
+    #[track_caller]
+    pub fn dyn_distinct_with_snapshot_reader(
+        &self,
+        factories: &DistinctFactories<Z, ()>,
+        read_before: DistinctSnapshotReader<Z>,
+    ) -> Stream<RootCircuit, Z> {
+        let circuit = self.circuit();
+        circuit.region("distinct_with_snapshot_reader", || {
+            let delta = self
+                .dyn_shard_accumulate(&factories.input_factories)
+                .into_enabled_stream();
+            let placeholder_factories = factories.input_factories.clone();
+            let empty_state = delta.apply_named("Empty distinct state", move |_| {
+                SpineSnapshot::<Z>::new(placeholder_factories.clone())
+            });
+            circuit
+                .add_binary_operator(
+                    StreamingBinaryWrapper::new(
+                        DistinctIncrementalTotal::<_, _, ZeroOrOneWeight>::new(
+                            Location::caller(),
+                            &factories.input_factories,
+                        )
+                        .with_snapshot_reader(read_before),
+                    ),
+                    &delta,
+                    &empty_state,
+                )
+                .mark_sharded()
+                .mark_distinct()
+        })
+    }
+}
+
 /// `Distinct` operator changes all weights in the support of a Z-set to 1.
 pub struct Distinct<Z> {
     _type: PhantomData<Z>,
@@ -505,6 +558,9 @@ struct DistinctIncrementalTotal<Z: IndexedZSet, I, S> {
     input_factories: Z::Factories,
     location: &'static Location<'static>,
 
+    /// Supplies the input's integral before the step in place of the delayed trace.
+    snapshot_reader: Option<DistinctSnapshotReader<Z>>,
+
     // Input batch sizes.
     input_batch_stats: RefCell<BatchSizeStats>,
 
@@ -522,12 +578,19 @@ impl<Z: IndexedZSet, I, S> DistinctIncrementalTotal<Z, I, S> {
         Self {
             input_factories: input_factories.clone(),
             location,
+            snapshot_reader: None,
             input_batch_stats: RefCell::new(BatchSizeStats::new()),
             output_batch_stats: RefCell::new(BatchSizeStats::new()),
             chunk_size: splitter_output_chunk_size(),
             first_chunk_size: splitter_output_first_chunk_size(),
             _type: PhantomData,
         }
+    }
+
+    /// Takes the old weights from `reader` instead of the delayed integral.
+    fn with_snapshot_reader(mut self, reader: DistinctSnapshotReader<Z>) -> Self {
+        self.snapshot_reader = Some(reader);
+        self
     }
 
     fn maybe_yield(
@@ -622,15 +685,31 @@ where
             let mut builder = Z::Builder::with_capacity(&self.input_factories, capacity, capacity);
             let mut delta_cursor = delta.cursor();
 
-            let fetched = if Runtime::with_dev_tweaks(|d| d.fetch_distinct == Some(true)) {
-                delayed_integral.as_ref().unwrap().fetch(&delta).await
-            } else {
-                None
-            };
-            let mut integral_cursor = match &fetched {
-                Some(fetched) => fetched.get_cursor(),
-                None => Box::new(delayed_integral.unwrap().cursor()),
-            };
+            // A supplied reader replaces the delayed integral. The reader and the reads of what
+            // it returns are the requested slice's.
+            let supplied_state;
+            let fetched;
+            let mut integral_cursor: Box<dyn Cursor<Z::Key, Z::Val, (), Z::R> + '_> =
+                match &self.snapshot_reader {
+                    Some(reader) => {
+                        supplied_state = with_read_owner(Component::RequestedSlice, || reader(&delta));
+                        Box::new(ReadOwnerCursor::new(
+                            Component::RequestedSlice,
+                            supplied_state.cursor(),
+                        ))
+                    }
+                    None => {
+                        fetched = if Runtime::with_dev_tweaks(|d| d.fetch_distinct == Some(true)) {
+                            delayed_integral.as_ref().unwrap().fetch(&delta).await
+                        } else {
+                            None
+                        };
+                        match &fetched {
+                            Some(fetched) => fetched.get_cursor(),
+                            None => Box::new(delayed_integral.unwrap().cursor()),
+                        }
+                    }
+                };
 
             while delta_cursor.key_valid() {
                 let mut any_values = false;
@@ -2022,3 +2101,6 @@ mod test {
         }
     }
 }
+
+#[cfg(test)]
+mod supplied_snapshot_tests;
