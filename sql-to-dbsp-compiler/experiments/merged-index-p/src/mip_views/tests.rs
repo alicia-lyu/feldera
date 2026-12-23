@@ -22,6 +22,7 @@ use dbsp::{
 use proptest::{prelude::*, test_runner::TestCaseError};
 
 const V14_ONLY: ViewSet = ViewSet::NONE.with(MipView::V14, true);
+const V16_ONLY: ViewSet = ViewSet::NONE.with(MipView::V16, true);
 const V17_ONLY: ViewSet = ViewSet::NONE.with(MipView::V17, true);
 const V19_ONLY: ViewSet = ViewSet::NONE.with(MipView::V19, true);
 const V20_ONLY: ViewSet = ViewSet::NONE.with(MipView::V20, true);
@@ -29,18 +30,30 @@ const V20_ONLY: ViewSet = ViewSet::NONE.with(MipView::V20, true);
 /// The views whose readers need no hook.
 const WITHOUT_V17: ViewSet = ViewSet::NONE
     .with(MipView::V14, true)
+    .with(MipView::V16, true)
     .with(MipView::V19, true)
     .with(MipView::V20, true);
 
 /// Every view, every view but the one with a hook, and each alone.
-const VIEW_SETS: [ViewSet; 6] = [
+const VIEW_SETS: [ViewSet; 7] = [
     ViewSet::ALL,
     WITHOUT_V17,
     V14_ONLY,
+    V16_ONLY,
     V17_ONLY,
     V19_ONLY,
     V20_ONLY,
 ];
+
+/// Whether some view of `views` reads the line items.
+fn reads_lines(views: ViewSet) -> bool {
+    views != V16_ONLY && views != V20_ONLY
+}
+
+/// Whether some view of `views` reads the supplies.
+fn reads_supplies(views: ViewSet) -> bool {
+    views.contains(MipView::V16) || views.contains(MipView::V20)
+}
 
 /// Publishes `old` and `dlt` to a state of `views` whose partner reads check
 /// their contract, and collects them with `pass`.
@@ -198,11 +211,14 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                     [Some(groups([1, 2, 3, 4, 5])), None, of_parts.clone()]
                 );
             }
-            // V20 requests the parts of `ΔPS` of `P⁺`, and those of `ΔP` of `PS⁻`.
-            assert_eq!(
-                requests_of(readers, MipView::V20),
-                [Some(groups([6])), of_parts, None]
-            );
+            // V16 and V20 request the parts of `ΔPS` of `P⁺`, and those of `ΔP` of
+            // `PS⁻`.
+            for view in [MipView::V16, MipView::V20] {
+                assert_eq!(
+                    requests_of(readers, view),
+                    [Some(groups([6])), of_parts.clone(), None]
+                );
+            }
 
             // `P⁺`: part 1 after its change, part 2 gone, parts 3, 4 and 6 as in
             // `Old`, and part 5 from `ΔP` alone.
@@ -288,7 +304,7 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
 /// The worked transaction changes parts 1, 2 and 5, so `L⁻` or `PS⁻`, whichever
 /// the views read, requests their groups and the session steps through all 7, 2
 /// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6, except for V17.
-/// V20 alone reads no line items, so the capture leaves the two lines that only
+/// V16 or V20 alone reads no line items, so the capture leaves the two lines that only
 /// `Dlt` has, of parts 1 and 5, out of the session. V17's hook also totals the
 /// lines of the parts of `ΔL`, so the session steps through the 2 and 3 entries of
 /// parts 3 and 4.
@@ -298,7 +314,7 @@ fn a_group_that_a_child_reader_requests_is_scanned_whole() {
         let (state, _) = published(views, worked_old(), worked_dlt(), Pass::Seek);
         let counts = state.finish().unwrap().counts;
         assert_eq!(counts.groups, 6, "{views:?}");
-        let steps = if views == V20_ONLY {
+        let steps = if !reads_lines(views) {
             6 + 2 + 1
         } else if views.contains(MipView::V17) {
             7 + 2 + 2 + 2 + 3
@@ -314,13 +330,15 @@ fn a_group_that_a_child_reader_requests_is_scanned_whole() {
 fn a_view_set_gets_only_the_deltas_it_reads() {
     for views in VIEW_SETS {
         let (state, driving) = published(views, worked_old(), worked_dlt(), Pass::Seek);
-        let reads_lines = views != V20_ONLY;
-        let reads_supplies = views.contains(MipView::V20);
         assert!(!tuples(&driving.parts).is_empty(), "{views:?}");
-        assert_eq!(!tuples(&driving.lines).is_empty(), reads_lines, "{views:?}");
+        assert_eq!(
+            !tuples(&driving.lines).is_empty(),
+            reads_lines(views),
+            "{views:?}"
+        );
         assert_eq!(
             !tuples(&driving.supplies).is_empty(),
-            reads_supplies,
+            reads_supplies(views),
             "{views:?}"
         );
         state.finish().unwrap();
@@ -398,7 +416,8 @@ fn at_parts<V: Clone>(
 /// * `P⁺`, the parts after, and `L⁻` and `PS⁻`, the lines and the supplies
 ///   before, at the union of the built views' requests;
 /// * each built view's delta rule, `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) - V(before)`
-///   under the view's predicates, or V20's with Partsupp, from the readers alone.
+///   under the view's predicates, or with Partsupp for `PS ⋈ P`, the join that V16
+///   and V20 share, from the readers alone.
 ///   V17's, whose readers the hook builds, is checked through its circuit.
 fn check_readers(
     views: ViewSet,
@@ -418,10 +437,10 @@ fn check_readers(
     let delta_lines = tuples(&driving.lines);
     let delta_supplies = tuples(&driving.supplies);
     prop_assert_eq!(&delta_parts, &parts_of(&dlt));
-    if views != V20_ONLY {
+    if reads_lines(views) {
         prop_assert_eq!(&delta_lines, &lines_of(&dlt));
     }
-    if views.contains(MipView::V20) {
+    if reads_supplies(views) {
         prop_assert_eq!(&delta_supplies, &supplies_of(&dlt));
     }
 
@@ -442,13 +461,13 @@ fn check_readers(
                     partkeys(&delta_lines, v19_keeps_line),
                     partkeys(&delta_parts, |_| true),
                 ),
-                MipView::V20 => (
+                MipView::V16 | MipView::V20 => (
                     partkeys(&delta_supplies, |_| true),
                     partkeys(&delta_parts, |_| true),
                 ),
             };
             let (parts, children) = (groups(of_children.clone()), groups(of_parts.clone()));
-            let wanted = if view == MipView::V20 {
+            let wanted = if matches!(view, MipView::V16 | MipView::V20) {
                 requested_supplies.extend(of_parts);
                 [Some(parts), Some(children), None]
             } else {
@@ -505,14 +524,14 @@ fn check_readers(
             );
         }
     }
-    if views.contains(MipView::V20) {
+    if reads_supplies(views) {
         let terms = join_supplies(&delta_supplies, &parts_after)
             .into_iter()
             .chain(join_supplies(&supplies_before, &delta_parts));
         prop_assert_eq!(
             summed(terms),
             difference(&evaluate_v20(&after), &evaluate_v20(&before)),
-            "V20"
+            "PS ⋈ P"
         );
     }
 

@@ -1,7 +1,7 @@
-//! The MI_P experiment: Q14's and Q19's views of `Part ⋈ Lineitem`, maintained
-//! by two chained circuits in one DBSP runtime, natively or reconstructed from
-//! the MI_P merged index (Cargo feature `merged-index`). `views` says which
-//! views a build maintains.
+//! The MI_P experiment: the views in `views/`, each of which starts with a join
+//! on `partkey`, maintained by two chained circuits in one DBSP runtime, natively
+//! or reconstructed from the MI_P merged index (Cargo feature `merged-index`).
+//! `views` says which views a build maintains.
 //!
 //! It is step 5 of `docs/design/merged-index/new-merged-index.md`. The tests
 //! run both modes on the same transactions, and their transcripts of the views

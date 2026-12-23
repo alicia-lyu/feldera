@@ -35,10 +35,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODES = {"native": [], "reconstructed": ["merged-index"]}
-ALL_VIEWS = ["V14", "V17", "V19", "V20"]
+ALL_VIEWS = ["V14", "V16", "V17", "V19", "V20"]
 # The sets of views that generate.sh and the driver's features take, every view first.
 VIEW_SETS = [",".join(views) for size in range(len(ALL_VIEWS), 0, -1)
              for views in itertools.combinations(ALL_VIEWS, size)]
+# The base tables that the load program reads, each from its own file.
+TABLES = ["supplier", "part", "partsupp", "lineitem"]
 TOOLCHAIN = "+1.96.1"
 GIB = 1 << 30
 MIB = 1 << 20
@@ -74,11 +76,11 @@ def build(args) -> None:
     if images.exists():
         sys.exit(f"{images} already exists")
     drivers = build_drivers(images / "bin", args.views)
-    tables = {table: str(args.inputs / f"{table}.tbl") for table in ["part", "partsupp", "lineitem"]}
+    tables = {table: str(args.inputs / f"{table}.tbl") for table in TABLES}
+    base_files = [word for table, path in tables.items() for word in (f"--{table}", path)]
     loads = {}
     for mode, driver in drivers.items():
-        command = [driver, "--part", tables["part"], "--partsupp", tables["partsupp"],
-                   "--lineitem", tables["lineitem"], "--write-image", str(images / mode),
+        command = [driver, *base_files, "--write-image", str(images / mode),
                    "--batch", str(args.batch), "--no-verify", *storage_flags(args)]
         log = open(images / f"{mode}.log", "w")
         loads[mode] = (subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT), log)
@@ -273,7 +275,7 @@ def main() -> None:
                                   "budget, as in Q3 (decided 2026-11-18)")
     build_command, run_command = commands.choices["build"], commands.choices["run"]
     build_command.add_argument("--inputs", type=Path, required=True,
-                               help="the directory of dbgen's part, partsupp and lineitem .tbl")
+                               help=f"the directory of dbgen's files: {', '.join(TABLES)} .tbl")
     build_command.add_argument("--views", choices=VIEW_SETS, default=VIEW_SETS[0],
                                help="the views both drivers maintain (default: every view)")
     build_command.add_argument("--batch", type=int, default=1_000_000)

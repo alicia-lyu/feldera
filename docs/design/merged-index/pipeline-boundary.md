@@ -70,6 +70,17 @@ So the join's integral of the re-indexed `ΔW` is the stored `W`, keyed off the 
 - **Nation and Region** never change, so each is an index nested-loop `stream_join` with its integral. V10 and V5 share Nation's input and integral, whose value is widened to `(n_name, n_regionkey)`.
 - **Workload caveat.** RF1 and RF2 never change Supplier, so `W⁻ ⋈ ΔS` never fires in measurement. Only `general_fixtures` and `random_change` exercise it, so the stored `W` costs load time and state size, not refresh time.
 
+### V16: an antijoin above the boundary
+
+Q16's view on MI_P ([decisions.md](decisions.md#2026-12-20-q16-is-the-fifth-view-over-mi_p)) excludes the suppliers with a complaint (`ps_suppkey NOT IN (SELECT s_suppkey ...)`). Supplier is outside the index, so the antijoin needs no read of it.
+
+- **The pipeline** is `W = PS ⋈ P` on `partkey`, which V16 shares with V20.
+- **The boundary** re-indexes `ΔW` by `ps_suppkey`, with V16's columns: the brand, the type, and the size.
+- **The antijoin** is DBSP's: `W − W ⋈ distinct(keys of σ(S))`. Its join keeps both inputs, so `W` is stored, in `stored_w`, for the term that a change of Supplier drives. DBSP's trace cache hands the join that trace, and a test asserts it (`the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline`).
+- **The count** is a stock `distinct` over the pairs of group and supplier, since a supplier counts once however many parts of the group it supplies, and a stock count of each group's pairs. Both keep their own state. The group `(p_brand, p_type, p_size)` is not a node of the trie, so the index cannot supply it.
+
+Native plans the antijoin as a left join that keeps the unmatched rows, and computes the same `distinct` and count.
+
 ### An unchanging partner needs no stored `W`
 
 Decided 2026-12-14 ([decisions.md](decisions.md#2026-12-14-an-unchanging-off-trie-table-is-joined-by-index-nested-loop)). Nation and Region are assumed unchanging, since TPC-H fixes them at 25 and 5 rows.

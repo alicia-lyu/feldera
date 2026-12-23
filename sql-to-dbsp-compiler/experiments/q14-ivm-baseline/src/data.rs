@@ -1,8 +1,8 @@
-//! The experiment's rows: the three base tables (from dbgen's files or from the
+//! The experiment's rows: the base tables (from dbgen's files or from the
 //! circuits' JSON), a transaction's change, the rows of each view, and the
 //! in-memory reference that the views are checked against.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -16,6 +16,19 @@ pub trait Row {
     fn json(&self) -> Value;
     /// The primary key alone, which a deletion from an input map needs.
     fn key_json(&self) -> Value;
+}
+
+/// A supplier. Its table lies outside the index, and its row has every dbgen
+/// column. The native view circuit's table takes the ones that its views read.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct Supplier {
+    pub key: i64,
+    pub name: String,
+    pub address: String,
+    pub nation_key: i64,
+    pub phone: String,
+    pub balance_cents: i64,
+    pub comment: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -47,6 +60,57 @@ pub struct Line {
     pub ship_date: String,
     pub ship_instruction: String,
     pub ship_mode: String,
+}
+
+impl Row for Supplier {
+    fn json(&self) -> Value {
+        json!({"s_suppkey": self.key, "s_name": self.name, "s_address": self.address,
+            "s_nationkey": self.nation_key, "s_phone": self.phone,
+            "s_acctbal": decimal_string(self.balance_cents), "s_comment": self.comment})
+    }
+
+    fn key_json(&self) -> Value {
+        json!({"s_suppkey": self.key})
+    }
+}
+
+impl Supplier {
+    /// A row of dbgen's `supplier.tbl`.
+    pub fn from_tbl(row: &str) -> Result<Self> {
+        let f = tbl_fields(row, 7)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            name: f[1].to_owned(),
+            address: f[2].to_owned(),
+            nation_key: f[3].parse()?,
+            phone: f[4].to_owned(),
+            balance_cents: parse_hundredths(f[5])?,
+            comment: f[6].to_owned(),
+        })
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "s_suppkey")?,
+            name: string(row, "s_name")?,
+            address: string(row, "s_address")?,
+            nation_key: integer(row, "s_nationkey")?,
+            phone: string(row, "s_phone")?,
+            balance_cents: hundredths(row, "s_acctbal")?,
+            comment: string(row, "s_comment")?,
+        })
+    }
+
+    /// Q16's test of a supplier, `s_comment LIKE '%Customer%Complaints%'`: some
+    /// "Complaints" starts where some "Customer" has ended. It is written apart
+    /// from `q14_trie_view_circuit`'s, which this checks.
+    fn has_complaints(&self) -> bool {
+        let customer = self.comment.find("Customer");
+        let complaints = self.comment.rfind("Complaints");
+        customer
+            .zip(complaints)
+            .is_some_and(|(customer, complaints)| customer + "Customer".len() <= complaints)
+    }
 }
 
 impl Row for Part {
@@ -173,6 +237,7 @@ impl Line {
 /// replaces it.
 #[derive(Clone, Debug, Default)]
 pub struct Change {
+    pub suppliers: Vec<(Supplier, bool)>,
     pub parts: Vec<(Part, bool)>,
     pub partsupps: Vec<(Partsupp, bool)>,
     pub lines: Vec<(Line, bool)>,
@@ -180,20 +245,24 @@ pub struct Change {
 
 impl Change {
     pub fn len(&self) -> usize {
-        self.parts.len() + self.partsupps.len() + self.lines.len()
+        self.suppliers.len() + self.parts.len() + self.partsupps.len() + self.lines.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The change as a transaction's steps: with `stepped`, three (parts,
-    /// then Partsupp rows, then line items); otherwise one.
+    /// The change as a transaction's steps: with `stepped`, one for each table
+    /// (suppliers, parts, Partsupp rows, then line items); otherwise one in all.
     pub fn steps(self, stepped: bool) -> Vec<Change> {
         if !stepped {
             return vec![self];
         }
         vec![
+            Change {
+                suppliers: self.suppliers,
+                ..Change::default()
+            },
             Change {
                 parts: self.parts,
                 ..Change::default()
@@ -245,6 +314,26 @@ impl V14Row {
             price_cents: hundredths(row, "l_extendedprice")?,
             discount_hundredths: hundredths(row, "l_discount")?,
             ship_date: string(row, "l_shipdate")?,
+        })
+    }
+}
+
+/// A row of `V16`: a group of parts and how many suppliers it has.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct V16Row {
+    pub brand: String,
+    pub part_type: String,
+    pub size: i32,
+    pub suppliers: i64,
+}
+
+impl V16Row {
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            brand: string(row, "p_brand")?,
+            part_type: string(row, "p_type")?,
+            size: i32::try_from(integer(row, "p_size")?)?,
+            suppliers: integer(row, "supplier_cnt")?,
         })
     }
 }
@@ -377,6 +466,7 @@ impl V20Row {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewRows {
     pub v14: BTreeMap<V14Row, i64>,
+    pub v16: BTreeMap<V16Row, i64>,
     pub v17: BTreeMap<V17Row, i64>,
     pub v19: BTreeMap<V19Row, i64>,
     pub v20: BTreeMap<V20Row, i64>,
@@ -387,6 +477,7 @@ impl ViewRows {
     pub fn since(&self, before: &Self) -> Self {
         Self {
             v14: difference(&before.v14, &self.v14),
+            v16: difference(&before.v16, &self.v16),
             v17: difference(&before.v17, &self.v17),
             v19: difference(&before.v19, &self.v19),
             v20: difference(&before.v20, &self.v20),
@@ -403,6 +494,7 @@ impl ViewRows {
     pub fn weights(&self, view: View) -> Vec<i64> {
         match view {
             View::V14 => self.v14.values().copied().collect(),
+            View::V16 => self.v16.values().copied().collect(),
             View::V17 => self.v17.values().copied().collect(),
             View::V19 => self.v19.values().copied().collect(),
             View::V20 => self.v20.values().copied().collect(),
@@ -413,6 +505,7 @@ impl ViewRows {
     pub fn json(&self, view: View) -> Value {
         match view {
             View::V14 => json!(self.v14.iter().collect::<Vec<_>>()),
+            View::V16 => json!(self.v16.iter().collect::<Vec<_>>()),
             View::V17 => json!(self.v17.iter().collect::<Vec<_>>()),
             View::V19 => json!(self.v19.iter().collect::<Vec<_>>()),
             View::V20 => json!(self.v20.iter().collect::<Vec<_>>()),
@@ -423,6 +516,7 @@ impl ViewRows {
 /// The base tables by primary key, the tests' in-memory oracle.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Reference {
+    pub suppliers: BTreeMap<i64, Supplier>,
     pub parts: BTreeMap<i64, Part>,
     pub partsupps: BTreeMap<(i64, i64), Partsupp>,
     pub lines: BTreeMap<(i64, i32), Line>,
@@ -430,6 +524,13 @@ pub struct Reference {
 
 impl Reference {
     pub fn apply(&mut self, change: &Change) {
+        for (row, insert) in &change.suppliers {
+            if *insert {
+                self.suppliers.insert(row.key, row.clone());
+            } else {
+                self.suppliers.remove(&row.key);
+            }
+        }
         for (row, insert) in &change.parts {
             if *insert {
                 self.parts.insert(row.key, row.clone());
@@ -455,24 +556,55 @@ impl Reference {
         }
     }
 
-    /// The views of this build: each line item, or each supply for V20, joined
-    /// with its part, if the part exists and the view keeps the pair.
+    /// The views of this build: each line item, or each supply for V16 and V20,
+    /// joined with its part, if the part exists and the view keeps the pair. V16
+    /// then counts the suppliers of each group of parts.
     pub fn evaluate(&self) -> ViewRows {
         let averages = self.average_quantities();
         ViewRows {
             v14: self.join_lines(View::V14, V14Row::of),
+            v16: count_rows(View::V16, || self.supplier_counts()),
             v17: self.join_lines(View::V17, |part, line| {
                 V17Row::of(part, line, averages[&part.key])
             }),
             v19: self.join_lines(View::V19, V19Row::of),
             v20: count_rows(View::V20, || {
-                let supplies = self.partsupps.values();
-                supplies.filter_map(|supply| {
-                    let part = self.parts.get(&supply.part_key)?;
-                    Some(V20Row::of(part, supply))
-                })
+                self.supplied_parts()
+                    .map(|(part, supply)| V20Row::of(part, supply))
             }),
         }
+    }
+
+    /// Each supply with its part, if the part exists.
+    fn supplied_parts(&self) -> impl Iterator<Item = (&Part, &Partsupp)> {
+        self.partsupps
+            .values()
+            .filter_map(|supply| Some((self.parts.get(&supply.part_key)?, supply)))
+    }
+
+    /// V16: each group of parts, by brand, type and size, with the number of
+    /// suppliers that supply some part of it, but for those with a complaint. A
+    /// supply whose supplier does not exist counts: no complaint names it.
+    fn supplier_counts(&self) -> impl Iterator<Item = V16Row> + '_ {
+        let mut suppliers: BTreeMap<(&str, &str, i32), BTreeSet<i64>> = BTreeMap::new();
+        for (part, supply) in self.supplied_parts() {
+            let supplier = self.suppliers.get(&supply.supplier_key);
+            if !supplier.is_some_and(Supplier::has_complaints) {
+                let group = (part.brand.as_str(), part.part_type.as_str(), part.size);
+                suppliers
+                    .entry(group)
+                    .or_default()
+                    .insert(supply.supplier_key);
+            }
+        }
+        suppliers
+            .into_iter()
+            .map(|((brand, part_type, size), suppliers)| V16Row {
+                brand: brand.to_owned(),
+                part_type: part_type.to_owned(),
+                size,
+                suppliers: suppliers.len() as i64,
+            })
     }
 
     /// The average quantity of each part's line items, in hundredths, cut to a
@@ -618,6 +750,20 @@ mod tests {
     #[test]
     fn dbgen_rows_parse_with_exact_field_counts() {
         assert_eq!(
+            Supplier::from_tbl("7|Supplier#7|address|15|25-989-741-2988|-283.84|a comment|")
+                .unwrap(),
+            Supplier {
+                key: 7,
+                name: "Supplier#7".into(),
+                address: "address".into(),
+                nation_key: 15,
+                phone: "25-989-741-2988".into(),
+                balance_cents: -28_384,
+                comment: "a comment".into(),
+            }
+        );
+        assert!(Supplier::from_tbl("7|Supplier#7|").is_err());
+        assert_eq!(
             Part::from_tbl(
                 "7|name|Manufacturer#1|Brand#13|PROMO BRUSHED TIN|7|JUMBO PKG|907.00|c|"
             )
@@ -660,6 +806,24 @@ mod tests {
         assert!(Partsupp::from_tbl("x|8|9|1.50|c|").is_err());
         assert!(delete_order_key("7|8|").is_err());
         assert!(Line::from_tbl("1|155|8|2|36|1.234|0.09|0.06|N|O|1996-04-12|d|d|i|m|c|").is_err());
+    }
+
+    /// V16's test needs a "Customer" that ends before some "Complaints" starts.
+    #[test]
+    fn a_supplier_has_complaints_if_a_customer_comes_before_them() {
+        for (comment, complains) in [
+            ("a Customer with Complaints", true),
+            ("CustomerComplaints", true),
+            ("Complaints, then a Customer with Complaints", true),
+            ("Complaints of a Customer", false),
+            ("a customer with complaints", false),
+            ("Customer", false),
+            ("", false),
+        ] {
+            let row = format!("1|name|address|1|phone|1.00|{comment}|");
+            let supplier = Supplier::from_tbl(&row).unwrap();
+            assert_eq!(supplier.has_complaints(), complains, "{comment}");
+        }
     }
 
     /// A part of every arm, at its bounds and past them, and of no arm, with a

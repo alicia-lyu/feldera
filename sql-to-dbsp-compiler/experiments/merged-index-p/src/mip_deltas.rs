@@ -7,8 +7,8 @@
 //!
 //! | Delta | Key | Value: the columns, and the views that read them |
 //! | --- | --- | --- |
-//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14); `p_brand`, `p_container` (V17, V19); `p_size` (V19); `p_name` (V20) |
-//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey`, `ps_availqty` (V20) |
+//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14, V16); `p_brand` (V16, V17, V19); `p_container` (V17, V19); `p_size` (V16, V19); `p_name` (V20) |
+//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey` (V16, V20), `ps_availqty` (V20) |
 //! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice` (V14, V17, V19), `l_discount` (V14, V19), `l_shipdate` (V14), `l_quantity` (V17, V19), `l_shipinstruct`, `l_shipmode` (V19) |
 //!
 //! The union does not narrow for a subset of the views, as native's view

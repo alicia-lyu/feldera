@@ -12,8 +12,9 @@ merged-index = ["dep:crossbeam", "dep:merged-index-p", "dep:q14-trie-view-circui
 # The views that the program maintains in both modes, a build-time set (decision of 2026-12-14). The
 # native circuit must have been generated for the same set (`generate.sh --views`); the reconstructed
 # circuit takes the features forwarded here.
-default = ["view-v14", "view-v17", "view-v19", "view-v20"]
+default = ["view-v14", "view-v16", "view-v17", "view-v19", "view-v20"]
 view-v14 = ["q14-trie-view-circuit?/view-v14"]
+view-v16 = ["q14-trie-view-circuit?/view-v16"]
 view-v17 = ["q14-trie-view-circuit?/view-v17"]
 view-v19 = ["q14-trie-view-circuit?/view-v19"]
 view-v20 = ["q14-trie-view-circuit?/view-v20"]

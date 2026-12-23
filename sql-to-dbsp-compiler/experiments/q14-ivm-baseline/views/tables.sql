@@ -29,3 +29,8 @@ CREATE TABLE Lineitem (
     l_shipinstruct VARCHAR NOT NULL,
     l_shipmode VARCHAR NOT NULL
 );
+
+CREATE TABLE Supplier (
+    s_suppkey BIGINT NOT NULL,
+    s_comment VARCHAR NOT NULL
+);

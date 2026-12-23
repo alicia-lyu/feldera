@@ -32,6 +32,7 @@ gives its statement; the statement is rendered as
 - `customer[key=c_nationkey; value=c_custkey,c_name]` for a `map_index` (`where` before `key`
   for a `flat_map_index`, whose predicate is not rendered);
 - `join(left, right)` for a join of two rendered streams;
+- `map_index(source)` for a re-index of a stream that is neither a table nor a projection of one;
 - `name(arguments)` for an operator of the library, with the rendering of what feeds it;
 - `view v3` or `table customer` for the integral of a materialized view or a base table, found
   from the catalog's cluster around the trace.
@@ -236,9 +237,9 @@ class GeneratedCircuit:
             source = self.describe(index.group(1))
             columns = self.stream_columns(index.group(1))
             if columns is None:
-                # Re-keying an operator's output (V22's aggregate), not a table or a map that only
-                # picks a table's fields: its columns are the operator's, so the description names
-                # the operator and stops.
+                # Re-keying an operator's output (V22's aggregate, V16's distinct or join), not a
+                # table or a map that only picks a table's fields: its columns are the operator's,
+                # so the description names the operator and stops.
                 return f"{index.group(2)}({source})"
             body = text[index.end():]
             key = re.search(r"Tup\d+::new\(", body)

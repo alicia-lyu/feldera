@@ -206,6 +206,15 @@ let s3: Stream""")
         # A map that computes a value does not only pick fields.
         self.assertIsNone(generated.stream_columns("s8"))
 
+    def test_a_re_index_of_a_computed_stream_renders_as_an_operator(self) -> None:
+        computed = LIB_RS.replace("""let s3: Stream""", """let s9: Stream<RootCircuit, WSet<Tup2<i64, i64>>> = s0.distinct().mark_distinct();
+let s10: Stream<RootCircuit, IndexedWSet<Tup1<i64>, Tup0>> = s9.map_index(
+    move |p0: &Tup2<i64, i64>| -> (Tup1<i64>, Tup0) { (Tup1::new((*p0).1), STATIC_x.clone()) },
+);
+let s3: Stream""")
+        generated = trace_inventory.GeneratedCircuit(computed)
+        self.assertEqual(generated.describe("s10"), "map_index(distinct(customer))")
+
     def test_a_trace_is_found_by_its_writer_and_a_view_by_its_catalog_cluster(self) -> None:
         graph_ = self.graphs[1]
         self.assertEqual(trace_inventory.describe_trace(graph_, 5, self.generated),
