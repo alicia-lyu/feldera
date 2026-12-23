@@ -33,15 +33,12 @@ use dbsp::{
     trace::merged_index::{
         DeltaReader, DrivingDelta, Position, RequestSource, SourceId, StoredReader,
     },
-    utils::Tup2,
     DBData, OrdZSet, Stream,
 };
 
-use feldera_sqllib::{Date, SqlString};
-
 use super::{
     col_deltas::{unfold_line_row, LineRow, OrdersDriving},
-    col_scan::{LinesByNodeVector, OrderNode, OrdersByNodeVector, SharedReaders},
+    col_scan::{LinesByNodeVector, OrderAfter, OrderNode, OrdersByNodeVector, SharedReaders},
     col_transaction::ColQuery,
     col_views::ColViews,
     CustomerOrdersLineitemDefinition as Definition, Key, Payload,
@@ -149,7 +146,7 @@ pub fn join_lineitems_orders<F, OV>(
 ) -> Stream<RootCircuit, OrdZSet<OV>>
 where
     OV: DBData,
-    F: Fn(&OrderNode, &LineRow, &Tup2<Date, SqlString>) -> OV + Clone + 'static,
+    F: Fn(&OrderNode, &LineRow, &OrderAfter) -> OV + Clone + 'static,
 {
     let before = state.clone();
     lines

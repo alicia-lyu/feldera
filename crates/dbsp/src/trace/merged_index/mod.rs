@@ -28,8 +28,8 @@ pub use reader::shared::{
 pub use reader::{
     AggregateInput, Captured, Delta, DeltaReader, DeltaSink, DrivingDelta, JoinPartner,
     PartnerBatch, PartnerState, PartnerWeight, Position, Reader, ReaderClass, ReaderCounts,
-    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, build_deltas, capture,
-    route,
+    ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, ZSetInput, build_deltas,
+    capture, route,
 };
 pub use run_merge::{DecodedEntry, RunMerge, Taken};
 pub use session::{Decoded, Pass, ScanSession, SessionCounts, Undecoded};

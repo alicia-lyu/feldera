@@ -621,3 +621,47 @@ The swap keeps the operator and replaces its traces with readers. Its one depart
 
 - **No reader of its own**: three sources on the two shared readers, `O⁻` (the chain's own until V13 shared it) and `C⁺`, with the `Some` wrap that the left join needs ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q13s-view-srcq13rs-srcq13)).
 - **No stored state of its own**, and nothing above the trie pipeline. In RF1 and RF2 `ΔC` is empty, so only the saturation and term 2 fire.
+
+## V21, native and reconstructed
+
+`V21` is Q21's view: the late lines of fulfilled orders whose supplier is the only late one of an order that has another supplier, `(o_custkey, o_orderkey, l_linenumber, s_name, n_name)` (measurement version 37, `q3.sql`; [DECISIONS.md](DECISIONS.md#2026-12-22-q21-is-the-eleventh-view)). It is the first view with an `EXISTS` and a `NOT EXISTS` together.
+
+### V21, native
+
+Calcite decorrelates both subqueries by the pairs `(order, supplier)` of the main join and plans, with `NS = Nation ⋈ Supplier`, `LO = σ_late(L) ⋈ σ_F(O)`, and `W = NS ⋈ LO`:
+
+```text
+P   = distinct(π_(order, supplier)(W))
+E   = aggregate_linear(P ⋈_order L, supplier ≠)          -- the EXISTS: lines of other suppliers
+WE  = E ⋈ W
+P'  = distinct(π_(order, supplier)(WE))
+A   = aggregate(MIN true)(P' ⋈_order σ_late(L), supplier ≠)   -- the NOT EXISTS: late lines of others
+V21 = WE ⟕ A, keeping the rows that the join pads with NULL
+```
+
+The totals of the traces that this adds to native's worked transaction are the last row of `OPERATOR_TALLY` (observed, not itemized by operator).
+
+### V21, reconstructed
+
+The swap keeps every operator and replaces each trace with a reader, with three departures from native's plan, each decided on 2026-12-22 ([DECISIONS.md](DECISIONS.md#2026-12-22-q21-is-the-eleventh-view)): the subqueries run below Supplier and Nation, `MIN` becomes a linear count, and one aggregate has the tuple total `(n_other, late_other)`, so the second aggregate and the left join disappear (an inner join and a filter on the total).
+
+```text
+LO   = σ_late(L) ⋈ σ_F(O)                           -- ΔLO = ΔL_late ⋈ O_F⁺ + L_late⁻ ⋈ ΔO_F
+P    = distinct(π_pair(LO))                         -- reads LO⁻ at the pairs of ΔLO
+PL   = P ⋈_order L  (supplier ≠)                    -- ΔPL = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP
+EA   = aggregate_linear(PL), total (n_other, late_other)   -- reads N⁺ and D⁻
+V21ₚ = σ_(n_other > 0 ∧ late_other = 0)(EA ⋈ LO)    -- ΔV21ₚ = ΔEA ⋈ LO⁺ + EA⁻ ⋈ ΔLO; reads D⁻ and LO⁺
+```
+
+| Step | Operator | Reads from the index |
+| --- | --- | --- |
+| `LO` | `join_index_with_snapshot_readers` | `O⁺` (shared, source `LateLines`) and `L⁻` (shared, sources `LateLines` and `OrdersDriving`) |
+| `P` | `distinct_with_snapshot_reader` | `LO⁻` at the pairs of `ΔLO` |
+| `PL` | `join_index_with_snapshot_readers` | `P⁺` at the orders of `ΔL`, and `L⁻` at those of `ΔP` |
+| `EA` | `aggregate_linear_postprocess_with_snapshot_readers` | `N⁺` at the pairs of `ΔPL` and `D⁻` at its groups |
+| `V21ₚ` | `join_index_with_snapshot_readers` | `LO⁺` and `D⁻` at the pairs of `ΔEA` and of `ΔLO` |
+
+Above the sort boundary the rows `(l_suppkey; custkey, orderkey, linenumber)` have their own stored `W` (a third `stored_w` region, [pipeline-boundary.md](../../../docs/design/merged-index/pipeline-boundary.md)), joined with Supplier (`ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`; the trace of Supplier is the one V5, V7 and V8 use) and then with Nation's integral by index nested loop.
+
+- **Five readers of its own**, all built by the hook and at depth 2: `LO⁻` (`ZSetInput`), `P⁺` (`JoinPartner`, requested from `ΔL`), `N⁺` (`AggregateInput`), `D⁻` and `LO⁺` (`JoinPartner`s). A pair is not a trie node, but every request is an order and every row sorts under its order's prefix ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q21s-view-srcq21rs-srcq21)).
+- **Stored state of its own**: its `W`, above the pipeline; nothing inside it.

@@ -115,6 +115,20 @@ followed by `Upsert`. It builds DBSP's own three operators and replaces the two 
 upserts). Tests: filter `supplied_snapshot_aggregate` (proptests against the native operator with
 the true integrals, for a `ZWeight` and a `Tup3` accumulator, and the read owner).
 
+## Distinct with a supplied snapshot reader
+
+`dyn_distinct_with_snapshot_reader` (`src/operator/dynamic/distinct.rs`, typed wrapper
+`distinct_with_snapshot_reader` in `mono.rs`, root scope only) swaps the one trace of
+`DistinctIncrementalTotal`, the integral of its input that it reads for each key of the delta, for a
+reader (`DistinctIncrementalTotal::with_snapshot_reader`). The operator is DBSP's own; the delayed
+trace becomes an empty placeholder, so the circuit holds no state. The reader gets the keys of the
+step's delta and returns a snapshot of the input's integral before the step; its reads count under
+the `RequestedSlice` read owner. The input is an `OrdZSet<K>`, and so is the reader's batch
+(merged-index reader class `ZSetInput`, [reader-classes.md](../../docs/design/merged-index/reader-classes.md)).
+Q21's `P = distinct(π(order, supplier)(LO))` is its one user. Tests: filter
+`supplied_snapshot_distinct` (a worked example, a proptest against the native operator with the true
+integral, and a check that the operator reads no trace of its own).
+
 ## Run counters
 
 - `RunReads` (`src/trace/cursor/run_reads.rs`): per-thread seeks, filtered probes (exact probes that
