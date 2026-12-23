@@ -401,7 +401,7 @@ s15 = s10.join_balanced(s14)   with s10 = Orders.map_index(o_orderkey → (o_ord
 | `join_balanced` | `O`, the integral of `s10` | each key of `ΔD` | after |
 | `join_balanced` | `D`, the upsert's output integral above (one `AccumulateTraceAppend` feeds both) | each key of `ΔO` | before |
 
-The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. The two joins read one integral of `s10`: in the version 28 profile graph one `AccumulateDelayTrace` of it feeds both `JoinTrace` operators, and the image holds one `s10` trace of 15 M rows. So `V4` owns two traces, the aggregate's input integral and `D` (13.75 M rows each at SF 10; sizes in [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-28)).
+The generated code uses one stream, `s10`, for the `Orders` index of both `V4`'s join and `V12`'s join (`s11`): the compiler's index sharing merged them, so `s10`'s value is `(o_orderpriority, o_orderdate)` and `V12`'s join reads the date too. `V3`'s joins and the `Lineitem` indexes of `V3` and `V12` are separate. The two joins read one integral of `s10`: in the version 28 profile graph one `AccumulateDelayTrace` of it feeds both `JoinTrace` operators, and the image holds one `s10` trace of 15 M rows. So `V4` owns two traces, the aggregate's input integral and `D` (13.75 M rows each at SF 10; sizes in [MEASUREMENT_ARCHIVE.md](MEASUREMENT_ARCHIVE.md#disk-space-at-version-28)).
 
 The reconstructed circuit replaces the aggregate's input trace and the upsert's output trace by readers `N⁺` and `D⁻`, and the join's two traces by `O⁺` and `D⁻` (one reader, `D⁻`, serves the upsert's and the join's reads of `D` before the transaction; [the aggregate's input](#the-per-order-aggregate-reconstructed-v4-and-v18) is a stream of `ΔL`, not stored): [merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q4-readers-srcq4rs-srcq4).
 
@@ -526,7 +526,7 @@ Calcite plans bushy trees. `V7 = (N ⋈ S) ⋈ ((σ_shipdate(L) ⋈ O) ⋈ (N �
 | `V8` | `OC = σ_orderdate(O) ⋈ C`, `RN = R ⋈ N`, `OCRN = OC ⋈ RN`, `LP = L ⋈ P`, `NS = N ⋈ S`, `LPNS = LP ⋈ NS`, `V8 = OCRN ⋈ LPNS` | `σ(O)` by `o_custkey`, `OC` by `c_nationkey`, `LP` by `l_suppkey`, `OCRN`, `LPNS`, Lineitem by `l_partkey`, Part by `p_partkey` |
 
 - **V7 and V8 share two traces:** `NS = N ⋈ S` and Supplier by `s_nationkey`; V8 also shares `R`, `N` by `n_regionkey` and `RN` with V5. The names, keys and reading terms of every trace are in `expected_traces.json`.
-- **Measured sizes** (SF 0.01, Mac, [the fifth run](MEASUREMENT.md#the-mac-view-check)): V7 adds seven traces, about 0.007 GB, and V8 eight, about 0.024 GB (largest: `LP ⋈ NS` 0.009 GB, `LP` 0.007 GB, Lineitem by `l_partkey` 0.005 GB).
+- **Measured sizes** (SF 0.01, Mac, [the fifth run](MEASUREMENT_ARCHIVE.md#the-mac-view-check)): V7 adds seven traces, about 0.007 GB, and V8 eight, about 0.024 GB (largest: `LP ⋈ NS` 0.009 GB, `LP` 0.007 GB, Lineitem by `l_partkey` 0.005 GB).
 
 ### V7 and V8, reconstructed
 

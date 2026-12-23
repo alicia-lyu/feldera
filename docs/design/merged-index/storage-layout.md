@@ -105,7 +105,7 @@ This is suboptimal, and the user accepted it for now (decision of 2026-11-16). O
 
 ### Bytes per row against native traces
 
-The two modes encode the same column differently, and that, more than the trie, sets their sizes. At version 28 the merged index and native's operator traces were about equal in size, for this reason ([MEASUREMENT.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT.md#disk-space-at-version-28) has the figures):
+The two modes encode the same column differently, and that, more than the trie, sets their sizes. At version 28 the merged index and native's operator traces were about equal in size, for this reason ([MEASUREMENT_ARCHIVE.md](../../../sql-to-dbsp-compiler/experiments/col-ivm/MEASUREMENT_ARCHIVE.md#disk-space-at-version-28) has the figures):
 
 | | Native trace (rkyv archive) | Merged index (packed, value headers elided) |
 | --- | --- | --- |
