@@ -35,7 +35,7 @@ use dbsp::{
         SealedSharedReader, SharedReader, SourceCounts, StoredReader,
     },
     typed_batch::SpineSnapshot,
-    utils::Tup2,
+    utils::{Tup2, Tup3},
     DBData, OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlString};
@@ -46,6 +46,7 @@ use super::{
     q12::Q12Sources,
     q13::{Q13Query, Q13Readers},
     q18::{Q18Query, Q18Readers},
+    q21::{Q21Query, Q21Readers},
     q22::{Q22Query, Q22Readers},
     q3::{ChainQuery, ChainReaders, CustomersAfter, OrdersBefore},
     q4::{Q4Query, Q4Readers},
@@ -56,22 +57,25 @@ use super::{
 /// A node of the trie at which the views match: `(custkey, orderkey)`.
 pub type OrderNode = Tup2<i64, i64>;
 
-/// The orders after or in `ΔO`, indexed by their node: `(o_orderdate, o_orderpriority)`, the
-/// columns that V12 and V4 read.
-pub type OrdersByNodeVector = OrdIndexedZSet<OrderNode, Tup2<Date, SqlString>>;
+/// The columns of an order that `O⁺` holds: `(o_orderdate, o_orderpriority, o_orderstatus)`, the
+/// columns that V12, V4 and V21 read.
+pub type OrderAfter = Tup3<Date, SqlString, SqlString>;
+
+/// The orders after or in `ΔO`, indexed by their node ([`OrderAfter`]).
+pub type OrdersByNodeVector = OrdIndexedZSet<OrderNode, OrderAfter>;
 
 /// The line items, indexed by their node, with every column the views read ([`LineRow`]).
 pub type LinesByNodeVector = OrdIndexedZSet<OrderNode, LineRow>;
 
 // ---- The partner sides of the two shared readers ----
 
-/// `O⁺`'s partner side: the orders after the transaction, `(o_orderdate, o_orderpriority)`.
+/// `O⁺`'s partner side: the orders after the transaction ([`OrderAfter`]).
 pub struct OrdersAfterPartner;
 
 impl PartnerDefinition for OrdersAfterPartner {
     type Index = Definition;
     type Key = OrderNode;
-    type Val = Tup2<Date, SqlString>;
+    type Val = OrderAfter;
     type Class = JoinPartner;
     const PARTNER_STREAM: Option<u8> = Some(INDEX_ID_ORDERS_BY_CUSTKEY_ORDERKEY);
     const STATE: PartnerState = PartnerState::After;
@@ -81,7 +85,11 @@ impl PartnerDefinition for OrdersAfterPartner {
         match (key, payload) {
             (Key::OrdersByCustkeyOrderkey(key), Payload::OrdersByCustkeyOrderkey(payload)) => Ok((
                 Tup2(key.custkey, key.orderkey),
-                Tup2(payload.o_orderdate, payload.o_orderpriority.clone()),
+                Tup3(
+                    payload.o_orderdate,
+                    payload.o_orderpriority.clone(),
+                    payload.o_orderstatus.clone(),
+                ),
             )),
             other => Err(format!("expected an Orders entry, found {other:?}")),
         }
@@ -205,6 +213,7 @@ pub(crate) struct CollectedReaders {
     q18: Option<Q18Readers>,
     q22: Option<Q22Readers>,
     q13: Option<Q13Readers>,
+    q21: Option<Q21Readers>,
     pub(crate) customers_after: SealedSharedReader<CustomersAfter>,
     pub(crate) orders_before: SealedSharedReader<OrdersBefore>,
     pub(crate) orders_after: SealedSharedReader<OrdersAfterPartner>,
@@ -213,6 +222,7 @@ pub(crate) struct CollectedReaders {
 
 impl CollectedReaders {
     /// Seals the shared readers and each built query's readers.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn seal(
         chain: Option<ChainQuery>,
         q12: Option<Q12Sources>,
@@ -220,6 +230,7 @@ impl CollectedReaders {
         q18: Option<Q18Query>,
         q22: Option<Q22Query>,
         q13: Option<Q13Query>,
+        q21: Option<Q21Query>,
         shared: SharedReaders,
     ) -> Result<Self, String> {
         Ok(Self {
@@ -229,6 +240,7 @@ impl CollectedReaders {
             q18: q18.map(Q18Query::into_collected).transpose()?,
             q22: q22.map(Q22Query::into_collected).transpose()?,
             q13: q13.map(Q13Query::into_collected),
+            q21: q21.map(Q21Query::into_collected).transpose()?,
             customers_after: shared.customers_after.into_sealed()?,
             orders_before: shared.orders_before.into_sealed()?,
             orders_after: shared.orders_after.into_sealed()?,
@@ -277,6 +289,13 @@ impl CollectedReaders {
         self.q13
             .as_ref()
             .expect("Q13's sources exist only if V13 is built")
+    }
+
+    /// Q21's readers. As [`chain`](Self::chain), they exist only if V21 is built.
+    pub(crate) fn q21(&self) -> &Q21Readers {
+        self.q21
+            .as_ref()
+            .expect("Q21's readers exist only if V21 is built")
     }
 
     /// Q12's sources on the shared readers. They exist only if V12 is built.
@@ -366,9 +385,15 @@ impl CollectedReaders {
                 self.orders_after.source_counts(q4.orders_source),
             ));
         }
+        if let Some(q21) = &self.q21 {
+            orders_sources.push((
+                ColView::V21.name(),
+                self.orders_after.source_counts(q21.orders_source),
+            ));
+        }
         if !orders_sources.is_empty() {
             counts.push(NamedReaderCounts::new(
-                consumers(views, &[ColView::V12, ColView::V4]),
+                consumers(views, &[ColView::V12, ColView::V4, ColView::V21]),
                 "O+",
                 self.orders_after.counts(),
                 orders_sources,
@@ -387,6 +412,19 @@ impl CollectedReaders {
                 self.lines_before.source_counts(q12.lines),
             ));
         }
+        // V21 has two sources on `L⁻`, reported as one consumer, the sum of their requests and
+        // filtered entries (each counted before the union), as V13's on `O⁻`.
+        if let Some(q21) = &self.q21 {
+            let by_late_lines = self.lines_before.source_counts(q21.late_lines_source);
+            let by_orders = self.lines_before.source_counts(q21.orders_driving_source);
+            lines_sources.push((
+                ColView::V21.name(),
+                SourceCounts {
+                    requests: by_late_lines.requests + by_orders.requests,
+                    entries_filtered: by_late_lines.entries_filtered + by_orders.entries_filtered,
+                },
+            ));
+        }
         if !lines_sources.is_empty() {
             counts.push(NamedReaderCounts::new(
                 consumers(views, &LINES_BEFORE_VIEWS),
@@ -403,6 +441,9 @@ impl CollectedReaders {
         }
         if let Some(q22) = &self.q22 {
             counts.extend(q22.counts());
+        }
+        if let Some(q21) = &self.q21 {
+            counts.extend(q21.counts());
         }
         counts
     }
@@ -442,7 +483,7 @@ pub(crate) const ORDERS_BEFORE_VIEWS: [ColView; 7] = [
 ];
 
 /// The views that read `L⁻`: the chain's consumers and V12.
-pub(crate) const LINES_BEFORE_VIEWS: [ColView; 7] = [
+pub(crate) const LINES_BEFORE_VIEWS: [ColView; 8] = [
     ColView::V3,
     ColView::V10,
     ColView::V5,
@@ -450,6 +491,7 @@ pub(crate) const LINES_BEFORE_VIEWS: [ColView; 7] = [
     ColView::V7,
     ColView::V8,
     ColView::V12,
+    ColView::V21,
 ];
 
 /// The names of the built views among `among`, joined with `+`: `"V12+V4"`. A shared reader is

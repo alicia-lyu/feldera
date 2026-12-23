@@ -485,7 +485,10 @@ fn each_shared_reader_keeps_the_union_of_the_separate_readers_rows() {
             "{pass:?}: V12's O+ rows"
         );
         assert_eq!(
-            restrict_to_requests(shared_orders.clone(), &q4_orders_requests(shared)),
+            restrict_to_requests(shared_orders.clone(), &q4_orders_requests(shared))
+                .into_iter()
+                .map(|(node, order, weight)| (node, Tup2(order.0, order.1), weight))
+                .collect::<Vec<_>>(),
             rows(&q4_orders.partner()),
             "{pass:?}: V4's O+ rows"
         );

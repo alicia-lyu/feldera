@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::col_scan::{CHAIN_VIEWS, LINES_BEFORE_VIEWS};
+use crate::col_scan::{OrderAfter, CHAIN_VIEWS, LINES_BEFORE_VIEWS};
 use crate::narrow::*;
 use crate::test_support::{requests_of, run, snap, source, tuples, SourceRow};
 use crate::{
@@ -78,8 +78,12 @@ fn line_value(linenumber: i32, (commit, receipt): Days) -> Q4LineValue {
     )
 }
 
-fn order_value(day: i32, priority: &str) -> Tup2<Date, SqlString> {
-    Tup2(Date::from_days(day), SqlString::from(priority))
+fn order_value(day: i32, priority: &str) -> OrderAfter {
+    Tup3(
+        Date::from_days(day),
+        SqlString::from(priority),
+        SqlString::default(),
+    )
 }
 
 fn nodes(nodes: &[(i64, i64)]) -> Vec<Vec<u8>> {
@@ -401,13 +405,17 @@ fn consolidated(runs: &[&Vec<SourceRow>]) -> State {
 }
 
 /// The orders of a state, as `(node, order value, weight)`.
-fn orders_of(state: &State) -> Vec<(OrderNode, Tup2<Date, SqlString>, i64)> {
+fn orders_of(state: &State) -> Vec<(OrderNode, OrderAfter, i64)> {
     state
         .iter()
         .filter_map(|((key, payload), weight)| match (key, payload) {
             (Key::OrdersByCustkeyOrderkey(k), Payload::OrdersByCustkeyOrderkey(p)) => Some((
                 Tup2(k.custkey, k.orderkey),
-                Tup2(p.o_orderdate, p.o_orderpriority.clone()),
+                Tup3(
+                    p.o_orderdate,
+                    p.o_orderpriority.clone(),
+                    p.o_orderstatus.clone(),
+                ),
                 *weight,
             )),
             _ => None,
@@ -861,10 +869,19 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
         if chain_built {
             expected.push((consumers(views, &chain), "J+"));
         }
-        if views.contains(ColView::V12) || views.contains(ColView::V4) {
-            expected.push((consumers(views, &[ColView::V12, ColView::V4]), "O+"));
+        if views.contains(ColView::V12)
+            || views.contains(ColView::V4)
+            || views.contains(ColView::V21)
+        {
+            expected.push((
+                consumers(views, &[ColView::V12, ColView::V4, ColView::V21]),
+                "O+",
+            ));
         }
-        if views.contains(ColView::V12) || chain.into_iter().any(|view| views.contains(view)) {
+        if views.contains(ColView::V12)
+            || views.contains(ColView::V21)
+            || chain.into_iter().any(|view| views.contains(view))
+        {
             let label = consumers(views, &LINES_BEFORE_VIEWS);
             expected.push((label, "L-"));
         }
@@ -876,6 +893,15 @@ fn a_subset_of_the_views_collects_only_its_own_parts() {
         }
         if views.contains(ColView::V22) {
             expected.extend([("V22", "N+"), ("V22", "D-")]);
+        }
+        if views.contains(ColView::V21) {
+            expected.extend([
+                ("V21", "LO-"),
+                ("V21", "P+"),
+                ("V21", "N+"),
+                ("V21", "D-"),
+                ("V21", "LO+"),
+            ]);
         }
         let actual: Vec<(&str, &str)> = counts
             .iter()

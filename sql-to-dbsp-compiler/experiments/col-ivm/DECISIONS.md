@@ -394,6 +394,26 @@ The user chose Q13 as the tenth view on 2026-12-22 (nine of COL's eleven queries
 - **The left join needs `O⁻`'s rows in `Some`.** The operator's right side is an indexed Z-set of `Option<V>`; the chain's join reads the same rows without it. V13 wraps the shared reader's partner batch once per transaction (`q13::OrdersPresent`), not per read.
 - **Measurement version 36.** The view circuit's `Orders` gained `o_comment` and the shared readers changed, so both modes' images are invalid ([MEASUREMENT.md](MEASUREMENT.md)).
 
+### 2026-12-22: Q21 is the eleventh view
+
+The user chose Q21, the last of COL's eleven queries, on 2026-12-22 and approved the plan the same day. It is the first view with an `EXISTS` and a `NOT EXISTS` together, and the first to read the same order's lines through a key that is not a trie node (the pair `(custkey, orderkey, suppkey)`).
+
+- **The workbook's view is adopted unchanged**: `V21 = SELECT o_custkey, o_orderkey, l1.l_linenumber, s_name, n_name FROM Supplier JOIN Lineitem l1 ... JOIN Orders ... JOIN Nation ... WHERE o_orderstatus = 'F' AND l1 is late AND EXISTS (l2 of the same order, another supplier) AND NOT EXISTS (l3 of the same order, another supplier, late)`. Q21's `n_name = 'SAUDI ARABIA'` has a substitution parameter, and the grouping on `s_name` and the top 100 are the residual query's. `o_orderstatus = 'F'` and the late test have none and stay in the view.
+- **MIN becomes a linear count** (as V22, decided 2026-12-21). Calcite decorrelates the `NOT EXISTS` into a `MIN` of the constant `true` and a left join that keeps the NULL-padded rows. The reconstructed circuit counts instead, so the aggregate is linear and the per-node machinery applies; the reads are the same.
+- **Each operator runs once, with a tuple total.** Calcite plans two aggregates over the same pairs, one for each subquery. The reconstructed circuit has one `aggregate_linear` whose total is the pair `(n_other, late_other)`, the number of the order's lines from other suppliers and how many of them are late. `EXISTS` is `n_other > 0` and `NOT EXISTS` is `late_other = 0`. The left join becomes an inner join with a filter on the total. The rows are the same as native's; the operator count is smaller.
+- **The subqueries move below Supplier and Nation.** They correlate only on `l1`'s order and supplier, so they commute with the joins to Supplier and Nation (native joins those first). The trie pipeline holds `LO = σ_late(L) ⋈ σ_F(O)`, `P = distinct(π(order, supplier)(LO))`, `PL = P ⋈ L` on the order with the supplier different, the aggregate, and the final join with `LO`; above the sort boundary (stock DBSP, as V5) the rows are re-indexed by `l_suppkey` into V21's own stored `W` and join Supplier (widened with `s_name`; one trace shared with V5, V7 and V8) and Nation's integral. V21 keeps its own `W` since it joins nothing the chain stores.
+- **The pair-keyed readers stay on the trie.** A pair is not a trie node, but it sorts under its order's prefix, so every request is an order and every read stays inside that order's lines. The hook (`Q21Query`, which has its own accumulator, a deviation from generalizing `NodeAccumulator`) builds five readers of its own: `LO⁻`, `P⁺`, `N⁺`, `D⁻` and `LO⁺` ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q21s-view-srcq21rs-srcq21)). `distinct` gets a supplied snapshot reader in DBSP ([crates/dbsp/CLAUDE.md](../../../crates/dbsp/CLAUDE.md)) and a reader class, `ZSetInput`, for its input integral.
+- **Columns.** `Orders` gains `o_orderstatus` and Supplier `s_name` in the view circuit's tables, `O⁺` (the shared reader) gains `o_orderstatus` (`OrderAfter`, a third column that V12 and V4 ignore), and `ΔO`'s columns (`OrderColumns`) gain it as their last. The index payload already had it.
+- **Measurement version 37.** Both modes' images are invalid ([MEASUREMENT.md](MEASUREMENT.md)).
+
+### 2026-12-22: The version 36 pilots: clustered customers, K = 10, 100 and 1,000
+
+The user chose on 2026-12-22 the runs of a new Linux host (available until 2026-12-26), with every implemented COL view: at version 36, all ten (the plan was approved at version 35; `V13` landed the same day, before any image was built):
+
+- **The matrix.** stock and budgets-m64 × {dbgen, uuid} × K = {10, 100, 1,000}, clustered customers only: 12 of the 24 combinations of the full cross, one timed pilot each, 3 pairs, on new images `images-v36` and `images-v36-uuid`. The user trimmed the scattered arm. K = 100 and 1,000, left open on [2026-12-04](#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), run for the first time.
+- **The `--diagnostics` reruns** of the four K = 10 pilots follow, in an 8 GiB cgroup with the memory target and cache unchanged. This settles the limit proposed on [2026-12-09](#2026-12-09-the-version-28-cross-runs-clustered-customers-only).
+- **Not run:** `--runs 3`, the hard-disk probe, and the image sets that isolate one view's cost. They stay open.
+
 ## Superseded and withdrawn
 
 Rows that apply to any index or harness are in the [generic log](../../../docs/design/merged-index/decisions.md#superseded-and-withdrawn).

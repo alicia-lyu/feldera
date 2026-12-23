@@ -47,6 +47,7 @@ use crate::{
     q12::Q12Query,
     q13::Q13Query,
     q18::Q18Query,
+    q21::Q21Query,
     q22::Q22Query,
     q3::ChainQuery,
     q4::Q4Query,
@@ -68,11 +69,12 @@ pub enum ColView {
     V8,
     V22,
     V13,
+    V21,
 }
 
 impl ColView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [ColView; 10] = [
+    pub const ALL: [ColView; 11] = [
         ColView::V3,
         ColView::V12,
         ColView::V4,
@@ -83,6 +85,7 @@ impl ColView {
         ColView::V8,
         ColView::V22,
         ColView::V13,
+        ColView::V21,
     ];
 
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
@@ -98,6 +101,7 @@ impl ColView {
             ColView::V8 => "V8",
             ColView::V22 => "V22",
             ColView::V13 => "V13",
+            ColView::V21 => "V21",
         }
     }
 
@@ -347,6 +351,10 @@ impl ColViews {
                 .contains(ColView::V13)
                 .then(|| Q13Query::new(&mut shared))
                 .transpose()?;
+            let mut q21 = views
+                .contains(ColView::V21)
+                .then(|| Q21Query::new(&mut shared))
+                .transpose()?;
             let mut queries: Vec<&mut dyn ColQuery> = Vec::new();
             queries.extend(chain.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q12.as_mut().map(|query| query as &mut dyn ColQuery));
@@ -354,6 +362,7 @@ impl ColViews {
             queries.extend(q18.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q22.as_mut().map(|query| query as &mut dyn ColQuery));
             queries.extend(q13.as_mut().map(|query| query as &mut dyn ColQuery));
+            queries.extend(q21.as_mut().map(|query| query as &mut dyn ColQuery));
             let scanned =
                 self.transaction
                     .scan(pass, &mut queries, &mut shared, &mut deltas.sinks())?;
@@ -365,6 +374,7 @@ impl ColViews {
                 q18,
                 q22,
                 q13,
+                q21,
                 shared,
             )?;
             Ok::<_, String>((readers, deltas.into_driving()?, scanned))
