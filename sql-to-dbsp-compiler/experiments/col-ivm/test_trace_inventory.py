@@ -189,7 +189,7 @@ class TraceInventoryTest(unittest.TestCase):
         self.assertEqual(generated.table_of, {"s0": "customer"})
         self.assertEqual(generated.describe("s1"), "customer[key=c_nationkey; value=c_custkey]")
 
-    def test_an_index_over_a_projection_names_the_projected_columns(self) -> None:
+    def test_an_index_over_a_map_that_picks_fields_names_the_picked_columns(self) -> None:
         projected = LIB_RS.replace("""let s3: Stream""", """let s6: Stream<RootCircuit, WSet<Tup1<i64>>> = s0.map(
     move |p0: &Tup2<i64, i64>| -> Tup1<i64> { Tup1::new((*p0).1) },
 );
@@ -203,7 +203,7 @@ let s3: Stream""")
         generated = trace_inventory.GeneratedCircuit(projected)
         self.assertEqual(generated.stream_columns("s6"), {0: "c_nationkey"})
         self.assertEqual(generated.describe("s7"), "map(customer)[key=c_nationkey; value=]")
-        # A map that computes a value is no projection.
+        # A map that computes a value does not only pick fields.
         self.assertIsNone(generated.stream_columns("s8"))
 
     def test_a_trace_is_found_by_its_writer_and_a_view_by_its_catalog_cluster(self) -> None:
