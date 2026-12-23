@@ -53,6 +53,15 @@ pub struct DevTweaks {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetch_join: Option<bool>,
 
+    /// Prefetch partner blocks into the buffer cache for join operators and
+    /// index scans: the most blocks that one run's cursor has outstanding at
+    /// once, per column, while it visits keys that are known ahead of time.
+    /// Unset or 0 turns it off. The blocks are read ahead of the cursor with
+    /// the same reads, so the cursor finds them in the cache; no row is
+    /// copied into memory, unlike `fetch_join`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefetch_window: Option<usize>,
+
     /// Whether to front-code byte-string keys in storage files: each key is
     /// stored as the length of the prefix it shares with the previous key and
     /// the remaining suffix, and expanded again when read. It applies only to
@@ -338,6 +347,10 @@ impl DevTweaks {
     }
     pub fn fetch_join(&self) -> bool {
         self.fetch_join.unwrap_or(false)
+    }
+    /// The prefetch window in blocks; 0 means prefetching is off.
+    pub fn prefetch_window(&self) -> usize {
+        self.prefetch_window.unwrap_or(0)
     }
     pub fn front_code_byte_keys(&self) -> bool {
         self.front_code_byte_keys.unwrap_or(false)

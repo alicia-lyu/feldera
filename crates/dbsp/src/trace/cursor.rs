@@ -24,7 +24,7 @@ pub use read_owner_cursor::ReadOwnerCursor;
 pub use saturating_cursor::SaturatingCursor;
 
 pub use reverse::ReverseKeyCursor;
-pub use run_reads::{RunReads, current_read_owner, with_read_owner};
+pub use run_reads::{RunReads, current_read_owner, uncounted, with_read_owner};
 use size_of::SizeOf;
 
 use crate::dynamic::{DataTrait, Factory};

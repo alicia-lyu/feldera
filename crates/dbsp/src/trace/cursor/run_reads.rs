@@ -117,6 +117,9 @@ type PerOwner = [Cell<u64>; Component::ALL.len()];
 
 thread_local! {
     static CURRENT_READ_OWNER: Cell<Component> = const { Cell::new(Component::Query) };
+
+    /// Whether this thread's reads are not counted now; see [`uncounted`].
+    static UNCOUNTED: Cell<bool> = const { Cell::new(false) };
     static SEEKS: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
     static FILTERED_PROBES: PerOwner = const { [const { Cell::new(0) }; Component::ALL.len()] };
     static FILTERED_PREFIX_PROBES: PerOwner =
@@ -227,7 +230,24 @@ fn increment(counter: &'static LocalKey<PerOwner>) {
     add(counter, 1);
 }
 
+/// Runs `f` with this thread's run reads not counted, then counts again, even
+/// if `f` panics. For a read that belongs to no operator's work, such as
+/// collecting the delta's keys to tell a cursor which keys it will visit.
+pub fn uncounted<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UNCOUNTED.set(self.0);
+        }
+    }
+    let _restore = Restore(UNCOUNTED.replace(true));
+    f()
+}
+
 fn add(counter: &'static LocalKey<PerOwner>, amount: u64) {
+    if UNCOUNTED.get() {
+        return;
+    }
     let owner = CURRENT_READ_OWNER.get();
     counter.with(|counts| {
         let count = &counts[owner.index()];

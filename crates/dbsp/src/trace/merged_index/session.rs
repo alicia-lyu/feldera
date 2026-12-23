@@ -66,7 +66,7 @@ use crate::{
 
 use super::{
     INDEX_TAG, MergedIndexBatch, MergedIndexDefinition, RunMerge,
-    run_merge::{DecodedEntry, Taken},
+    run_merge::{DecodedEntry, GroupReadahead, Taken},
 };
 
 /// How the session passes entries that it keeps nothing from: the untouched
@@ -175,13 +175,30 @@ impl<'a, D: MergedIndexDefinition> ScanSession<'a, D> {
         touched: &'a [Vec<u8>],
         pass: Pass,
     ) -> Self {
+        Self::with_readahead(old, dlt, touched, pass, 0)
+    }
+
+    /// Like [`new`](Self::new), with each file run of `Old` asking the device
+    /// ahead of its cursor for the blocks of the touched groups, `window`
+    /// blocks outstanding at most per run and column; 0 turns it off. The
+    /// session reads the same entries and counts the same cursor reads either
+    /// way; only the device reads are batched.
+    pub fn with_readahead(
+        old: &'a SpineSnapshot<MergedIndexBatch>,
+        dlt: &'a [DecodedEntry<D::Payload>],
+        touched: &'a [Vec<u8>],
+        pass: Pass,
+        window: usize,
+    ) -> Self {
         debug_assert!(
             touched.windows(2).all(|pair| pair[0] < pair[1]),
             "touched groups must be strictly ascending"
         );
         // Group seeks probe the prefix the index's spine builds its filters over
         // (`batch::index_factories`); a spine without one is sought run by run.
-        let old = RunMerge::with_delta(old, old.factories().filter_spec().prefix, dlt);
+        let readahead = GroupReadahead::for_groups(touched, window);
+        let old =
+            RunMerge::with_readahead(old, old.factories().filter_spec().prefix, dlt, readahead);
         let mut counts = SessionCounts {
             cursor_opens: 2,
             ..SessionCounts::default()

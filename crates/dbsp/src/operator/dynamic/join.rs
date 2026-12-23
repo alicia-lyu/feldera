@@ -10,6 +10,8 @@ use crate::dynamic::DynData;
 use crate::operator::async_stream_operators::{StreamingBinaryOperator, StreamingBinaryWrapper};
 use crate::operator::dynamic::concat::dyn_concat_accumulated;
 use crate::storage::attribution::Component;
+use crate::storage::file::reader::{KeyInterval, ReadaheadTargets};
+use crate::trace::cursor::uncounted;
 use crate::trace::cursor::{ReadOwnerCursor, SaturatingCursor};
 use crate::trace::spine_async::WithSnapshot;
 use crate::trace::with_read_owner;
@@ -42,6 +44,7 @@ use async_stream::stream;
 use rand::thread_rng;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::{
     borrow::Cow,
     cmp::{Ordering, min},
@@ -1706,6 +1709,31 @@ where
     }
 }
 
+/// The keys of `delta`, ascending, as the exact-key targets of a partner cursor
+/// that a join drives from `delta`.
+///
+/// The keys are collected without counting the reads, which belong to no
+/// operator's work: the join reads `delta`'s keys itself, and counts them then.
+fn exact_key_targets<D>(
+    delta: &D,
+    key_factory: &'static dyn Factory<D::Key>,
+) -> Arc<ReadaheadTargets<D::Key>>
+where
+    D: BatchReader,
+{
+    uncounted(|| {
+        let mut intervals = Vec::new();
+        let mut cursor = delta.cursor();
+        while cursor.key_valid() {
+            let mut key = key_factory.default_box();
+            cursor.key().clone_to(key.as_mut());
+            intervals.push(KeyInterval::exact(key));
+            cursor.step_key();
+        }
+        Arc::new(ReadaheadTargets::new(intervals))
+    })
+}
+
 impl<I, B, T, Z, Clk> StreamingBinaryOperator<Option<I>, T, Z> for JoinTrace<I, B, T, Z, Clk>
 where
     I: WithSnapshot + 'static,
@@ -1793,8 +1821,20 @@ where
 
             let delta_cursor = delta.cursor();
 
+            // The partner trace's cursor reads ahead for the delta's keys when the
+            // `prefetch_window` tweak is set, the delta drives, and the partner is
+            // the operator's own trace. The blocks reach the buffer cache, and the
+            // cursor does every seek and read as without it (decided 2026-12-23).
+            let prefetch_window = Runtime::with_dev_tweaks(|dev_tweaks| dev_tweaks.prefetch_window());
             let trace_cursor = if let Some(fetched) = fetched.as_ref() {
                 fetched.get_cursor()
+            } else if prefetch_window > 0 && !swap && self.snapshot_reader.is_none() {
+                let targets = exact_key_targets(&delta, self.right_factories.key_factory());
+                // Created under the partner's owner, since creating the cursor
+                // asks for its first blocks.
+                with_read_owner(trace_owner, || {
+                    Box::new(trace.cursor_with_readahead(&targets, prefetch_window))
+                })
             } else {
                 Box::new(trace.cursor())
             };
@@ -2172,6 +2212,113 @@ pub(crate) mod test {
         zset,
     };
     use std::vec;
+
+    /// A native join whose partner trace is in files gives the same output with
+    /// the `prefetch_window` tweak on, at any window, as with it off, and the
+    /// tweak does make the join prefetch the partner's blocks.
+    #[test]
+    fn a_join_over_file_runs_is_unchanged_by_the_prefetch_window() {
+        use crate::{
+            storage::attribution::Component, trace::RunReads, typed_batch::IndexedZSetReader,
+        };
+        use tempfile::tempdir;
+
+        // Many more blocks than the 1 MiB buffer cache holds, so the partner's
+        // blocks are cold when the join seeks them.
+        const KEYS: u64 = 80_000;
+
+        /// One run of the circuit with `window`: the consolidated output of
+        /// every transaction, and the reads of the partner trace.
+        fn run(window: Option<usize>) -> (Vec<(u64, u64, u64, ZWeight)>, RunReads) {
+            let dir = tempdir().expect("temp dir");
+            let mut config = CircuitConfig::with_workers(1).with_storage(Some(
+                crate::circuit::CircuitStorageConfig::for_config(
+                    crate::circuit::StorageConfig {
+                        path: dir.path().to_string_lossy().into_owned(),
+                        cache: crate::circuit::StorageCacheConfig::default(),
+                    },
+                    crate::circuit::StorageOptions {
+                        min_storage_bytes: Some(0),
+                        min_step_storage_bytes: Some(0),
+                        cache_mib: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+            ));
+            config.dev_tweaks.prefetch_window = window;
+            let (mut circuit, (left_input, right_input, output)) =
+                Runtime::init_circuit(config, |circuit| {
+                    let (left, left_input) = circuit.add_input_indexed_zset::<u64, u64>();
+                    let (right, right_input) = circuit.add_input_indexed_zset::<u64, u64>();
+                    let output = left
+                        .join(&right, |key, left, right| Tup2(*key, Tup2(*left, *right)))
+                        .accumulate_output();
+                    Ok((left_input, right_input, output))
+                })
+                .unwrap();
+
+            // The partner is large and loaded first; each later transaction
+            // changes the partner and the driving side.
+            right_input.append(
+                &mut (0..KEYS)
+                    .flat_map(|key| [Tup2(key, Tup2(key * 2, 1)), Tup2(key, Tup2(key * 2 + 1, 1))])
+                    .collect(),
+            );
+            circuit.transaction().unwrap();
+            let before = circuit.run_reads().unwrap();
+
+            let mut collected = Vec::new();
+            for round in 0..4u64 {
+                circuit.start_transaction().unwrap();
+                left_input.append(
+                    &mut (0..40)
+                        .map(|i| Tup2((i * 97 + round * 13) % KEYS, Tup2(round * 100 + i, 1)))
+                        .collect(),
+                );
+                circuit.step().unwrap();
+                right_input.append(&mut vec![
+                    Tup2((round * 31) % KEYS, Tup2(9_000 + round, 1)),
+                    Tup2((round * 17) % KEYS, Tup2((round * 17) % KEYS * 2, -1)),
+                ]);
+                circuit.step().unwrap();
+                circuit.commit_transaction().unwrap();
+                let mut round_output: Vec<_> = output
+                    .concat()
+                    .consolidate()
+                    .iter()
+                    .map(|(Tup2(key, Tup2(left, right)), (), weight)| (key, left, right, weight))
+                    .collect();
+                round_output.sort();
+                collected.extend(round_output);
+            }
+
+            // The partner trace's reads are the `PartnerTrace` owner's.
+            let owner = Component::PartnerTrace.index();
+            let partner_reads = circuit.run_reads().unwrap()[owner].since(before[owner]);
+            circuit.kill().unwrap();
+            (collected, partner_reads)
+        }
+
+        let (without, reads_without) = run(None);
+        assert!(!without.is_empty(), "the test joins nothing");
+        assert_eq!(
+            reads_without.prefetch_blocks, 0,
+            "the tweak is off by default"
+        );
+        assert!(
+            reads_without.key_decodes > 0,
+            "the partner trace must be in files for this test to mean anything"
+        );
+        for window in [1, 2, 8] {
+            let (with, reads) = run(Some(window));
+            assert_eq!(with, without, "window {window}");
+            assert!(
+                reads.prefetch_blocks > 0,
+                "window {window}: the join asked for no block"
+            );
+        }
+    }
 
     #[cfg(feature = "backend-mode")]
     #[test]

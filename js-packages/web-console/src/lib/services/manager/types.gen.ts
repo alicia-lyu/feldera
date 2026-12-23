@@ -1930,6 +1930,15 @@ export type DevTweaks = {
    */
   optimize_input_during_commit?: boolean | null
   /**
+   * Prefetch partner blocks into the buffer cache for join operators and
+   * index scans: the most blocks that one run's cursor has outstanding at
+   * once, per column, while it visits keys that are known ahead of time.
+   * Unset or 0 turns it off. The blocks are read ahead of the cursor with
+   * the same reads, so the cursor finds them in the cache; no row is
+   * copied into memory, unlike `fetch_join`.
+   */
+  prefetch_window?: number | null
+  /**
    * Controls the maximal number of records output by splitter operators
    * (joins, distinct, aggregation, rolling window and group operators) at
    * each step.

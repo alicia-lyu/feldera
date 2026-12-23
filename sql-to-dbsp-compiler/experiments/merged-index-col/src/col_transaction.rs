@@ -134,11 +134,12 @@ impl<C> ColTransaction<C> {
         };
         let mut delta_preparation = capture_started.elapsed();
 
-        let mut session = ScanSession::<Definition>::new(
+        let mut session = ScanSession::<Definition>::with_readahead(
             &published.old,
             &captured.decoded,
             &captured.touched,
             pass,
+            self.views.readahead_window(),
         );
         while let Some(prefix) = session.next_group() {
             for query in queries.iter_mut() {

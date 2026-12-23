@@ -31,7 +31,7 @@ pub use reader::{
     ReaderDefinition, Requests, RowBuilder, SealedReader, StoredReader, ZSetInput, build_deltas,
     capture, route,
 };
-pub use run_merge::{DecodedEntry, RunMerge, Taken};
+pub use run_merge::{DecodedEntry, GroupReadahead, RunMerge, Taken};
 pub use session::{Decoded, Pass, ScanSession, SessionCounts, Undecoded};
 pub use transaction::{
     OwnerExpansions, OwnerReads, Published, SessionReads, SourceSnapshot, TransactionViews,

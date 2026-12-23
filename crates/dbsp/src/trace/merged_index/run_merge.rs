@@ -57,16 +57,19 @@
 //! beyond the group. The next seek moves every run that is behind its target,
 //! the parked ones included.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 use crate::{
     ZWeight,
     dynamic::{DowncastTrait, DynData, Erase},
-    storage::file::PrefixSpec,
+    storage::file::{
+        PrefixSpec,
+        reader::{KeyInterval, ReadaheadTargets},
+    },
     trace::{Batch, BatchReader, Cursor, SpineSnapshot},
 };
 
-use super::MergedIndexBatch;
+use super::{MergedIndexBatch, prefix_successor};
 
 type RunCursor<'a> = <MergedIndexBatch as BatchReader>::Cursor<'a>;
 
@@ -132,6 +135,33 @@ pub struct RunMerge<'a, P = ()> {
     delta_taken: bool,
 }
 
+/// The read-ahead of a scan's run cursors: the groups it will visit, and how
+/// many blocks of each run it keeps outstanding (see
+/// [`BatchReader::cursor_with_readahead`]).
+pub struct GroupReadahead {
+    targets: Arc<ReadaheadTargets<DynData>>,
+    window: usize,
+}
+
+impl GroupReadahead {
+    /// A read-ahead over `groups`, ascending group prefixes of one length, or
+    /// `None` if `window` is 0 or there is no group.
+    pub fn for_groups(groups: &[Vec<u8>], window: usize) -> Option<Self> {
+        if window == 0 || groups.is_empty() {
+            return None;
+        }
+        let key = |bytes: &[u8]| Box::new(bytes.to_vec()).erase_box();
+        let intervals = groups
+            .iter()
+            .map(|group| KeyInterval::prefix(key(group), prefix_successor(group).map(|s| key(&s))))
+            .collect();
+        Some(Self {
+            targets: Arc::new(ReadaheadTargets::new(intervals)),
+            window,
+        })
+    }
+}
+
 impl<'a> RunMerge<'a, ()> {
     /// Opens one cursor per run of `snapshot`, and positions on the smallest
     /// first key. A file run decodes its first key and nothing else.
@@ -159,6 +189,19 @@ impl<'a, P> RunMerge<'a, P> {
         group_prefix: Option<PrefixSpec<DynData>>,
         delta: &'a [DecodedEntry<P>],
     ) -> Self {
+        Self::with_readahead(snapshot, group_prefix, delta, None)
+    }
+
+    /// Like [`with_delta`](Self::with_delta), with each file run's cursor
+    /// reading ahead for `readahead`'s groups. The cursors open inside the
+    /// caller's read-owner scope, so the blocks the read-ahead asks for are
+    /// charged to the owner of the scan.
+    pub fn with_readahead(
+        snapshot: &'a SpineSnapshot<MergedIndexBatch>,
+        group_prefix: Option<PrefixSpec<DynData>>,
+        delta: &'a [DecodedEntry<P>],
+        readahead: Option<GroupReadahead>,
+    ) -> Self {
         debug_assert!(
             delta.windows(2).all(|pair| pair[0].folded < pair[1].folded),
             "the delta's entries must be strictly ascending by folded key"
@@ -166,7 +209,15 @@ impl<'a, P> RunMerge<'a, P> {
         let batches: Vec<&'a MergedIndexBatch> =
             snapshot.batches().iter().map(|run| &**run).collect();
         let mut merge = Self {
-            runs: batches.iter().map(|run| run.cursor()).collect(),
+            runs: batches
+                .iter()
+                .map(|run| match &readahead {
+                    Some(GroupReadahead { targets, window }) => {
+                        run.cursor_with_readahead(targets, *window)
+                    }
+                    None => run.cursor(),
+                })
+                .collect(),
             parked: vec![false; batches.len()],
             batches,
             group_prefix,

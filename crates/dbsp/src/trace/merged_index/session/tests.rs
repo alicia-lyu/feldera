@@ -269,7 +269,19 @@ fn run_session_with<D: MergedIndexDefinition<Payload = u8>>(
     pass: Pass,
     keep: impl Fn(&[u8]) -> bool,
 ) -> Result<(Vec<Visited>, SessionCounts), String> {
-    let mut session = ScanSession::<D>::new(old, dlt, touched, pass);
+    run_session_with_readahead::<D>(old, dlt, touched, pass, keep, 0)
+}
+
+/// [`run_session_with`] with the session's read-ahead window set to `window`.
+fn run_session_with_readahead<D: MergedIndexDefinition<Payload = u8>>(
+    old: &SpineSnapshot<MergedIndexBatch>,
+    dlt: &[DecodedEntry<u8>],
+    touched: &[Vec<u8>],
+    pass: Pass,
+    keep: impl Fn(&[u8]) -> bool,
+    window: usize,
+) -> Result<(Vec<Visited>, SessionCounts), String> {
+    let mut session = ScanSession::<D>::with_readahead(old, dlt, touched, pass, window);
     let mut visited = Vec::new();
     while let Some(group) = session.next_group() {
         let mut seen = Visited {
@@ -922,4 +934,121 @@ fn old_weight_sums_the_runs_without_a_decode_and_decoded_still_works_after_it() 
     assert_eq!(position.old_weight().unwrap(), 3);
     drop(position);
     assert_eq!(session.counts().payload_decodes_old, 2);
+}
+
+// ---- Read-ahead ----
+
+/// The rows of the groups `groups` of [`TWO_LEVELS`]: the A row, and `B_ROWS`
+/// B rows each, in all enough rows for many blocks of a file run.
+fn wide_groups(groups: std::ops::Range<u8>) -> Vec<Row> {
+    const B_ROWS: u8 = 250;
+    groups
+        .flat_map(|a| {
+            std::iter::once(row(a_key(a), a, 1))
+                .chain((0..B_ROWS).map(move |b| row(b_key(a, b), b, 1)))
+        })
+        .collect()
+}
+
+/// Empties the buffer cache of every file run of `old`, so that its next read
+/// reaches the device.
+fn evict_file_runs(old: &SpineSnapshot<MergedIndexBatch>) {
+    use crate::trace::Batch as _;
+    let files = old
+        .batches()
+        .iter()
+        .filter_map(|run| run.file_reader())
+        .map(|file| file.file_id())
+        .collect();
+    crate::Runtime::buffer_cache()
+        .expect("a runtime with storage has a buffer cache")
+        .evict_files(&files);
+}
+
+/// A session reads the same positions, entries and counts, and makes the same
+/// cursor reads, with or without a read-ahead; the read-ahead only asks the
+/// device for the blocks of the touched groups ahead of its cursors. A group
+/// that a run does not hold, and a run outside every touched group, request no
+/// blocks.
+#[test]
+fn a_session_with_read_ahead_reads_what_one_without_reads() {
+    run_in_circuit_with_storage(|| {
+        let runs = vec![
+            (wide_groups(0..60), true),
+            // Holds only some groups: the others are absent from this run.
+            (wide_groups(10..30), true),
+            (vec![row(a_key(21), 9, 1), row(b_key(21, 3), 9, 1)], false),
+        ];
+        let old = snapshot(&runs);
+        let touched: Vec<Vec<u8>> = [3, 4, 20, 21, 22, 40, 59].map(group_of).to_vec();
+
+        for pass in PASSES {
+            let mut results = Vec::new();
+            for window in [0, 1, 4] {
+                evict_file_runs(&old);
+                let (result, reads) = reads_of(|| {
+                    run_session_with_readahead::<TwoLevelsIndex>(
+                        &old,
+                        &[],
+                        &touched,
+                        pass,
+                        of_streams(&[1, 2]),
+                        window,
+                    )
+                    .unwrap()
+                });
+                results.push((window, result, reads));
+            }
+            let (_, plain, plain_reads) = &results[0];
+            assert_eq!(plain_reads.prefetch_blocks, 0, "{pass:?}: window 0 is off");
+            for (window, result, reads) in &results[1..] {
+                assert_eq!(result, plain, "{pass:?}, window {window}");
+                assert!(
+                    reads.prefetch_blocks > 0,
+                    "{pass:?}, window {window}: a cold scan asks for blocks"
+                );
+                // Every cursor read is the same; only the prefetch counters differ.
+                let without_prefetch = RunReads {
+                    prefetch_blocks: 0,
+                    prefetch_waits: 0,
+                    prefetch_wait_ns: 0,
+                    ..*reads
+                };
+                let plain_without_prefetch = RunReads {
+                    prefetch_blocks: 0,
+                    prefetch_waits: 0,
+                    prefetch_wait_ns: 0,
+                    ..*plain_reads
+                };
+                assert_eq!(
+                    without_prefetch, plain_without_prefetch,
+                    "{pass:?}, window {window}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_run_that_holds_none_of_the_touched_groups_requests_no_blocks() {
+    run_in_circuit_with_storage(|| {
+        // The run holds groups 40 to 59; the touched group, 5, is below its
+        // smallest key, so its key range rules the run out before any block.
+        let old = snapshot(&[(wide_groups(40..60), true)]);
+        for pass in PASSES {
+            evict_file_runs(&old);
+            let (_, reads) = reads_of(|| {
+                run_session_with_readahead::<TwoLevelsIndex>(
+                    &old,
+                    &[],
+                    &[group_of(5)],
+                    pass,
+                    of_streams(&[1, 2]),
+                    4,
+                )
+                .unwrap()
+            });
+            assert_eq!(reads.prefetch_blocks, 0, "{pass:?}");
+        }
+    });
 }

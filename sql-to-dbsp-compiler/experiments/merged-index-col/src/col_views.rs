@@ -304,6 +304,12 @@ impl ColViews {
         self.transaction.views().enable_contract_check();
     }
 
+    /// Sets the window of the scan's read-ahead, in blocks per run and column, for every clone of
+    /// this state; 0, the default, turns it off (see `ScanSession::with_readahead`).
+    pub fn set_readahead_window(&self, window: usize) {
+        self.transaction.views().set_readahead_window(window);
+    }
+
     pub fn publish(&self, old: SourceSnapshot, dlt: Arc<MergedIndexBatch>) -> Result<(), String> {
         self.transaction.views().publish(old, dlt)
     }

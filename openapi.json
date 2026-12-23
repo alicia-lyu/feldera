@@ -10586,6 +10586,13 @@
             "default": null,
             "nullable": true
           },
+          "prefetch_window": {
+            "type": "integer",
+            "description": "Prefetch partner blocks into the buffer cache for join operators and\nindex scans: the most blocks that one run's cursor has outstanding at\nonce, per column, while it visits keys that are known ahead of time.\nUnset or 0 turns it off. The blocks are read ahead of the cursor with\nthe same reads, so the cursor finds them in the cache; no row is\ncopied into memory, unlike `fetch_join`.",
+            "default": null,
+            "nullable": true,
+            "minimum": 0
+          },
           "splitter_chunk_size_records": {
             "type": "integer",
             "format": "int64",

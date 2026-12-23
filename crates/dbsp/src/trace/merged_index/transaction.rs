@@ -22,7 +22,7 @@ use std::{
     ops::AddAssign,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -208,6 +208,7 @@ pub struct TransactionViews<C> {
     name: &'static str,
     published: Arc<Mutex<Option<Arc<Published<C>>>>>,
     check_contract: Arc<AtomicBool>,
+    readahead_window: Arc<AtomicUsize>,
 }
 
 impl<C> Clone for TransactionViews<C> {
@@ -216,6 +217,7 @@ impl<C> Clone for TransactionViews<C> {
             name: self.name,
             published: Arc::clone(&self.published),
             check_contract: Arc::clone(&self.check_contract),
+            readahead_window: Arc::clone(&self.readahead_window),
         }
     }
 }
@@ -228,7 +230,22 @@ impl<C> TransactionViews<C> {
             name,
             published: Arc::default(),
             check_contract: Arc::default(),
+            readahead_window: Arc::default(),
         }
+    }
+
+    /// Sets the window of the scan's read-ahead, in blocks per run and column
+    /// (all clones share the setting); 0, the default, turns it off. The scan
+    /// asks the device ahead of its cursors for the blocks of the touched
+    /// groups.
+    pub fn set_readahead_window(&self, window: usize) {
+        self.readahead_window.store(window, Ordering::Relaxed);
+    }
+
+    /// The window of the scan's read-ahead; see
+    /// [`set_readahead_window`](Self::set_readahead_window).
+    pub fn readahead_window(&self) -> usize {
+        self.readahead_window.load(Ordering::Relaxed)
     }
 
     /// Makes every partner read check its contract (all clones share the
