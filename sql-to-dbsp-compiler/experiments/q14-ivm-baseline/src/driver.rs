@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use crate::data::{Change, Reference};
 use crate::pipeline::{Pipeline, Timings};
 use crate::views;
-use crate::workload::{self, BaseFiles, Refresh};
+use crate::workload::{self, BaseFiles, OrderRefresh, Refresh};
 
 const USAGE: &str = "usage: q14-ivm-baseline \
     [--region FILE --nation FILE --supplier FILE --part FILE --partsupp FILE --orders FILE \
@@ -417,7 +417,7 @@ pub struct RefreshSummary {
 #[derive(Clone, Debug)]
 pub struct RefreshReport {
     pub summary: RefreshSummary,
-    /// Finding RF2's orders and line items in the base circuit's tables; zero for RF1.
+    /// Finding RF2's orders and line items in the base circuit's tables; zero without RF2.
     pub discovery: Duration,
     pub timings: Timings,
     /// The refresh's wall time: discovery and every phase, but no
@@ -818,10 +818,11 @@ fn run_refreshes(
         let pressure_before = pipeline.memory_pressure();
         let jobs_before = pipeline.runtime().compaction_job_stats();
         let reads_before = read_snapshot();
-        // RF2's discovery is the lookup of its orders and line items; RF1 has none.
-        let ((orders, lines), insert, discovery) = match refresh {
-            Refresh::Rf1(orders, lines) => ((orders, lines), true, Duration::ZERO),
-            Refresh::Rf2(order_keys) => {
+        // Only RF2 has a discovery, the lookup of its orders and line items.
+        let ((orders, lines), insert, discovery) = match refresh.orders {
+            None => Default::default(),
+            Some(OrderRefresh::Rf1(orders, lines)) => ((orders, lines), true, Duration::ZERO),
+            Some(OrderRefresh::Rf2(order_keys)) => {
                 let started = Instant::now();
                 let rows = pipeline.orders_and_lines(&order_keys)?;
                 (rows, false, started.elapsed())
@@ -830,7 +831,7 @@ fn run_refreshes(
         let change = Change {
             orders: orders.into_iter().map(|order| (order, insert)).collect(),
             lines: lines.into_iter().map(|line| (line, insert)).collect(),
-            ..Change::default()
+            ..refresh.upserts.into_change()
         };
         let rows = change.len();
         // The reference's upkeep is verification, outside the timers.
@@ -1116,6 +1117,67 @@ mod tests {
             .iter()
             .map(|report| report.summary.clone())
             .collect()
+    }
+
+    /// Upserts reach every view that reads their table, in RF1's transaction, in RF2's,
+    /// and alone. The run is verified, so each view's rows are the reference's.
+    #[test]
+    fn upserts_change_the_views_of_their_tables() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        let mut config = small_run(path);
+        // Part 1 gets a new name and type; its supply a new quantity and cost.
+        write(path, "parts.1", "1|new|m|b|Z|1|SM BOX|1.00|x|\n");
+        write(path, "partsupps.1", "1|10|6|2.00|x|\n");
+        // The supplier of parts 1 and 2 gets a complaint, which empties V16.
+        write(
+            path,
+            "suppliers.1",
+            "10|n|a|1|p|1.00|Customer Complaints|\n",
+        );
+        write(path, "parts.2", "1|newer|m|b|Y|1|SM BOX|1.00|x|\n");
+        config.refresh_list = Some(write(
+            path,
+            "list.json",
+            r#"[{"rf1_orders": "orders.tbl.u1", "rf1_lines": "lineitem.tbl.u1",
+                 "parts": "parts.1", "partsupps": "partsupps.1"},
+                {"rf2": "delete.1", "suppliers": "suppliers.1"},
+                {"parts": "parts.2"}]"#,
+        ));
+        let reports = run(&config)?;
+        let phases: Vec<_> = reports.iter().map(|r| r.summary.phase).collect();
+        assert_eq!(phases, ["rf1", "rf2", "update"]);
+        let rows: Vec<_> = reports.iter().map(|r| r.summary.rows).collect();
+        assert_eq!(rows, [4 + 2, 7 + 1, 1]);
+        assert_eq!(reports[2].discovery, Duration::ZERO);
+        let deleted = |refresh: usize, view: View| {
+            let change = reports[refresh].summary.views.get(view.name());
+            change.map(|change| change.deleted)
+        };
+        for (refresh, view, expected) in [
+            (0, View::V2, 1),
+            (0, View::V9, 3),
+            (0, View::V14, 3),
+            (0, View::V16, 1),
+            (0, View::V20, 1),
+            // Both supplies of the supplier change in V2 and leave V16's groups; V20 does
+            // not read Supplier.
+            (1, View::V2, 2),
+            (1, View::V16, 2),
+            (1, View::V20, 0),
+            (2, View::V2, 1),
+            (2, View::V16, 0),
+            (2, View::V20, 1),
+        ] {
+            let expected = view.is_built().then_some(expected);
+            assert_eq!(
+                deleted(refresh, view),
+                expected,
+                "{refresh} {}",
+                view.name()
+            );
+        }
+        Ok(())
     }
 
     /// The changes `(inserted, deleted, rows)` of V14, V17 and V19, without a view

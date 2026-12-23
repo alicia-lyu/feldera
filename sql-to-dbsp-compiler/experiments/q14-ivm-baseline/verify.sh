@@ -112,6 +112,8 @@ run_check view-check-scripts python3 -m unittest discover -s "${experiment_dir}/
   -p 'test_trace_inventory.py'
 run_check view-check-sizes python3 -m unittest discover -s "${experiment_dir}/../col-ivm" \
   -p 'test_image_space.py'
+run_check update-tables-tests python3 -m unittest discover -s "${experiment_dir}" \
+  -p 'test_update_tables.py'
 run_check measure-syntax python3 -m py_compile "${experiment_dir}/measure.py"
 run_check measure-tests python3 -m unittest discover -s "${experiment_dir}" -p 'test_measure.py'
 run_check inventory-json python3 -m json.tool "${experiment_dir}/expected_traces.json"
