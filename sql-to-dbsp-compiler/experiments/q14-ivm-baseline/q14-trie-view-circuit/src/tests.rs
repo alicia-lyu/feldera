@@ -827,9 +827,9 @@ fn clusters_with_enclosing_regions(graph_json: &str) -> Vec<(String, Vec<String>
     found
 }
 
-/// Each stored `W` is the only integral of its stream: V16's antijoin and V2's join reuse
-/// one, and V9's first join the other, through DBSP's trace cache instead of building
-/// more. The trie pipeline keeps no trace.
+/// Each stored `W` is the only integral of its stream: `shared_pipeline_output` builds it.
+/// V16's and V2's joins read the first, and V9's joins one each: the pipeline's output by
+/// order, and that joined with Orders, by supplier. The trie pipeline keeps no trace.
 #[test]
 fn the_graph_holds_one_trace_of_each_w_and_none_in_the_trie_pipeline() {
     let state = MipViews::new(ViewSet::ALL);
@@ -854,25 +854,22 @@ fn the_graph_holds_one_trace_of_each_w_and_none_in_the_trie_pipeline() {
             .count()
     };
     assert_eq!(within(TRIE_PIPELINE_REGION), 0, "{traces:#?}");
-    assert_eq!(within(STORED_W_REGION), 2, "{traces:#?}");
-    // The antijoin's own two are the suppliers with complaints: their distinct
-    // keys, and the join's trace of those.
-    assert_eq!(within("antijoin"), 2, "{traces:#?}");
-    let named = |name: &str, enclosing: &[&str]| {
+    assert_eq!(within(STORED_W_REGION), 3, "{traces:#?}");
+    let within_root = |wanted: &str| {
         traces
             .iter()
-            .filter(|(trace, regions)| trace == name && *regions == enclosing)
+            .filter(|(name, enclosing)| name == wanted && *enclosing == ["root"])
             .count()
     };
-    // The joins have three of their own: Supplier's, which V2 and V9 share; Orders'; and
-    // that of V9's lines with their orders, by supplier. Nation and Region are plain
-    // integrals, since a change of theirs never comes, and V2 and V9 share Nation's.
-    assert_eq!(
-        named("shard_accumulate_trace", &["root", "join"]),
-        3,
-        "{traces:#?}"
-    );
-    assert_eq!(named("integrate", &["root"]), 2, "{traces:#?}");
+    // The partners' own traces: the complaining suppliers' keys for V16; Supplier, which V2
+    // and V9 share; and Orders for V9. Nation and Region are plain integrals, since a
+    // change of theirs never comes, and V2 and V9 share Nation's.
+    assert_eq!(within_root("accumulate_trace"), 1, "{traces:#?}");
+    assert_eq!(within_root("shard_accumulate_trace"), 2, "{traces:#?}");
+    assert_eq!(within_root("integrate"), 2, "{traces:#?}");
+    // One delayed trace of each stored `W` serves its partners' changes; the other two
+    // belong to V16's distincts, of the suppliers' keys and of the counted pairs.
+    assert_eq!(graph.matches("AccumulateDelayTrace").count(), 5);
 }
 
 /// One random state of small tables: 3 orders, each absent or of one of 2 dates; 2

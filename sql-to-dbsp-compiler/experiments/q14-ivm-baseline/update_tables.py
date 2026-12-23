@@ -7,8 +7,9 @@ existing rows of the three other tables, for the driver to run in the refresh's 
 The refresh's own files are copied unchanged, and the base tables are too, so existing images fit.
 
 Each refresh updates a sample of each table's rows, uniform and without repeats. The sizes are
-``--partsupp-rows``, ``--part-rows`` and ``--supplier-rows``; by default 0.1% of each table at
-scale factor 1, RF1's share of Orders. No key changes, and no row is inserted or deleted.
+``--partsupp-rows``, ``--part-rows`` and ``--supplier-rows``. TPC-H defines no refresh of these
+tables, so the defaults mirror RF1's share of Orders (1,500 of 1,500,000 at scale factor 1): 0.1%
+of each table at that scale. No key changes, and no row is inserted or deleted.
 
 - Partsupp: ``ps_availqty`` and ``ps_supplycost``, drawn from dbgen's ranges.
 - Part: ``p_name``, ``p_mfgr`` with ``p_brand`` (dbgen derives one from the other), ``p_type``,

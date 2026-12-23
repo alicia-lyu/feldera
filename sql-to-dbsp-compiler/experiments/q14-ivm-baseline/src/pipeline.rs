@@ -1,4 +1,4 @@
-//! The two chained circuits in one runtime, as in the Q3 harness's `Pipeline`.
+//! The two chained circuits in one runtime, as in the Q3 experiment's `Pipeline`.
 //!
 //! A transaction runs first on `base`, which holds the base relations in
 //! primary-key input maps, and commits. Its net delta then goes to the view
@@ -15,7 +15,7 @@
 //! A pipeline can be checkpointed into an image and reopened from it, the
 //! merged index included (`write_checkpoint`, `reopen`), and can evict the
 //! base tables' blocks from the buffer cache after each base transaction
-//! (`set_evict_base`), as the Q3 harness does.
+//! (`set_evict_base`), as the Q3 experiment does.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -186,7 +186,7 @@ pub struct Timings {
     /// Folding the net delta into `Dlt` and appending it, with the snapshot
     /// `Old` (reconstructed mode). Base maintenance: the index is base storage.
     pub index: Duration,
-    /// Reading the net delta, the same in both modes. Harness overhead: one
+    /// Reading the net delta, the same in both modes. The driver's overhead: one
     /// DBSP circuit would pass it as an in-memory stream.
     pub forward: Duration,
     /// Preparing the view circuit's transaction delta. Native: converting the
@@ -409,8 +409,9 @@ impl Pipeline {
         self.index_views.enable_contract_check();
     }
 
-    /// How the scan session passes untouched groups (reconstructed mode).
-    #[cfg(feature = "merged-index")]
+    /// How the scan session passes untouched groups (reconstructed mode). Every run seeks;
+    /// stepping is the tests' reference (Q3 decision of 2026-12-03).
+    #[cfg(all(test, feature = "merged-index"))]
     pub fn set_session_pass(&mut self, pass: Pass) {
         self.session_pass = pass;
     }
@@ -422,19 +423,23 @@ impl Pipeline {
     /// steps; the reconstructed one takes all of it, which one collection
     /// prepared, in the first, and nothing in the rest.
     ///
-    /// Refuses a change of Nation or Region once they, a supply or a line item have
-    /// been loaded, before either circuit sees it, and in both modes, so that their
+    /// Refuses a change of Nation or Region once they, an order, a supply or a line item
+    /// have been loaded, before either circuit sees it, and in both modes, so that their
     /// transcripts stay comparable.
     pub fn transact(&mut self, change: Change, stepped: bool) -> Result<Committed> {
         let changes_unchanging_tables = !change.nations.is_empty() || !change.regions.is_empty();
         if changes_unchanging_tables && !self.unchanging_tables_open {
             bail!(
-                "Nation or Region changed after Nation, Region, a supply or a line item had been \
-                 loaded: they are assumed unchanging, and V2 and V9 keep no integral to answer a \
+                "Nation or Region changed after Nation, Region, an order, a supply or a line item \
+                 had been loaded: they are assumed unchanging, and V2 and V9 keep no integral to answer a \
                  change to them"
             );
         }
-        if changes_unchanging_tables || !change.partsupps.is_empty() || !change.lines.is_empty() {
+        if changes_unchanging_tables
+            || !change.orders.is_empty()
+            || !change.partsupps.is_empty()
+            || !change.lines.is_empty()
+        {
             self.unchanging_tables_open = false;
         }
         let mut timings = Timings::default();

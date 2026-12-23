@@ -132,7 +132,7 @@ fn rows<T>(path: &Path, parse: impl Fn(&str) -> Result<T>) -> Result<Vec<T>> {
 }
 
 /// One item of a refresh list, a JSON array in execution order. RF1 and RF2 have
-/// the format of the Q3 harness's lists, so that one `prepare_inputs.py` output
+/// the format of the Q3 experiment's lists, so that one `prepare_inputs.py` output
 /// serves both; a Q3 list that cuts refreshes into transactions is refused. The
 /// files of the other tables have dbgen's formats.
 #[derive(Debug, Deserialize)]

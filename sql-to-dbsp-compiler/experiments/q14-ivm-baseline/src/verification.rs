@@ -957,7 +957,7 @@ fn orders_and_lines_finds_the_rows_of_the_keys_that_exist() -> Result<()> {
     Ok(())
 }
 
-/// Nation and Region load in the first transactions, before any supply or line item.
+/// Nation and Region load in the first transactions, before any order, supply or line item.
 /// A later change of either is refused before a circuit sees it, so the pipeline goes
 /// on as if nothing had been asked.
 #[test]
@@ -965,6 +965,10 @@ fn nation_and_region_are_refused_after_the_load() -> Result<()> {
     let unchanging = || Change {
         regions: regions(),
         nations: nations(),
+        ..Change::default()
+    };
+    let placed_order = || Change {
+        orders: inserted([order(100, 1)]),
         ..Change::default()
     };
     let supply = || Change {
@@ -979,7 +983,7 @@ fn nation_and_region_are_refused_after_the_load() -> Result<()> {
         let error = pipeline.transact(change, false).err().unwrap().to_string();
         assert!(error.contains("assumed unchanging"), "{error}");
     };
-    for first in [unchanging(), supply(), shipment()] {
+    for first in [unchanging(), placed_order(), supply(), shipment()] {
         let mut pipeline = Pipeline::new(config())?;
         // Other tables leave them open.
         let parts = Change {

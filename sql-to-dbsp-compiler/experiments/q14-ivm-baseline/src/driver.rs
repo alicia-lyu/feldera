@@ -27,7 +27,7 @@ use dbsp::circuit::{
     CircuitConfig, CircuitStorageConfig, StorageCacheConfig, StorageConfig, StorageOptions,
 };
 use dbsp::storage::attribution::{read_snapshot, Component, ReadSnapshot, ReadThread};
-use dbsp::trace::merged_index::{Pass, SessionReads};
+use dbsp::trace::merged_index::SessionReads;
 use feldera_types::checkpoint::CheckpointMetadata;
 use feldera_types::config::MemoryModel;
 use serde::{Deserialize, Serialize};
@@ -43,8 +43,8 @@ const USAGE: &str = "usage: q14-ivm-baseline \
      --lineitem FILE | \
      --from-image DIR] \
     [--refresh-list FILE | --write-image DIR] [--batch ROWS] [--storage-path DIR] \
-    [--cache-bytes BYTES] [--memory-target-bytes BYTES] [--session-pass seek|step] \
-    [--memory-model rss|budgets] [--memtable-mib MIB] \
+    [--cache-bytes BYTES] [--memory-target-bytes BYTES] \
+    [--memory-model rss|budgets] [--memtable-mib MIB] [--compaction-jobs JOBS] \
     [--front-code-byte-keys] [--elide-value-headers] [--report FILE] [--no-verify]";
 
 /// The flags that name the base files, which go together.
@@ -78,8 +78,9 @@ pub struct Config {
     pub memory_model: MemoryModel,
     /// The memtables' budget in MiB, which `Budgets` needs and `Rss` refuses.
     pub memtable_mib: Option<usize>,
-    /// How the scan session passes untouched groups; native mode ignores it.
-    pub session_pass: Pass,
+    /// The most merges open at once under `Budgets`, which alone has the pool;
+    /// `None` for DBSP's default.
+    pub compaction_jobs: Option<usize>,
     /// Prefix truncation of the storage files' byte keys.
     pub front_code_byte_keys: bool,
     /// Elision of the storage files' value headers.
@@ -109,7 +110,7 @@ impl Config {
             memory_target_bytes: None,
             memory_model: MemoryModel::Rss,
             memtable_mib: None,
-            session_pass: Pass::Seek,
+            compaction_jobs: None,
             front_code_byte_keys: false,
             elide_value_headers: false,
             write_image: None,
@@ -174,12 +175,8 @@ impl Config {
                 }
             }
             "--memtable-mib" => self.memtable_mib = Some(value.parse().context("--memtable-mib")?),
-            "--session-pass" => {
-                self.session_pass = match value.as_str() {
-                    "seek" => Pass::Seek,
-                    "step" => Pass::Step,
-                    _ => bail!("--session-pass is seek or step, not {value}"),
-                }
+            "--compaction-jobs" => {
+                self.compaction_jobs = Some(value.parse().context("--compaction-jobs")?)
             }
             _ => bail!("unknown flag {flag}\n{USAGE}"),
         }
@@ -245,6 +242,12 @@ impl Config {
     /// The arms are `stock` (`rss`, no memtable) and `budgets` (Q3 decision of
     /// 2026-12-03), so a memtable goes with `budgets` and with nothing else.
     fn check_memory_model(&self, file_backed: bool) -> Result<()> {
+        if self.compaction_jobs.is_some() && self.memory_model != MemoryModel::Budgets {
+            bail!("--compaction-jobs needs --memory-model budgets, which has the pool");
+        }
+        if self.compaction_jobs == Some(0) {
+            bail!("--compaction-jobs must be positive: a pool of no permits starts no merge");
+        }
         match (self.memory_model, self.memtable_mib) {
             (MemoryModel::Rss, None) => Ok(()),
             (MemoryModel::Rss, Some(_)) => {
@@ -281,6 +284,7 @@ impl Config {
                 compression: feldera_types::config::StorageCompression::None,
                 memory_model: self.memory_model,
                 memtable_mib: self.memtable_mib,
+                compaction_jobs: self.compaction_jobs,
                 ..StorageOptions::default()
             };
             let storage = StorageConfig {
@@ -338,7 +342,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 7;
+    const FORMAT: u32 = 9;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -685,9 +689,7 @@ pub fn run(config: &Config) -> Result<Vec<RefreshReport>> {
                 "memory_model": config.memory_model,
                 "memtable_mib": config.memtable_mib,
                 "compaction_jobs": (config.memory_model == MemoryModel::Budgets)
-                    .then_some(DEFAULT_COMPACTION_JOBS),
-                "session_pass": cfg!(feature = "merged-index")
-                    .then(|| format!("{:?}", config.session_pass).to_lowercase()),
+                    .then(|| config.compaction_jobs.unwrap_or(DEFAULT_COMPACTION_JOBS)),
                 "front_code_byte_keys": config.front_code_byte_keys,
                 "elide_value_headers": config.elide_value_headers,
                 "index_prefix_filter": cfg!(feature = "merged-index").then_some(true),
@@ -730,7 +732,6 @@ fn load(
     storage: Option<&Path>,
 ) -> Result<LoadRecord> {
     #[cfg(feature = "merged-index")]
-    pipeline.set_session_pass(config.session_pass);
     if config.verify {
         pipeline.enable_contract_check();
     }
@@ -796,7 +797,6 @@ fn reopen(config: &Config, directory: &Path) -> Result<(Pipeline, ImageManifest,
     let mut pipeline =
         Pipeline::reopen(config.circuit_config(Some(&storage))?, &manifest.checkpoint)?;
     #[cfg(feature = "merged-index")]
-    pipeline.set_session_pass(config.session_pass);
     // A reopened pipeline's outputs are empty until a transaction runs.
     pipeline.transact(Change::default(), false)?;
     if !pipeline.view_delta()?.is_empty() {
@@ -939,7 +939,7 @@ mod tests {
     fn the_command_line_takes_the_files_and_checks_the_numbers() -> Result<()> {
         let config = Config::from_args(arguments(&format!(
             "{REQUIRED} --batch 5 --storage-path s --cache-bytes 2097152 \
-             --memory-target-bytes 7 --session-pass step --report out.json --no-verify \
+             --memory-target-bytes 7 --report out.json --no-verify \
              --front-code-byte-keys --elide-value-headers"
         )))?;
         assert_eq!(
@@ -949,7 +949,6 @@ mod tests {
         assert_eq!(config.batch, 5);
         assert_eq!(config.cache_bytes, Some(2 * MIB));
         assert_eq!(config.memory_target_bytes, Some(7));
-        assert_eq!(config.session_pass, Pass::Step);
         assert_eq!(config.report.as_deref(), Some(Path::new("out.json")));
         assert!(config.front_code_byte_keys && config.elide_value_headers);
         assert!(!config.verify);
@@ -963,7 +962,6 @@ mod tests {
             &format!("{REQUIRED} --storage-path s --cache-bytes 1000"),
             &format!("{REQUIRED} --cache-bytes 2097152"),
             &format!("{REQUIRED} --memory-target-bytes 0"),
-            &format!("{REQUIRED} --session-pass skip"),
             &format!("{REQUIRED} --workers 2"),
         ] {
             assert!(Config::from_args(arguments(bad)).is_err(), "{bad}");
@@ -980,17 +978,20 @@ mod tests {
         );
         let refresh = "--from-image i --refresh-list r --no-verify";
         let budgets = Config::from_args(arguments(&format!(
-            "{refresh} --memory-model budgets --memtable-mib 64"
+            "{refresh} --memory-model budgets --memtable-mib 64 --compaction-jobs 3"
         )))?;
         assert_eq!(
             (budgets.memory_model, budgets.memtable_mib),
             (MemoryModel::Budgets, Some(64))
         );
+        assert_eq!(budgets.compaction_jobs, Some(3));
         for bad in [
             format!("{refresh} --memory-model stock"),
             format!("{refresh} --memory-model budgets"),
             format!("{refresh} --memory-model budgets --memtable-mib 0"),
             format!("{refresh} --memtable-mib 64"),
+            format!("{refresh} --compaction-jobs 2"),
+            format!("{refresh} --memory-model budgets --memtable-mib 64 --compaction-jobs 0"),
             format!("{REQUIRED} --memory-model budgets --memtable-mib 64"),
             format!("{BASE} --write-image i --memory-model budgets --memtable-mib 64"),
         ] {
@@ -1103,7 +1104,7 @@ mod tests {
             memory_target_bytes: None,
             memory_model: MemoryModel::Rss,
             memtable_mib: None,
-            session_pass: Pass::Seek,
+            compaction_jobs: None,
             front_code_byte_keys: true,
             elide_value_headers: true,
             write_image: None,
@@ -1391,6 +1392,7 @@ mod tests {
         let budgets = Config {
             memory_model: MemoryModel::Budgets,
             memtable_mib: Some(1),
+            compaction_jobs: Some(1),
             storage_path: Some(path.join("budgets-storage")),
             report: Some(path.join("budgets.json")),
             ..stock
@@ -1401,6 +1403,7 @@ mod tests {
         let written: Value = serde_json::from_slice(&std::fs::read(path.join("budgets.json"))?)?;
         assert_eq!(written["configuration"]["memory_model"], "budgets");
         assert_eq!(written["configuration"]["memtable_mib"], 1);
+        assert_eq!(written["configuration"]["compaction_jobs"], 1);
 
         let reopened = run(&Config {
             base: None,

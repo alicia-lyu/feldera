@@ -1,8 +1,8 @@
 //! The MI_P merged index beside the circuits: its owner thread, and the
 //! folding of a net delta into the index's `Dlt`.
 //!
-//! The thread follows the Q3 harness's `ManualIndex`, reduced to what the
-//! harness needs (a snapshot, an append, whether background merges are idle,
+//! The thread follows the Q3 experiment's `ManualIndex`, reduced to what the
+//! experiment needs (a snapshot, an append, whether background merges are idle,
 //! and saving into and restoring from an image's checkpoint): no compaction
 //! request. The index's files always carry a prefix filter over the part group,
 //! the setting decided for Q3 on 2026-12-03, so there is no arm without it.

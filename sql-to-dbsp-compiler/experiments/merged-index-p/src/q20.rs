@@ -1,10 +1,11 @@
 //! Q20's view over MI_P: `V20 = Partsupp ⋈ Part` on `partkey`.
 //!
-//! Every predicate of Q20 uses a substitution parameter (the prefix of
-//! `p_name`, the year of `l_shipdate` in the subquery that sums quantities, and
-//! the nation), so all of them go to the residual query with the tables that
-//! only they need, and the view has none. It keeps `p_name` and `ps_availqty`,
-//! which the residual query tests.
+//! Three predicates of Q20 use a substitution parameter: the prefix of `p_name`,
+//! the year of `l_shipdate` in the subquery that sums quantities, and the nation.
+//! The correlated `ps_availqty > 0.5 * SUM(...)` uses none, but it is a term over
+//! an intermediate result, the sum of the lines of that year. All of them go to
+//! the residual query with the tables that only they need, so the view has no
+//! predicate. It keeps `p_name` and `ps_availqty`, which the residual query tests.
 //!
 //! V20 is V14 with Partsupp in the place of Lineitem. It reads the shared `P⁺`
 //! for the rows of `ΔPS` ([`SuppliesDriving`](crate::mip_deltas::SuppliesDriving))
