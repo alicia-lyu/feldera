@@ -30,8 +30,8 @@ use merged_index_col::{
 
 use super::{
     view, NationVector, OffTrieDeltas, PartVector, RegionVector, SupplierVector, TrieInputs, Tup12,
-    ViewTuple, ViewTuple10, ViewTuple12, ViewTuple13, ViewTuple18, ViewTuple22, ViewTuple4,
-    ViewTuple5, ViewTuple7, ViewTuple8, STORED_W_REGION, TRIE_PIPELINE_REGION,
+    ViewTuple, ViewTuple10, ViewTuple12, ViewTuple13, ViewTuple18, ViewTuple21, ViewTuple22,
+    ViewTuple4, ViewTuple5, ViewTuple7, ViewTuple8, STORED_W_REGION, TRIE_PIPELINE_REGION,
 };
 
 type Row = (Key, Payload, i64);
@@ -206,6 +206,28 @@ fn supplied(
         key,
         Payload::LineitemByCustkeyOrderkeyLinenumber(LineitemByCustkeyOrderkeyLinenumberPayload {
             l_suppkey: suppkey,
+            ..payload
+        }),
+        weight,
+    )
+}
+
+/// A supplier's name in the tests: it follows its key and its nation, so a change of nation is
+/// also a change of name.
+fn supplier_name(suppkey: i64, nationkey: i64) -> SqlString {
+    SqlString::from(format!("S{suppkey}-N{nationkey}"))
+}
+
+/// An order with a status of `V21`'s tests: `order`, with `o_orderstatus`.
+fn statused(custkey: i64, orderkey: i64, status: &str, weight: i64) -> Row {
+    let (key, payload, weight) = order(custkey, orderkey, 5, weight);
+    let Payload::OrdersByCustkeyOrderkey(payload) = payload else {
+        unreachable!("`order` builds an order")
+    };
+    (
+        key,
+        Payload::OrdersByCustkeyOrderkey(OrdersByCustkeyOrderkeyPayload {
+            o_orderstatus: status.into(),
             ..payload
         }),
         weight,
@@ -738,6 +760,72 @@ impl Model {
         result
     }
 
+    /// `V21`: each late line of a fulfilled order, with its supplier's name and nation, if its
+    /// order has a line of another supplier and none of them is late. A late line is an odd line
+    /// number (see `line`). A line whose supplier or whose supplier's nation is unknown has no row.
+    fn view21(&self) -> BTreeMap<ViewTuple21, i64> {
+        let mut result: BTreeMap<ViewTuple21, i64> = BTreeMap::new();
+        for ((key, payload), order_weight) in &self.index {
+            let (
+                Key::OrdersByCustkeyOrderkey(order),
+                Payload::OrdersByCustkeyOrderkey(order_payload),
+            ) = (key, payload)
+            else {
+                continue;
+            };
+            if order_payload.o_orderstatus.str() != "F" {
+                continue;
+            }
+            // The order's lines: `(linenumber, suppkey, late, weight)`.
+            let lines: Vec<(i32, i64, bool, i64)> = self
+                .index
+                .iter()
+                .filter_map(|((key, payload), weight)| match (key, payload) {
+                    (
+                        Key::LineitemByCustkeyOrderkeyLinenumber(k),
+                        Payload::LineitemByCustkeyOrderkeyLinenumber(p),
+                    ) if (k.custkey, k.orderkey) == (order.custkey, order.orderkey) => Some((
+                        k.linenumber,
+                        p.l_suppkey,
+                        p.l_commitdate < p.l_receiptdate,
+                        *weight,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            for &(linenumber, suppkey, late, line_weight) in &lines {
+                let others = lines.iter().filter(|(_, other, ..)| *other != suppkey);
+                let (n_other, late_other) = others.fold((0, 0), |(n, late_count), (_, _, l, w)| {
+                    (n + w, late_count + i64::from(*l) * w)
+                });
+                if !late || n_other <= 0 || late_other != 0 {
+                    continue;
+                }
+                for ((supplier, nationkey), supplier_weight) in &self.suppliers {
+                    if *supplier != suppkey {
+                        continue;
+                    }
+                    for ((nation, name, _), nation_weight) in &self.nations {
+                        if nation == nationkey {
+                            *result
+                                .entry(Tup5::new(
+                                    order.custkey,
+                                    order.orderkey,
+                                    linenumber,
+                                    supplier_name(suppkey, *nationkey),
+                                    SqlString::from(*name),
+                                ))
+                                .or_default() +=
+                                order_weight * line_weight * supplier_weight * nation_weight;
+                        }
+                    }
+                }
+            }
+        }
+        result.retain(|_, weight| *weight != 0);
+        result
+    }
+
     /// `V13 = C ⟕ O`: each customer entry with each order entry that names it, as `(custkey,
     /// orderkey, comment)`, or with `NULL`s if no order does. An order whose customer is missing
     /// names nobody.
@@ -869,7 +957,13 @@ fn off_trie_deltas(changes: &OffTrie) -> OffTrieDeltas {
                 .suppliers
                 .iter()
                 .map(|(suppkey, nationkey, weight)| {
-                    Tup2(Tup2(Tup1(*suppkey), Tup1(*nationkey)), *weight)
+                    Tup2(
+                        Tup2(
+                            Tup1(*suppkey),
+                            Tup2(*nationkey, supplier_name(*suppkey, *nationkey)),
+                        ),
+                        *weight,
+                    )
                 })
                 .collect(),
         ),
@@ -933,6 +1027,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             output8,
             output22,
             output13,
+            output21,
         ),
     ): (
         _,
@@ -948,6 +1043,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             OutputHandle<OrdZSet<ViewTuple8>>,
             OutputHandle<OrdZSet<ViewTuple22>>,
             OutputHandle<OrdZSet<ViewTuple13>>,
+            OutputHandle<OrdZSet<ViewTuple21>>,
         ),
     ) = Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
         let (inputs, views) = view(circuit, build_state.clone());
@@ -963,6 +1059,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             views.v8.expect("the tests build every view").output(),
             views.v22.expect("the tests build every view").output(),
             views.v13.expect("the tests build every view").output(),
+            views.v21.expect("the tests build every view").output(),
         ))
     })
     .unwrap();
@@ -986,6 +1083,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             before8,
             before22,
             before13,
+            before21,
         ) = (
             model.view(),
             model.view12(),
@@ -997,10 +1095,23 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             model.view8(),
             model.view22(),
             model.view13(),
+            model.view21(),
         );
         model.apply(&rows);
         model.apply_off_trie(&off_trie);
-        let (after, after12, after4, after10, after5, after18, after7, after8, after22, after13) = (
+        let (
+            after,
+            after12,
+            after4,
+            after10,
+            after5,
+            after18,
+            after7,
+            after8,
+            after22,
+            after13,
+            after21,
+        ) = (
             model.view(),
             model.view12(),
             model.view4(),
@@ -1011,6 +1122,7 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             model.view8(),
             model.view22(),
             model.view13(),
+            model.view21(),
         );
 
         let old = SpineSnapshot::with_batches(&factories, runs.clone());
@@ -1071,6 +1183,11 @@ fn check_with_off_trie(transactions: Vec<Transaction>) {
             rows_of(&output13.consolidate()),
             difference(&before13, &after13),
             "transaction {number}: V13"
+        );
+        assert_eq!(
+            rows_of(&output21.consolidate()),
+            difference(&before21, &after21),
+            "transaction {number}: V21"
         );
     }
 }
@@ -1372,6 +1489,97 @@ fn v13_follows_first_and_last_orders_comments_and_moves() {
 
 /// The transactions of the `V10` tests. Nation 5 is BRAZIL and nation 6 is PERU. Order 10 is
 /// customer 1's, with a returned line 1, a line 2 that is not returned, and a returned line 3.
+/// The transactions of the `V21` tests. Order 10 of customer 1 starts alone with one late line of
+/// supplier 100 (odd line numbers are late). Suppliers 100 and 101 and the nations 5 to 7 load
+/// first; supplier 102 arrives later.
+fn v21_transactions() -> Vec<Transaction> {
+    vec![
+        (Vec::new(), loaded_off_trie()),
+        // One supplier alone: the order has no line of another supplier.
+        (
+            vec![statused(1, 10, "F", 1), supplied(1, 10, 1, 100, 100, 1)],
+            OffTrie::default(),
+        ),
+        // A second supplier's on-time line: supplier 100's line enters.
+        (vec![supplied(1, 10, 2, 100, 101, 1)], OffTrie::default()),
+        // A late line of unknown supplier 102 makes the order fail, and 102 has no row.
+        (vec![supplied(1, 10, 3, 100, 102, 1)], OffTrie::default()),
+        // Supplier 102 arrives: still no row (supplier 100 is late for it and it for 100).
+        (
+            Vec::new(),
+            OffTrie {
+                suppliers: vec![(102, 7, 1)],
+                ..OffTrie::default()
+            },
+        ),
+        // The late line leaves: supplier 100's line is back.
+        (vec![supplied(1, 10, 3, 100, 102, -1)], OffTrie::default()),
+        // Supplier 100 moves to another nation, which changes its name and nation.
+        (
+            Vec::new(),
+            OffTrie {
+                suppliers: vec![(100, 5, -1), (100, 6, 1)],
+                ..OffTrie::default()
+            },
+        ),
+        // The order is no longer fulfilled, and then is again.
+        (
+            vec![statused(1, 10, "F", -1), statused(1, 10, "O", 1)],
+            OffTrie::default(),
+        ),
+        (
+            vec![statused(1, 10, "O", -1), statused(1, 10, "F", 1)],
+            OffTrie::default(),
+        ),
+        // The order moves to customer 2 with its lines.
+        (
+            vec![
+                statused(1, 10, "F", -1),
+                supplied(1, 10, 1, 100, 100, -1),
+                supplied(1, 10, 2, 100, 101, -1),
+                statused(2, 10, "F", 1),
+                supplied(2, 10, 1, 100, 100, 1),
+                supplied(2, 10, 2, 100, 101, 1),
+            ],
+            OffTrie::default(),
+        ),
+        // Supplier 101 goes: no supplier known for the other line, but the other line's
+        // existence is the index's, so supplier 100's line stays.
+        (
+            Vec::new(),
+            OffTrie {
+                suppliers: vec![(101, 6, -1)],
+                ..OffTrie::default()
+            },
+        ),
+        // Supplier 100's late line is deleted, and then the order.
+        (vec![supplied(2, 10, 1, 100, 100, -1)], OffTrie::default()),
+        (
+            vec![statused(2, 10, "F", -1), supplied(2, 10, 2, 100, 101, -1)],
+            OffTrie::default(),
+        ),
+    ]
+}
+
+/// `V21` follows the second supplier, a second late supplier, an unknown supplier that arrives, a
+/// supplier's nation, the order's status, a moved order, and deletions.
+#[test]
+fn v21_follows_suppliers_late_lines_statuses_and_moves() {
+    let transactions = v21_transactions();
+    check_with_off_trie(transactions.clone());
+    let mut model = Model::default();
+    let (mut populated, mut changed) = (0, 0);
+    for (rows, off_trie) in &transactions {
+        let before = model.view21();
+        model.apply(rows);
+        model.apply_off_trie(off_trie);
+        populated += usize::from(!model.view21().is_empty());
+        changed += usize::from(model.view21() != before);
+    }
+    assert!(populated >= 6, "V21 is empty in too many transactions");
+    assert!(changed >= 8, "V21 changes in too few transactions");
+}
+
 fn v10_transactions() -> Vec<Transaction> {
     vec![
         // Nation arrives first, with the customers (customer 3's nation 7 has no row), before any
@@ -1933,7 +2141,7 @@ fn v8_keeps_the_first_and_last_day_and_drops_the_days_beside_them() {
     assert_eq!(orderkeys, [2, 3]);
 }
 
-/// Both stored `W`s hold one trace each in `stored_w`. `W_s` serves V5, V7 and V8 and `W_p` is V8's:
+/// All three stored `W`s hold one trace each in `stored_w`. `W_s` serves V5, V7 and V8 and `W_p` is V8's:
 /// each is an integral built once and reused by the joins that read it, so the graph holds two
 /// integrals, two partner traces (Supplier's and Part's), and nothing stateful inside the trie
 /// pipeline.
@@ -2022,10 +2230,11 @@ fn full_graph() -> String {
 fn the_graph_holds_one_trace_of_w_s() {
     let graph = full_graph();
     // Three views joined to Supplier, and one `W_s`: two integrals in all, not four.
-    assert_stored_w_traces(&graph, 2, 2);
+    assert_stored_w_traces(&graph, 3, 2);
     // Each stored `W` is read once, as the delayed trace of the join of a partner's changes with
-    // it (`W_s⁻ ⋈ ΔS` for V5, V7 and V8 together, `W_p⁻ ⋈ ΔP` for V8), not once for each view.
-    assert_eq!(graph.matches("AccumulateDelayTrace").count(), 2);
+    // it (`W_s⁻ ⋈ ΔS` for V5, V7 and V8 together, `W_p⁻ ⋈ ΔP` for V8, V21's own `W⁻ ⋈ ΔS`), not
+    // once for each view. V21's join reuses Supplier's trace.
+    assert_eq!(graph.matches("AccumulateDelayTrace").count(), 3);
     // Nation's and Region's integrals are stock `integrate`s above the boundary, and Nation's is
     // shared by `V10`, `V5`, `V7` and `V8`.
     let clusters = clusters_with_enclosing_regions(&graph);
@@ -2036,9 +2245,9 @@ fn the_graph_holds_one_trace_of_w_s() {
             .count(),
         2
     );
-    // Seven snapshot-reader joins are the pipeline's: the chain's two, `V12`'s, `V4`'s, `V18`'s,
-    // and the left joins of `V22` and `V13`.
-    assert_eq!(graph.matches("join_with_snapshot_readers").count(), 7);
+    // Ten snapshot-reader joins are the pipeline's: the chain's two, `V12`'s, `V4`'s, `V18`'s,
+    // the left joins of `V22` and `V13`, and `V21`'s three (`LO`, `PL` and the final `EA ⋈ LO`).
+    assert_eq!(graph.matches("join_with_snapshot_readers").count(), 10);
 }
 
 /// V8's second stored `W`, `w_p` (its Supplier join's output by `l_partkey`), is one integral in a
@@ -2051,8 +2260,8 @@ fn the_graph_holds_one_trace_of_w_p() {
         .iter()
         .filter(|(name, _)| name == STORED_W_REGION)
         .count();
-    // `w_s`'s region and `w_p`'s.
-    assert_eq!(stored_regions, 2);
+    // `w_s`'s region, `w_p`'s and V21's.
+    assert_eq!(stored_regions, 3);
     // Each region holds one integral; the partner traces (Supplier's and Part's) lie outside.
     assert_stored_w_traces(&graph, stored_regions, 2);
     for (name, enclosing) in &clusters {

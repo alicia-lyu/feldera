@@ -1138,6 +1138,27 @@ where
         self.inner().dyn_distinct_mono(&factories).typed()
     }
 
+    /// [`Self::distinct`] with the input's integral before the step supplied by a reader
+    /// ([`Stream::dyn_distinct_with_snapshot_reader`]) in place of the delayed trace.
+    ///
+    /// `read_before` sees the complete delta and returns the input's integral before this update:
+    /// a Z-set that holds every key of the delta with a nonzero old weight (a missing key reads as
+    /// weight zero). The reads of the snapshot count under the requested-slice read owner.
+    #[track_caller]
+    pub fn distinct_with_snapshot_reader<R>(&self, read_before: R) -> Self
+    where
+        R: Fn(&SpineSnapshot<OrdZSet<K>>) -> SpineSnapshot<OrdZSet<K>> + 'static,
+    {
+        let factories = DistinctFactories::new::<K, ()>();
+
+        self.inner()
+            .dyn_distinct_with_snapshot_reader(
+                &factories,
+                Box::new(move |delta| read_before(&TypedBatch::new(delta.clone())).into_inner()),
+            )
+            .typed()
+    }
+
     #[track_caller]
     pub fn positive(&self) -> Self {
         let factories = DistinctFactories::new::<K, ()>();

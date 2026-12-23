@@ -21,7 +21,8 @@ CREATE TABLE Orders (
     o_totalprice DECIMAL(15, 2) NOT NULL,
     o_orderpriority VARCHAR NOT NULL,
     o_shippriority INTEGER NOT NULL,
-    o_comment VARCHAR NOT NULL
+    o_comment VARCHAR NOT NULL,
+    o_orderstatus VARCHAR NOT NULL
 );
 
 CREATE TABLE Lineitem (
@@ -53,7 +54,8 @@ CREATE TABLE Nation (
 -- assumed unchanging like Nation (TPC-H fixes it at 5 rows). Supplier may change.
 CREATE TABLE Supplier (
     s_suppkey BIGINT NOT NULL,
-    s_nationkey BIGINT NOT NULL
+    s_nationkey BIGINT NOT NULL,
+    s_name VARCHAR NOT NULL
 );
 
 CREATE TABLE Region (
@@ -200,3 +202,24 @@ CREATE MATERIALIZED VIEW V13 AS
 SELECT c_custkey, o_orderkey, o_comment
 FROM Customer
 LEFT JOIN Orders ON c_custkey = o_custkey;
+
+-- Q21's view: the workbook's view, unchanged except that the parameter filter
+-- `n_name = 'SAUDI ARABIA'`, the grouping on `s_name` and the top 100 go to the residual query.
+-- The status `'F'` and the late test have no parameter and stay. Calcite decorrelates both
+-- subqueries by the pairs (orderkey, suppkey) of the main join (an aggregate for the EXISTS, a
+-- MIN of the constant `true` for the NOT EXISTS) and keeps the rows that the second left join
+-- pads with NULL. The reconstructed circuit runs each operator once, with a linear count in
+-- place of MIN.
+CREATE MATERIALIZED VIEW V21 AS
+SELECT o_custkey, o_orderkey, l1.l_linenumber, s_name, n_name
+FROM Supplier
+JOIN Lineitem AS l1 ON s_suppkey = l1.l_suppkey
+JOIN Orders ON o_orderkey = l1.l_orderkey
+JOIN Nation ON s_nationkey = n_nationkey
+WHERE o_orderstatus = 'F'
+  AND l1.l_receiptdate > l1.l_commitdate
+  AND EXISTS (SELECT * FROM Lineitem AS l2
+              WHERE l2.l_orderkey = l1.l_orderkey AND l2.l_suppkey <> l1.l_suppkey)
+  AND NOT EXISTS (SELECT * FROM Lineitem AS l3
+                  WHERE l3.l_orderkey = l1.l_orderkey AND l3.l_suppkey <> l1.l_suppkey
+                    AND l3.l_receiptdate > l3.l_commitdate);
