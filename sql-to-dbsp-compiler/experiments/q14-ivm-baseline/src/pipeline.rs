@@ -409,8 +409,9 @@ impl Pipeline {
         self.index_views.enable_contract_check();
     }
 
-    /// How the scan session passes untouched groups (reconstructed mode).
-    #[cfg(feature = "merged-index")]
+    /// How the scan session passes untouched groups (reconstructed mode). Every run seeks;
+    /// stepping is the tests' reference (Q3 decision of 2026-12-03).
+    #[cfg(all(test, feature = "merged-index"))]
     pub fn set_session_pass(&mut self, pass: Pass) {
         self.session_pass = pass;
     }
