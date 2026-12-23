@@ -32,6 +32,7 @@ use crate::storage::backend::BlockLocation;
 use crate::storage::buffer_cache::CacheStats;
 use crate::storage::file::SerializerInner;
 use crate::storage::file::TouchedWindowCount;
+use crate::storage::file::reader::ReadaheadTargets;
 pub use crate::storage::file::{DbspSerializer, Deserializable, Deserializer, Rkyv};
 use crate::storage::file::{FilterKind, FilterStats};
 use crate::trace::cursor::{
@@ -505,6 +506,25 @@ where
     /// Acquires a cursor to the batch's contents.
     fn cursor(&self) -> Self::Cursor<'_>;
 
+    /// Acquires a cursor that visits the keys in `targets`, in order, and is
+    /// told so: a file run asks the device ahead of the cursor for the blocks
+    /// that those keys need, at most `window` blocks outstanding for each of its
+    /// columns at a time, and inserts them into the buffer cache. The cursor
+    /// does every seek, decode and count as `cursor` does; only the reads are
+    /// batched. A cursor that also visits keys outside `targets` is correct,
+    /// only slower there.
+    ///
+    /// `targets` must be sorted and disjoint. A run with nothing to read ahead
+    /// (an in-memory run) returns its ordinary cursor.
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<Self::Key>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        let _ = (targets, window);
+        self.cursor()
+    }
+
     /// Acquires a [PushCursor] for the batch's contents.
     fn push_cursor(
         &self,
@@ -782,6 +802,13 @@ where
     }
     fn cursor(&self) -> Self::Cursor<'_> {
         (**self).cursor()
+    }
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<Self::Key>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        (**self).cursor_with_readahead(targets, window)
     }
     fn merge_cursor(
         &self,

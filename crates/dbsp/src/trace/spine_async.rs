@@ -61,6 +61,7 @@ use crate::{
     },
 };
 
+use crate::storage::file::reader::ReadaheadTargets;
 use crate::storage::file::{Deserializer, to_bytes};
 use crate::trace::CommittedSpine;
 use enum_map::EnumMap;
@@ -2604,6 +2605,19 @@ where
         SpineCursor::new_cursor(&self.factories, self.merger.get_batches())
     }
 
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<Self::Key>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        SpineCursor::new_cursor_with_readahead(
+            &self.factories,
+            self.merger.get_batches(),
+            targets,
+            window,
+        )
+    }
+
     fn sample_keys<RG>(&self, rng: &mut RG, sample_size: usize, sample: &mut DynVec<Self::Key>)
     where
         RG: Rng,
@@ -2678,6 +2692,29 @@ impl<B: Batch> Clone for SpineCursor<B> {
 }
 
 impl<B: Batch> SpineCursor<B> {
+    /// A cursor over `batches` whose file runs read ahead for `targets`
+    /// (see [`BatchReader::cursor_with_readahead`]).
+    pub fn new_cursor_with_readahead(
+        factories: &B::Factories,
+        batches: Vec<Arc<B>>,
+        targets: &Arc<ReadaheadTargets<B::Key>>,
+        window: usize,
+    ) -> Self {
+        SpineCursorBuilder {
+            batches,
+            cursor_builder: |batches| {
+                CursorList::new(
+                    factories.weight_factory(),
+                    batches
+                        .iter()
+                        .map(|batch| batch.cursor_with_readahead(targets, window))
+                        .collect(),
+                )
+            },
+        }
+        .build()
+    }
+
     pub fn new_cursor(factories: &B::Factories, batches: Vec<Arc<B>>) -> Self {
         SpineCursorBuilder {
             batches,

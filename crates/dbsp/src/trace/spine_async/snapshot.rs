@@ -14,6 +14,7 @@ use super::SpineCursor;
 use crate::NumEntries;
 use crate::dynamic::{DynVec, Factory};
 use crate::storage::file::FilterStats;
+use crate::storage::file::reader::ReadaheadTargets;
 use crate::trace::cursor::{CursorFactory, CursorList};
 use crate::trace::{
     Batch, BatchReader, BatchReaderFactories, Cursor, Spine, merge_batches,
@@ -236,6 +237,19 @@ where
 
     fn cursor(&self) -> Self::Cursor<'_> {
         SpineCursor::new_cursor(&self.factories, self.batches.clone())
+    }
+
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<Self::Key>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        SpineCursor::new_cursor_with_readahead(
+            &self.factories,
+            self.batches.clone(),
+            targets,
+            window,
+        )
     }
 
     fn key_count(&self) -> usize {

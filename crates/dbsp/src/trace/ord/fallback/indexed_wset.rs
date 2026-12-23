@@ -1,6 +1,7 @@
 use super::utils::{copy_to_builder, pick_merge_destination};
 use crate::storage::backend::BlockLocation;
 use crate::storage::file::SerializerInner;
+use crate::storage::file::reader::ReadaheadTargets;
 use crate::storage::file::{FilterKind, FilterStats, TouchedWindowCount};
 use crate::{
     DBWeight, Error, NumEntries,
@@ -261,6 +262,18 @@ where
             Inner::Vec(vec) => Box::new(vec.cursor()),
             Inner::Memtable(memtable) => Box::new(memtable.cursor()),
             Inner::File(file) => Box::new(file.cursor()),
+        })
+    }
+
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<Self::Key>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        DelegatingCursor(match &self.inner {
+            Inner::Vec(vec) => Box::new(vec.cursor_with_readahead(targets, window)),
+            Inner::Memtable(memtable) => Box::new(memtable.cursor()),
+            Inner::File(file) => Box::new(file.cursor_with_readahead(targets, window)),
         })
     }
 

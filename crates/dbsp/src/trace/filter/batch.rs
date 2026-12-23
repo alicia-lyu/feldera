@@ -9,7 +9,7 @@ use crate::{
         file::{
             BatchKeyFilter, FilterKind, FilterStats, PrefixFilter, PrefixSpec,
             StoredPartitionedBloom, TrackingFilterStats, TrackingRoaringBitmap,
-            reader::FilteredKeys,
+            reader::{FilteredKeys, ReadaheadTargets},
         },
         tracking_bloom_filter::TrackingBloomFilter,
     },
@@ -146,6 +146,34 @@ where
             }
             _ => true,
         }
+    }
+
+    /// The positions of the `targets` that this batch might hold, for a
+    /// read-ahead: an exact key passes the key range and the membership
+    /// filter, a prefix passes the key range and the prefix filter, and an
+    /// interval of other keys passes. `None` means every target passes.
+    ///
+    /// Nothing here counts as a filtered probe: a probe that a read-ahead
+    /// rules out is no seek the cursor would have made.
+    pub fn readahead_pass(&self, targets: &ReadaheadTargets<K>) -> Option<Vec<u32>> {
+        let spec = self.prefix_spec();
+        let mut pass = Vec::with_capacity(targets.len());
+        for (position, interval) in targets.intervals().iter().enumerate() {
+            let keep = match &interval.end {
+                crate::storage::file::reader::IntervalEnd::Exact => {
+                    self.maybe_contains_key(&interval.start, None)
+                }
+                crate::storage::file::reader::IntervalEnd::Exclusive(_)
+                | crate::storage::file::reader::IntervalEnd::Unbounded => spec
+                    .as_ref()
+                    .is_none_or(|spec| self.maybe_contains_prefix(&interval.start, spec)),
+                crate::storage::file::reader::IntervalEnd::Inclusive(_) => true,
+            };
+            if keep {
+                pass.push(position as u32);
+            }
+        }
+        (pass.len() < targets.len()).then_some(pass)
     }
 
     /// Rebuilds the filter chain from persisted key bounds and an optional

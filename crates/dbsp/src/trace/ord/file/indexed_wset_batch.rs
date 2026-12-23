@@ -15,7 +15,10 @@ use crate::{
         buffer_cache::CacheStats,
         file::{
             Factories as FileFactories, FilterPlan,
-            reader::{BulkRows, ColumnSpec, Cursor as FileCursor, Error as ReaderError, Reader},
+            reader::{
+                BulkRows, ColumnSpec, Cursor as FileCursor, Error as ReaderError, ReadaheadTargets,
+                Reader,
+            },
             writer::Writer2,
         },
     },
@@ -435,6 +438,21 @@ where
     #[inline]
     fn cursor(&self) -> Self::Cursor<'_> {
         FileIndexedWSetCursor::new(self)
+    }
+
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<K>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        let mut cursor = FileIndexedWSetCursor::new(self);
+        // The key cursor reads ahead in both columns: it knows which rows of
+        // the value column the targets' keys own.
+        let pass = self.filters.readahead_pass(targets);
+        cursor
+            .key_cursor
+            .set_readahead(self.file.readahead_two_columns(targets, pass, window));
+        cursor
     }
 
     #[inline]

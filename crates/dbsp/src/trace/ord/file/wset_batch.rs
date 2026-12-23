@@ -13,7 +13,9 @@ use crate::{
         buffer_cache::CacheStats,
         file::{
             Factories as FileFactories, FilterPlan,
-            reader::{BulkRows, Cursor as FileCursor, Error as ReaderError, Reader},
+            reader::{
+                BulkRows, Cursor as FileCursor, Error as ReaderError, ReadaheadTargets, Reader,
+            },
             writer::Writer1,
         },
     },
@@ -379,6 +381,19 @@ where
     #[inline]
     fn cursor(&self) -> Self::Cursor<'_> {
         FileWSetCursor::new(self)
+    }
+
+    fn cursor_with_readahead(
+        &self,
+        targets: &Arc<ReadaheadTargets<K>>,
+        window: usize,
+    ) -> Self::Cursor<'_> {
+        let mut cursor = FileWSetCursor::new(self);
+        let pass = self.filters.readahead_pass(targets);
+        cursor
+            .cursor
+            .set_readahead(self.file.readahead(targets, pass, window));
+        cursor
     }
 
     #[inline]
