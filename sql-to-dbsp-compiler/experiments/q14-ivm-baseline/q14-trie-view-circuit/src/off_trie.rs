@@ -43,9 +43,13 @@ pub fn has_complaints(comment: &SqlString) -> bool {
 /// supply a part of it.
 ///
 /// `NOT IN` is an antijoin, since neither key is nullable: `W` without the suppliers
-/// that have complaints. DBSP's antijoin keeps `W` (the stored `W`), the keys of
-/// those suppliers, and answers a change of either side. A supplier that supplies
-/// two parts of a group counts once, so the count is over the distinct pairs.
+/// that have complaints. DBSP's antijoin answers a change of either side from two
+/// traces: `W`'s and that of those suppliers' keys. It asks for the integral of
+/// `supplied_parts`, and DBSP's trace cache returns the stored `W`
+/// ([`STORED_W_REGION`](crate::STORED_W_REGION)); the test
+/// `the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline` checks that no
+/// second copy exists. A supplier that supplies two parts of a group counts once, so
+/// the count is over the distinct pairs.
 pub fn view_v16(
     supplied_parts: &Stream<RootCircuit, SuppliedPartVector>,
     suppliers: &Stream<RootCircuit, SupplierVector>,
