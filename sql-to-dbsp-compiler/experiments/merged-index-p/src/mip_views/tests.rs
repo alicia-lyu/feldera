@@ -22,6 +22,7 @@ use dbsp::{
 use proptest::{prelude::*, test_runner::TestCaseError};
 
 const V14_ONLY: ViewSet = ViewSet::NONE.with(MipView::V14, true);
+const V2_ONLY: ViewSet = ViewSet::NONE.with(MipView::V2, true);
 const V16_ONLY: ViewSet = ViewSet::NONE.with(MipView::V16, true);
 const V17_ONLY: ViewSet = ViewSet::NONE.with(MipView::V17, true);
 const V19_ONLY: ViewSet = ViewSet::NONE.with(MipView::V19, true);
@@ -29,15 +30,17 @@ const V20_ONLY: ViewSet = ViewSet::NONE.with(MipView::V20, true);
 
 /// The views whose readers need no hook.
 const WITHOUT_V17: ViewSet = ViewSet::NONE
+    .with(MipView::V2, true)
     .with(MipView::V14, true)
     .with(MipView::V16, true)
     .with(MipView::V19, true)
     .with(MipView::V20, true);
 
 /// Every view, every view but the one with a hook, and each alone.
-const VIEW_SETS: [ViewSet; 7] = [
+const VIEW_SETS: [ViewSet; 8] = [
     ViewSet::ALL,
     WITHOUT_V17,
+    V2_ONLY,
     V14_ONLY,
     V16_ONLY,
     V17_ONLY,
@@ -47,12 +50,21 @@ const VIEW_SETS: [ViewSet; 7] = [
 
 /// Whether some view of `views` reads the line items.
 fn reads_lines(views: ViewSet) -> bool {
-    views != V16_ONLY && views != V20_ONLY
+    [MipView::V14, MipView::V17, MipView::V19]
+        .into_iter()
+        .any(|view| views.contains(view))
+}
+
+/// Whether `view` starts with `PS ⋈ P`.
+fn joins_supplies(view: MipView) -> bool {
+    matches!(view, MipView::V2 | MipView::V16 | MipView::V20)
 }
 
 /// Whether some view of `views` reads the supplies.
 fn reads_supplies(views: ViewSet) -> bool {
-    views.contains(MipView::V16) || views.contains(MipView::V20)
+    MipView::ALL
+        .into_iter()
+        .any(|view| views.contains(view) && joins_supplies(view))
 }
 
 /// Publishes `old` and `dlt` to a state of `views` whose partner reads check
@@ -211,9 +223,9 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                     [Some(groups([1, 2, 3, 4, 5])), None, of_parts.clone()]
                 );
             }
-            // V16 and V20 request the parts of `ΔPS` of `P⁺`, and those of `ΔP` of
+            // V2, V16 and V20 request the parts of `ΔPS` of `P⁺`, and those of `ΔP` of
             // `PS⁻`.
-            for view in [MipView::V16, MipView::V20] {
+            for view in [MipView::V2, MipView::V16, MipView::V20] {
                 assert_eq!(
                     requests_of(readers, view),
                     [Some(groups([6])), of_parts.clone(), None]
@@ -304,7 +316,7 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
 /// The worked transaction changes parts 1, 2 and 5, so `L⁻` or `PS⁻`, whichever
 /// the views read, requests their groups and the session steps through all 7, 2
 /// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6, except for V17.
-/// V16 or V20 alone reads no line items, so the capture leaves the two lines that only
+/// V2, V16 or V20 alone reads no line items, so the capture leaves the two lines that only
 /// `Dlt` has, of parts 1 and 5, out of the session. V17's hook also totals the
 /// lines of the parts of `ΔL`, so the session steps through the 2 and 3 entries of
 /// parts 3 and 4.
@@ -416,8 +428,8 @@ fn at_parts<V: Clone>(
 /// * `P⁺`, the parts after, and `L⁻` and `PS⁻`, the lines and the supplies
 ///   before, at the union of the built views' requests;
 /// * each built view's delta rule, `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) - V(before)`
-///   under the view's predicates, or with Partsupp for `PS ⋈ P`, the join that V16
-///   and V20 share, from the readers alone.
+///   under the view's predicates, or with Partsupp for `PS ⋈ P`, the join that V2,
+///   V16 and V20 share, from the readers alone.
 ///   V17's, whose readers the hook builds, is checked through its circuit.
 fn check_readers(
     views: ViewSet,
@@ -461,13 +473,13 @@ fn check_readers(
                     partkeys(&delta_lines, v19_keeps_line),
                     partkeys(&delta_parts, |_| true),
                 ),
-                MipView::V16 | MipView::V20 => (
+                MipView::V2 | MipView::V16 | MipView::V20 => (
                     partkeys(&delta_supplies, |_| true),
                     partkeys(&delta_parts, |_| true),
                 ),
             };
             let (parts, children) = (groups(of_children.clone()), groups(of_parts.clone()));
-            let wanted = if matches!(view, MipView::V16 | MipView::V20) {
+            let wanted = if joins_supplies(view) {
                 requested_supplies.extend(of_parts);
                 [Some(parts), Some(children), None]
             } else {

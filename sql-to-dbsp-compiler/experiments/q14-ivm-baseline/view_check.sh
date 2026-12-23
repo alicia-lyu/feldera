@@ -38,7 +38,7 @@ dbgen_dir="${DBGEN_DIR:-${HOME}/Local/tpch-kit/dbgen}"
 scale=0.01
 cache_bytes=536870912
 # The base tables the drivers load, each from its own file.
-tables=(supplier part partsupp lineitem)
+tables=(region nation supplier part partsupp lineitem)
 
 root="${experiment_dir}/target/view-check"
 data="${root}/data"

@@ -2,7 +2,7 @@
 //! the partner reads that the views share.
 //!
 //! Every view joins Part with a table below it, on `partkey`: V14, V17 and V19
-//! with Lineitem, V16 and V20 with Partsupp. So each reads the part after the
+//! with Lineitem, V2, V16 and V20 with Partsupp. So each reads the part after the
 //! transaction for the rows of its child, and the children before it for the
 //! rows of `ΔP`: `ΔV = ΔL ⋈ P⁺ + L⁻ ⋈ ΔP`, or the same with Partsupp. Reads that
 //! agree on the stream, the state and the request depth are one reader, with
@@ -11,16 +11,16 @@
 //!
 //! | Shared reader | Keeps | Sources (views: driving delta) |
 //! | --- | --- | --- |
-//! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V16 and V20: every row of `ΔPS` ([`SuppliesDriving`]) |
+//! | `P⁺` ([`PartsAfterPartner`]) | the parts after the transaction, depth 1 | V14 and V17: every line of `ΔL` ([`LinesDriving`]); V19: the lines that pass σ ([`PassingLines`]); V2, V16 and V20: every row of `ΔPS` ([`SuppliesDriving`]) |
 //! | `L⁻` ([`LinesBeforePartner`]) | the lines before the transaction, depth 1 | V14, V17 and V19: every row of `ΔP` ([`PartsDriving`]) |
-//! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V16 and V20: every row of `ΔP` |
+//! | `PS⁻` ([`SuppliesBeforePartner`]) | the supplies before the transaction, depth 1 | V2, V16 and V20: every row of `ΔP` |
 //!
 //! Every request is a part group, so `P⁺` is a path read, and `L⁻` and `PS⁻` are
 //! range reads of the group. V17 has four readers of its own, for its aggregate
 //! and its join with it, which its hook builds while the scan passes a part
-//! ([`crate::q17`]). V16 also reads
-//! Supplier, which is outside the index: the circuit joins it above a sort
-//! boundary, and nothing here knows of it.
+//! ([`crate::q17`]). V2 and V16 also
+//! read tables outside the index, Supplier, Nation and Region: the circuit joins
+//! them above a sort boundary, and nothing here knows of them.
 //!
 //! The order of a transaction is `ColViews`'s: the caller maintains the index
 //! and [`publish`](MipViews::publish)es the transaction's `Old` and `Dlt`;
@@ -80,6 +80,7 @@ use crate::{
 /// list of views.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MipView {
+    V2,
     V14,
     V16,
     V17,
@@ -89,7 +90,8 @@ pub enum MipView {
 
 impl MipView {
     /// Every view, in the order the driver lists them.
-    pub const ALL: [MipView; 5] = [
+    pub const ALL: [MipView; 6] = [
+        MipView::V2,
         MipView::V14,
         MipView::V16,
         MipView::V17,
@@ -100,6 +102,7 @@ impl MipView {
     /// The view's name in the driver's SQL and in [`NamedReaderCounts`].
     pub const fn name(self) -> &'static str {
         match self {
+            MipView::V2 => "V2",
             MipView::V14 => "V14",
             MipView::V16 => "V16",
             MipView::V17 => "V17",
@@ -124,6 +127,7 @@ impl ViewSet {
 
     /// Every view.
     pub const ALL: ViewSet = ViewSet::NONE
+        .with(MipView::V2, true)
         .with(MipView::V14, true)
         .with(MipView::V16, true)
         .with(MipView::V17, true)
@@ -293,13 +297,13 @@ struct SharedReaders {
 impl SharedReaders {
     /// The readers with the sources of every view in `views`.
     fn new(views: ViewSet) -> Result<Self, String> {
-        use MipView::{V14, V16, V17, V19, V20};
+        use MipView::{V14, V16, V17, V19, V2, V20};
         Ok(Self {
             parts_after: Shared::new()?
                 .add::<LinesDriving>(views, &[V14, V17])?
                 .add::<PassingLines>(views, &[V19])?
-                .add::<SuppliesDriving>(views, &[V16, V20])?,
-            supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V16, V20])?,
+                .add::<SuppliesDriving>(views, &[V2, V16, V20])?,
+            supplies_before: Shared::new()?.add::<PartsDriving>(views, &[V2, V16, V20])?,
             lines_before: Shared::new()?.add::<PartsDriving>(views, &[V14, V17, V19])?,
             q17: views.contains(V17).then(Q17Query::new).transpose()?,
         })

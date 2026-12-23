@@ -51,6 +51,7 @@ pub(crate) fn part_in(
         Key::PartByPartkey(PartByPartkeyKey { partkey }),
         Payload::PartByPartkey(PartByPartkeyPayload {
             p_name: format!("{part_type} name").as_str().into(),
+            p_mfgr: format!("{part_type} maker").as_str().into(),
             p_brand: "Brand#12".into(),
             p_type: part_type.into(),
             p_size: size,
@@ -70,6 +71,7 @@ pub(crate) fn partsupp(partkey: i64, suppkey: i64, available: i32, weight: i64) 
         Key::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyKey { partkey, suppkey }),
         Payload::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyPayload {
             ps_availqty: available,
+            ps_supplycost: SqlDecimal::new(i128::from(available), 2).unwrap(),
         }),
         weight,
     )

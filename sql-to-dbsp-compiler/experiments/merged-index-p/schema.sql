@@ -2,7 +2,7 @@
 --
 -- Each table holds its primary key, the columns MI_P's key trie uses, and the
 -- columns its payloads carry: the union of the columns that the built views, those of
--- Q14, Q17, Q19 and Q20, read. Adding a query adds its columns here and in mi_p.mi, then
+-- Q2, Q14, Q16, Q17, Q19 and Q20, read. Adding a query adds its columns here and in mi_p.mi, then
 -- regenerates src/generated.rs. The views themselves are defined with the circuits,
 -- in ../q14-ivm-baseline/views/; the compiler needs one view over the tables, which
 -- V is.
@@ -10,6 +10,7 @@
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL PRIMARY KEY,
     p_name VARCHAR NOT NULL,
+    p_mfgr VARCHAR NOT NULL,
     p_brand VARCHAR NOT NULL,
     p_type VARCHAR NOT NULL,
     p_size INTEGER NOT NULL,
@@ -20,6 +21,7 @@ CREATE TABLE Partsupp (
     ps_partkey BIGINT NOT NULL,
     ps_suppkey BIGINT NOT NULL,
     ps_availqty INTEGER NOT NULL,
+    ps_supplycost DECIMAL(15, 2) NOT NULL,
     PRIMARY KEY (ps_partkey, ps_suppkey)
 );
 

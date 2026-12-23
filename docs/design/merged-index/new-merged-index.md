@@ -71,9 +71,9 @@ The MI_P rows of the appendix, transcribed with no new claims:
 | Q19 | P, L | `L ⋈ P` at `partkey`: `P⁺` path, `L⁻` range | none |
 | Q20 | P, PS | `PS ⋈ P` at `partkey`: `P⁺` path, `PS⁻` range | none |
 
-Q14, Q19, and Q20 have one join each, so they are the smallest. They, Q17, and Q16 are
+Q14, Q19, and Q20 have one join each, so they are the smallest. They, Q17, Q16, and Q2 are
 built (`merged-index-p/`, `q14-ivm-baseline/`). TPC-H's refreshes change only Orders and Lineitem, so they
-never change Q16's or Q20's view. Q11 has no view; the appendix
+never change Q2's, Q16's, or Q20's view. Q11 has no view; the appendix
 serves it with a separate index on Partsupp.
 
 ## Steps, as COL was built

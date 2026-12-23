@@ -2,11 +2,13 @@
 -- transaction here first, so the primary-key input maps hold the base relations and their
 -- net delta is what the view circuit (views/) and the merged index receive. Compile with
 -- --alltables, because no view reads the tables. The first three tables are MI_P's, with the columns
--- of ../merged-index-p/schema.sql. Supplier lies outside the index and carries every dbgen column, as
--- the tables outside COL do in ../col-ivm/base.sql.
+-- of ../merged-index-p/schema.sql. The others lie outside the index and carry every dbgen column, as the
+-- tables outside COL do in ../col-ivm/base.sql. Nation and Region are assumed unchanging; Supplier may
+-- change.
 CREATE TABLE Part (
     p_partkey BIGINT NOT NULL PRIMARY KEY,
     p_name VARCHAR NOT NULL,
+    p_mfgr VARCHAR NOT NULL,
     p_brand VARCHAR NOT NULL,
     p_type VARCHAR NOT NULL,
     p_size INTEGER NOT NULL,
@@ -17,6 +19,7 @@ CREATE TABLE Partsupp (
     ps_partkey BIGINT NOT NULL,
     ps_suppkey BIGINT NOT NULL,
     ps_availqty INTEGER NOT NULL,
+    ps_supplycost DECIMAL(15, 2) NOT NULL,
     PRIMARY KEY (ps_partkey, ps_suppkey)
 );
 
@@ -42,4 +45,17 @@ CREATE TABLE Supplier (
     s_phone VARCHAR NOT NULL,
     s_acctbal DECIMAL(15, 2) NOT NULL,
     s_comment VARCHAR NOT NULL
+);
+
+CREATE TABLE Nation (
+    n_nationkey BIGINT NOT NULL PRIMARY KEY,
+    n_name VARCHAR NOT NULL,
+    n_regionkey BIGINT NOT NULL,
+    n_comment VARCHAR NOT NULL
+);
+
+CREATE TABLE Region (
+    r_regionkey BIGINT NOT NULL PRIMARY KEY,
+    r_name VARCHAR NOT NULL,
+    r_comment VARCHAR NOT NULL
 );

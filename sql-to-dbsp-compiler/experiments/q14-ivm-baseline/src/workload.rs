@@ -13,12 +13,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::data::{delete_order_key, Change, Line, Part, Partsupp, Supplier};
+use crate::data::{delete_order_key, Change, Line, Nation, Part, Partsupp, Region, Supplier};
 
 /// dbgen's base files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BaseFiles {
+    pub region: PathBuf,
+    pub nation: PathBuf,
     pub supplier: PathBuf,
     pub part: PathBuf,
     pub partsupp: PathBuf,
@@ -26,7 +28,9 @@ pub struct BaseFiles {
 }
 
 /// Loads the base files in transactions of at most `batch` rows: the suppliers,
-/// the parts, the Partsupp rows, then the line items. MI_P needs no owner for a row,
+/// the parts, the Partsupp rows, then the line items. The first transaction also
+/// holds all of Region and Nation, whatever `batch` is, since `Pipeline::transact`
+/// refuses them in a later one. MI_P needs no owner for a row,
 /// so a transaction may cut anywhere. Returns the number of rows.
 pub fn load(
     files: &BaseFiles,
@@ -38,10 +42,15 @@ pub fn load(
     }
     let mut loader = Loader {
         batch,
-        pending: Change::default(),
+        pending: Change {
+            regions: inserted(rows(&files.region, Region::from_tbl)?),
+            nations: inserted(rows(&files.nation, Nation::from_tbl)?),
+            ..Change::default()
+        },
         rows: 0,
         transact,
     };
+    loader.rows = loader.pending.len();
     loader.file(&files.supplier, Supplier::from_tbl, |change| {
         &mut change.suppliers
     })?;
@@ -52,6 +61,10 @@ pub fn load(
     loader.file(&files.lineitem, Line::from_tbl, |change| &mut change.lines)?;
     loader.flush()?;
     Ok(loader.rows)
+}
+
+fn inserted<T>(rows: Vec<T>) -> Vec<(T, bool)> {
+    rows.into_iter().map(|row| (row, true)).collect()
 }
 
 struct Loader<F> {
@@ -167,6 +180,8 @@ pub fn read_refreshes(path: &Path) -> Result<Vec<Refresh>> {
 mod tests {
     use super::*;
 
+    const REGION: &str = "1|r|x|\n2|r|x|\n";
+    const NATION: &str = "1|n|1|x|\n2|n|2|x|\n";
     const SUPPLIER: &str = "10|n|a|1|p|1.00|x|\n";
     const PART: &str = "1|n|m|b|TYPE A|1|c|1.00|x|\n2|n|m|b|TYPE B|1|c|1.00|x|\n";
     const PARTSUPP: &str = "1|10|5|1.00|x|\n2|10|5|1.00|x|\n";
@@ -184,6 +199,8 @@ mod tests {
     fn base_files(directory: &Path) -> BaseFiles {
         let lines: String = (1..=3).map(|order| line(order, 1, order % 2 + 1)).collect();
         BaseFiles {
+            region: write(directory, "region.tbl", REGION),
+            nation: write(directory, "nation.tbl", NATION),
             supplier: write(directory, "supplier.tbl", SUPPLIER),
             part: write(directory, "part.tbl", PART),
             partsupp: write(directory, "partsupp.tbl", PARTSUPP),
@@ -199,16 +216,18 @@ mod tests {
             transactions.push(change);
             Ok(())
         })?;
-        assert_eq!(rows, 8);
+        assert_eq!(rows, 12);
         assert_eq!(
             transactions.iter().map(Change::len).collect::<Vec<_>>(),
-            [3, 3, 2]
+            [5, 3, 3, 1]
         );
-        // The first transaction holds the supplier and the parts, the second the
-        // Partsupp rows and a line item.
+        // The first transaction holds all of Region and Nation, past the bound, and
+        // the supplier; the second the parts and a Partsupp row.
+        assert_eq!(transactions[0].regions.len(), 2);
+        assert_eq!(transactions[0].nations.len(), 2);
         assert_eq!(transactions[0].suppliers.len(), 1);
-        assert_eq!(transactions[1].partsupps.len(), 2);
-        assert_eq!(transactions[1].lines.len(), 1);
+        assert_eq!(transactions[1].parts.len(), 2);
+        assert_eq!(transactions[1].partsupps.len(), 1);
         assert!(load(&base_files(directory.path()), 0, |_| Ok(())).is_err());
         Ok(())
     }

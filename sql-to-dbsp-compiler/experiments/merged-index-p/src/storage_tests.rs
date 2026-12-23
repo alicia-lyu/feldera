@@ -139,6 +139,7 @@ fn part_group(p: i64) -> Vec<SourceRow> {
             }),
             Payload::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyPayload {
                 ps_availqty: (p % 1_000) as i32,
+                ..placeholder::partsupp()
             }),
             1,
         ));

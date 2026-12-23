@@ -9,17 +9,19 @@
 //! * `V17`, the line items far below their part's average quantity, is DBSP's
 //!   aggregate and two joins, with every state they read from the index too
 //!   ([`merged_index_p::q17`]).
-//! * `W = Partsupp ⋈ Part` is one join, `ΔW = ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP`, which `V20`
-//!   and `V16` share with the union of their columns. `V20` projects `ΔW`.
+//! * `W = Partsupp ⋈ Part` is one join, `ΔW = ΔPS ⋈ P⁺ + PS⁻ ⋈ ΔP`, which `V20`,
+//!   `V16` and `V2` share with the union of their columns. `V20` projects `ΔW`.
 //!
 //! These operators sit in one named region, [`TRIE_PIPELINE_REGION`], and keep no
 //! trace: the index holds their state.
 //!
-//! `V16` goes on with Supplier, a table outside the index, as COL's `V5` does
+//! `V16` and `V2` go on with Supplier, a table outside the index, as COL's `V5` does
 //! (`docs/design/merged-index/pipeline-boundary.md`). Above a sort boundary, where
-//! `ΔW` is re-indexed by `ps_suppkey`, everything is stock DBSP with its own state
-//! ([`off_trie`]). Supplier may change, so `W` is stored there, in the region
-//! [`STORED_W_REGION`].
+//! `ΔW` is re-indexed by `ps_suppkey`, everything has its own state ([`off_trie`]).
+//! Supplier may change, so `W` is stored there, once for both views, in the region
+//! [`STORED_W_REGION`]. `Stream::shared_pipeline_output` builds it and the joins that
+//! read it (decision of 2026-12-21); the other operators are stock DBSP. `V2` then joins
+//! Nation and Region, which are assumed unchanging.
 //!
 //! The inputs are the transaction's driving deltas `ΔP`, `ΔPS` and `ΔL`, which
 //! [`MipViews::collect`] returns, each indexed by `partkey`, and the changes of the
@@ -38,6 +40,7 @@ use dbsp::{
     Error, InputHandle, OrdZSet, Stream,
 };
 use dbsp_adapters::Catalog;
+use feldera_macros::declare_tuple;
 use feldera_sqllib::{Date, SqlDecimal, SqlString, Variant};
 use feldera_types::{deserialize_table_record, serialize_table_record};
 use merged_index_p::{
@@ -51,11 +54,22 @@ use merged_index_p::{
 
 pub mod off_trie;
 
-use off_trie::{view_v16, OffTrieDeltas, SuppliedPartVector, SupplierVector};
+use off_trie::{
+    view_v16, view_v2, NationVector, OffTrieDeltas, RegionVector, SuppliedPartVector,
+    SupplierVector,
+};
 
-/// The views of this build, from the Cargo features `view-v14` and its siblings.
+// A row of `V2` has thirteen columns, past the tuples that DBSP declares; the SQL
+// compiler declares the same type in the generated circuit.
+declare_tuple! {Tup13<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>}
+feldera_types::deserialize_without_context!(
+    Tup13, T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12
+);
+
+/// The views of this build, from the Cargo features `view-v2` and its siblings.
 /// The driver makes its [`MipViews`] for this set.
 pub const VIEWS: ViewSet = ViewSet::NONE
+    .with(MipView::V2, cfg!(feature = "view-v2"))
     .with(MipView::V14, cfg!(feature = "view-v14"))
     .with(MipView::V16, cfg!(feature = "view-v16"))
     .with(MipView::V17, cfg!(feature = "view-v17"))
@@ -69,6 +83,24 @@ pub const TRIE_PIPELINE_REGION: &str = "trie_pipeline";
 /// The name of the circuit region that holds the stored `W`: the integral of `ΔW`
 /// re-indexed by `ps_suppkey`, above the sort boundary.
 pub const STORED_W_REGION: &str = "stored_w";
+
+/// A row of `V2`: `(p_partkey, p_mfgr, p_type, p_size, s_suppkey, ps_supplycost,
+/// s_name, s_address, s_phone, s_acctbal, s_comment, n_name, r_name)`.
+pub type V2Tuple = Tup13<
+    i64,
+    SqlString,
+    SqlString,
+    i32,
+    i64,
+    SqlDecimal<15, 2>,
+    SqlString,
+    SqlString,
+    SqlString,
+    SqlDecimal<15, 2>,
+    SqlString,
+    SqlString,
+    SqlString,
+>;
 
 /// A row of `V14`: `(p_partkey, p_type, l_orderkey, l_linenumber,
 /// l_extendedprice, l_discount, l_shipdate)`.
@@ -105,8 +137,12 @@ pub struct TrieInputs {
     pub parts: InputHandle<PartByPartkeyVector>,
     pub supplies: InputHandle<PartsuppByPartkeyVector>,
     pub lines: InputHandle<LineitemByPartkeyVector>,
-    /// `None` unless `V16` is built.
+    /// `None` unless `V16` or `V2` is built.
     pub suppliers: Option<InputHandle<SupplierVector>>,
+    /// `None` unless `V2` is built.
+    pub nations: Option<InputHandle<NationVector>>,
+    /// `None` unless `V2` is built.
+    pub regions: Option<InputHandle<RegionVector>>,
 }
 
 impl TrieInputs {
@@ -121,12 +157,19 @@ impl TrieInputs {
         if let Some(suppliers) = &self.suppliers {
             suppliers.set_for_worker(0, off_trie.suppliers);
         }
+        if let Some(nations) = &self.nations {
+            nations.set_for_worker(0, off_trie.nations);
+        }
+        if let Some(regions) = &self.regions {
+            regions.set_for_worker(0, off_trie.regions);
+        }
     }
 }
 
 /// The streams of the views' changes; `None` for a view that the circuit's
 /// [`MipViews`] does not maintain.
 pub struct ViewStreams {
+    pub v2: Option<Stream<RootCircuit, OrdZSet<V2Tuple>>>,
     pub v14: Option<Stream<RootCircuit, OrdZSet<V14Tuple>>>,
     pub v16: Option<Stream<RootCircuit, OrdZSet<V16Tuple>>>,
     pub v17: Option<Stream<RootCircuit, OrdZSet<V17Tuple>>>,
@@ -141,7 +184,7 @@ struct PipelineStreams {
     v17: Option<Stream<RootCircuit, OrdZSet<V17Tuple>>>,
     v19: Option<Stream<RootCircuit, OrdZSet<V19Tuple>>>,
     v20: Option<Stream<RootCircuit, OrdZSet<V20Tuple>>>,
-    /// `ΔW` by `ps_suppkey`, for `V16`.
+    /// `ΔW` by `ps_suppkey`, for `V16` and `V2`.
     supplied_parts: Option<Stream<RootCircuit, SuppliedPartVector>>,
 }
 
@@ -152,9 +195,17 @@ pub fn views(circuit: &mut RootCircuit, state: MipViews) -> (TrieInputs, ViewStr
     let (supplies_by_partkey, supplies) = circuit.add_input_stream::<PartsuppByPartkeyVector>();
     let (lines_by_partkey, lines) = circuit.add_input_stream::<LineitemByPartkeyVector>();
     let built = state.view_set();
-    let suppliers = built
-        .contains(MipView::V16)
+    // An input for a table that no built view reads would leave its stream dangling.
+    let suppliers = [MipView::V16, MipView::V2]
+        .into_iter()
+        .any(|view| built.contains(view))
         .then(|| circuit.add_input_stream::<SupplierVector>());
+    let nations = built
+        .contains(MipView::V2)
+        .then(|| circuit.add_input_stream::<NationVector>());
+    let regions = built
+        .contains(MipView::V2)
+        .then(|| circuit.add_input_stream::<RegionVector>());
 
     let pipeline = circuit.region(TRIE_PIPELINE_REGION, || {
         trie_pipeline(
@@ -165,26 +216,41 @@ pub fn views(circuit: &mut RootCircuit, state: MipViews) -> (TrieInputs, ViewStr
         )
     });
 
-    // The stored `W`. The antijoin integrates the same stream, and DBSP's trace
-    // cache hands it this trace instead of building a second one.
-    if let Some(supplied_parts) = &pipeline.supplied_parts {
-        circuit.region(STORED_W_REGION, || {
-            supplied_parts.shard_accumulate_integrate_trace()
-        });
-    }
-    let v16 = pipeline
+    // `W` by `ps_suppkey`: the one stored `W` that V16 and V2 join
+    // ([`Stream::shared_pipeline_output`]), integrated in the region [`STORED_W_REGION`].
+    let stored_w_s = pipeline
         .supplied_parts
         .as_ref()
-        .zip(suppliers.as_ref())
-        .map(|(supplied_parts, (suppliers, _))| view_v16(supplied_parts, suppliers));
+        .map(|supplied_parts| supplied_parts.shared_pipeline_output(STORED_W_REGION));
+    let nation_integral = nations.as_ref().map(|(nations, _)| nations.integrate());
+    let region_integral = regions.as_ref().map(|(regions, _)| regions.integrate());
+    let supplier_stream = suppliers.as_ref().map(|(suppliers, _)| suppliers);
+    let v16 = built.contains(MipView::V16).then(|| {
+        view_v16(
+            pipeline.supplied_parts.as_ref().expect("V16 reads W"),
+            stored_w_s.as_ref().expect("V16 joins the stored W"),
+            supplier_stream.expect("V16 reads Supplier"),
+        )
+    });
+    let v2 = built.contains(MipView::V2).then(|| {
+        view_v2(
+            stored_w_s.as_ref().expect("V2 joins the stored W"),
+            supplier_stream.expect("V2 joins Supplier"),
+            nation_integral.as_ref().expect("V2 joins Nation"),
+            region_integral.as_ref().expect("V2 joins Region"),
+        )
+    });
 
     let inputs = TrieInputs {
         parts,
         supplies,
         lines,
         suppliers: suppliers.map(|(_, handle)| handle),
+        nations: nations.map(|(_, handle)| handle),
+        regions: regions.map(|(_, handle)| handle),
     };
     let streams = ViewStreams {
+        v2,
         v14: pipeline.v14,
         v16,
         v17: pipeline.v17,
@@ -260,9 +326,9 @@ fn trie_pipeline(
         )
     });
 
-    // `ΔW = Δ(PS ⋈ P)`, shared by `V16` and `V20`, each of which takes its own
-    // columns out of it.
-    let supplied_parts = [MipView::V16, MipView::V20]
+    // `ΔW = Δ(PS ⋈ P)`, shared by `V2`, `V16` and `V20`. `V20` projects it; the
+    // others go on with it above the sort boundary.
+    let supplied_parts = [MipView::V2, MipView::V16, MipView::V20]
         .into_iter()
         .any(|view| built.contains(view))
         .then(|| {
@@ -283,15 +349,21 @@ fn trie_pipeline(
                 Tup4::new(partkey.0, part.4.clone(), supply.0, supply.1)
             })
         });
-    let supplied_parts =
-        supplied_parts
-            .filter(|_| built.contains(MipView::V16))
-            .map(|supplied_parts| {
-                supplied_parts.map_index(|Tup3(_, supply, part)| {
-                    let group = Tup3::new(part.1.clone(), part.0.clone(), part.2);
-                    (Tup1::new(supply.0), group)
-                })
-            });
+    let supplied_parts = supplied_parts
+        .filter(|_| built.contains(MipView::V16) || built.contains(MipView::V2))
+        .map(|supplied_parts| {
+            supplied_parts.map_index(|Tup3(partkey, supply, part)| {
+                let columns = Tup6::new(
+                    part.1.clone(),
+                    part.0.clone(),
+                    part.2,
+                    partkey.0,
+                    part.5.clone(),
+                    supply.2,
+                );
+                (Tup1::new(supply.0), columns)
+            })
+        });
     PipelineStreams {
         v14,
         v17,
@@ -300,6 +372,87 @@ fn trie_pipeline(
         supplied_parts,
     }
 }
+
+/// `V2` as the catalog registers it: the same record and relation as the generated
+/// circuit's.
+#[derive(Clone, Debug, Eq, PartialEq, Default, PartialOrd, Ord)]
+pub struct V2Record {
+    field0: i64,
+    field1: SqlString,
+    field2: SqlString,
+    field3: i32,
+    field4: i64,
+    field5: SqlDecimal<15, 2>,
+    field6: SqlString,
+    field7: SqlString,
+    field8: SqlString,
+    field9: SqlDecimal<15, 2>,
+    field10: SqlString,
+    field11: SqlString,
+    field12: SqlString,
+}
+
+impl From<V2Record> for V2Tuple {
+    fn from(t: V2Record) -> Self {
+        Tup13::new(
+            t.field0, t.field1, t.field2, t.field3, t.field4, t.field5, t.field6, t.field7,
+            t.field8, t.field9, t.field10, t.field11, t.field12,
+        )
+    }
+}
+
+impl From<V2Tuple> for V2Record {
+    fn from(t: V2Tuple) -> Self {
+        Self {
+            field0: t.0,
+            field1: t.1,
+            field2: t.2,
+            field3: t.3,
+            field4: t.4,
+            field5: t.5,
+            field6: t.6,
+            field7: t.7,
+            field8: t.8,
+            field9: t.9,
+            field10: t.10,
+            field11: t.11,
+            field12: t.12,
+        }
+    }
+}
+
+deserialize_table_record!(V2Record["v2", Variant, 13] {
+    (field0, "p_partkey", false, i64, |_| None),
+    (field1, "p_mfgr", false, SqlString, |_| None),
+    (field2, "p_type", false, SqlString, |_| None),
+    (field3, "p_size", false, i32, |_| None),
+    (field4, "s_suppkey", false, i64, |_| None),
+    (field5, "ps_supplycost", false, SqlDecimal<15, 2>, |_| None),
+    (field6, "s_name", false, SqlString, |_| None),
+    (field7, "s_address", false, SqlString, |_| None),
+    (field8, "s_phone", false, SqlString, |_| None),
+    (field9, "s_acctbal", false, SqlDecimal<15, 2>, |_| None),
+    (field10, "s_comment", false, SqlString, |_| None),
+    (field11, "n_name", false, SqlString, |_| None),
+    (field12, "r_name", false, SqlString, |_| None)
+});
+serialize_table_record!(V2Record[13]{
+    field0["p_partkey"]: i64,
+    field1["p_mfgr"]: SqlString,
+    field2["p_type"]: SqlString,
+    field3["p_size"]: i32,
+    field4["s_suppkey"]: i64,
+    field5["ps_supplycost"]: SqlDecimal<15, 2>,
+    field6["s_name"]: SqlString,
+    field7["s_address"]: SqlString,
+    field8["s_phone"]: SqlString,
+    field9["s_acctbal"]: SqlDecimal<15, 2>,
+    field10["s_comment"]: SqlString,
+    field11["n_name"]: SqlString,
+    field12["r_name"]: SqlString
+});
+
+const V2_SCHEMA: &str = r#"{"name":"v2","case_sensitive":false,"fields":[{"name":"p_partkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"p_mfgr","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"p_type","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"p_size","case_sensitive":false,"columntype":{"nullable":false,"type":"INTEGER"},"unused":false},{"name":"s_suppkey","case_sensitive":false,"columntype":{"nullable":false,"type":"BIGINT"},"unused":false},{"name":"ps_supplycost","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"s_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"s_address","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"s_phone","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"s_acctbal","case_sensitive":false,"columntype":{"nullable":false,"precision":15,"scale":2,"type":"DECIMAL"},"unused":false},{"name":"s_comment","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"n_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false},{"name":"r_name","case_sensitive":false,"columntype":{"nullable":false,"precision":-1,"type":"VARCHAR"},"unused":false}],"materialized":true}"#;
 
 /// `V14` as the catalog registers it: the same record and relation as the
 /// generated circuit's.
@@ -562,6 +715,13 @@ const V20_SCHEMA: &str = r#"{"name":"v20","case_sensitive":false,"fields":[{"nam
 pub fn build(circuit: &mut RootCircuit, state: MipViews) -> Result<(Catalog, TrieInputs), Error> {
     let mut catalog = Catalog::new();
     let (inputs, views) = views(circuit, state);
+    if let Some(v2) = views.v2 {
+        catalog.register_materialized_output_zset_persistent::<_, V2Record>(
+            Some("q14-trie-view-circuit/v2"),
+            v2,
+            V2_SCHEMA,
+        );
+    }
     if let Some(v14) = views.v14 {
         catalog.register_materialized_output_zset_persistent::<_, V14Record>(
             Some("q14-trie-view-circuit/v14"),

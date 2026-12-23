@@ -12,7 +12,7 @@ use dbsp::trace::merged_index::Pass;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
-use crate::data::{Change, Line, Part, Partsupp, Reference, Supplier};
+use crate::data::{Change, Line, Nation, Part, Partsupp, Reference, Region, Supplier};
 use crate::pipeline::Pipeline;
 use crate::views;
 
@@ -22,6 +22,7 @@ fn part(key: i64, part_type: &str) -> Part {
     Part {
         key,
         name: format!("{part_type} {key}"),
+        manufacturer: format!("Manufacturer#{key}"),
         brand: format!("Brand#{key}"),
         part_type: part_type.into(),
         size: 5,
@@ -46,6 +47,27 @@ fn branded_part(key: i64, part_type: &str, brand: &str) -> Part {
     }
 }
 
+/// Regions 1 and 2, which the first transaction loads and nothing changes.
+fn regions() -> Vec<(Region, bool)> {
+    inserted([(1, "EUROPE"), (2, "ASIA")].map(|(key, name)| Region {
+        key,
+        name: name.into(),
+        comment: "region".into(),
+    }))
+}
+
+/// Nations 1 to 3, loaded with the regions. The region of nation 3 does not exist.
+fn nations() -> Vec<(Nation, bool)> {
+    let rows = [(1, "FRANCE", 1), (2, "CHINA", 2), (3, "ATLANTIS", 3)];
+    inserted(rows.map(|(key, name, region_key)| Nation {
+        key,
+        name: name.into(),
+        region_key,
+        comment: "nation".into(),
+    }))
+}
+
+/// A supplier of nation 1.
 fn supplier(key: i64, comment: &str) -> Supplier {
     Supplier {
         key,
@@ -58,6 +80,14 @@ fn supplier(key: i64, comment: &str) -> Supplier {
     }
 }
 
+/// `supplier`, moved to another nation.
+fn of_nation(supplier: Supplier, nation_key: i64) -> Supplier {
+    Supplier {
+        nation_key,
+        ..supplier
+    }
+}
+
 /// A comment that V16 looks for.
 const COMPLAINTS: &str = "loud Customer, many Complaints";
 
@@ -66,6 +96,7 @@ fn partsupp(part_key: i64, supplier_key: i64, available: i32) -> Partsupp {
         part_key,
         supplier_key,
         available,
+        cost_cents: 100 * supplier_key + i64::from(available),
     }
 }
 
@@ -121,8 +152,10 @@ fn general_fixtures() -> Vec<Fixture> {
         (
             "load",
             Change {
+                regions: regions(),
+                nations: nations(),
                 parts: inserted([part(1, "A"), part(2, "B"), part(3, "C"), part(4, "D")]),
-                // No supplier exists yet, so none has a complaint.
+                // No supplier exists yet, so none has a complaint, and V2 is empty.
                 suppliers: Vec::new(),
                 partsupps: inserted([
                     partsupp(1, 10, 5),
@@ -445,6 +478,61 @@ fn general_fixtures() -> Vec<Fixture> {
             },
             false,
         ),
+        // The rest only V2 tells apart. Supplier 10 moves to a nation of another
+        // region, 30 to one whose region does not exist, and 50 to one that does
+        // not exist itself.
+        (
+            "suppliers-move-to-other-nations",
+            Change {
+                suppliers: inserted([
+                    of_nation(supplier(10, COMPLAINTS), 2),
+                    of_nation(supplier(30, COMPLAINTS), 3),
+                    of_nation(supplier(50, "quiet"), 4),
+                ]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // A supply changes its cost and nothing else, and a part its manufacturer.
+        (
+            "a-cost-and-a-manufacturer-change",
+            Change {
+                parts: inserted([Part {
+                    manufacturer: "another".into(),
+                    ..branded_part(21, "T", "B")
+                }]),
+                partsupps: inserted([Partsupp {
+                    cost_cents: 7,
+                    ..partsupp(20, 10, 1)
+                }]),
+                ..Change::default()
+            },
+            false,
+        ),
+        // Every table of V2 that may change does. Supplier 30 returns to a nation
+        // with a region while one of its supplies changes its cost; 10 changes its
+        // balance while its part is retyped; and 50, still nowhere, goes.
+        (
+            "suppliers-return-while-their-supplies-change",
+            Change {
+                suppliers: [
+                    (of_nation(supplier(30, "quiet"), 2), true),
+                    (
+                        Supplier {
+                            balance_cents: -5,
+                            ..of_nation(supplier(10, COMPLAINTS), 2)
+                        },
+                        true,
+                    ),
+                    (supplier(50, "quiet"), false),
+                ]
+                .into(),
+                parts: inserted([branded_part(20, "V", "B")]),
+                partsupps: inserted([partsupp(21, 30, 9)]),
+                ..Change::default()
+            },
+            true,
+        ),
     ]
 }
 
@@ -667,6 +755,56 @@ fn the_net_delta_has_whole_rows_for_upserts_and_deletions() -> Result<()> {
     Ok(())
 }
 
+/// Nation and Region load in the first transactions, before any supply or line item.
+/// A later change of either is refused before a circuit sees it, so the pipeline goes
+/// on as if nothing had been asked.
+#[test]
+fn nation_and_region_are_refused_after_the_load() -> Result<()> {
+    let unchanging = || Change {
+        regions: regions(),
+        nations: nations(),
+        ..Change::default()
+    };
+    let supply = || Change {
+        partsupps: inserted([partsupp(1, 10, 5)]),
+        ..Change::default()
+    };
+    let shipment = || Change {
+        lines: inserted([line(100, 1, 1, 10)]),
+        ..Change::default()
+    };
+    let refused = |pipeline: &mut Pipeline, change: Change| {
+        let error = pipeline.transact(change, false).err().unwrap().to_string();
+        assert!(error.contains("assumed unchanging"), "{error}");
+    };
+    for first in [unchanging(), supply(), shipment()] {
+        let mut pipeline = Pipeline::new(config())?;
+        // Other tables leave them open.
+        let parts = Change {
+            parts: inserted([part(1, "A")]),
+            suppliers: inserted([supplier(10, "quiet")]),
+            ..Change::default()
+        };
+        pipeline.transact(parts, false)?;
+        pipeline.transact(first, false)?;
+        for late in [
+            Change {
+                regions: regions(),
+                ..Change::default()
+            },
+            Change {
+                nations: deleted([nations().remove(0).0]),
+                ..supply()
+            },
+        ] {
+            refused(&mut pipeline, late);
+        }
+        let net_delta = pipeline.transact(Change::default(), false)?.net_delta;
+        assert_eq!(net_delta.len(), 0);
+    }
+    Ok(())
+}
+
 /// The scan session's two passes give the same transcript.
 #[cfg(feature = "merged-index")]
 #[test]
@@ -684,13 +822,14 @@ fn the_transcript_does_not_depend_on_the_pass() -> Result<()> {
     Ok(())
 }
 
-/// One random state of small tables: 2 suppliers, each absent or with a comment
-/// that V16 looks for or not; 4 parts (each absent or of 2 types and 2 sizes, a
+/// One random state of small tables: the fixtures' nations and regions, the same in
+/// every state; 2 suppliers, each absent or with a comment that V16 looks for or not,
+/// in any nation, or in one that does not exist; 4 parts (each absent or of 2 types and 2 sizes, a
 /// column of V19), all of one brand, so that they share groups of V16;
 /// Partsupp rows over the 2 suppliers; and 6 line items, each absent or on a random
 /// part and supplier, by air or by truck, and light or heavy.
 fn arbitrary_state() -> impl Strategy<Value = Reference> {
-    let suppliers = prop::collection::vec(prop::option::of(any::<bool>()), 2);
+    let suppliers = prop::collection::vec(prop::option::of((any::<bool>(), 1..=4i64)), 2);
     let parts = prop::collection::vec(prop::option::of((0..2usize, 5..=6i32)), 4);
     let partsupps = prop::collection::vec(prop::option::of(0..2i32), 8);
     let line_slot = (
@@ -703,11 +842,16 @@ fn arbitrary_state() -> impl Strategy<Value = Reference> {
     let tables = (suppliers, parts, partsupps, lines);
     tables.prop_map(|(suppliers, parts, partsupps, lines)| {
         let mut state = Reference::default();
-        let mut change = Change::default();
-        for (key, complains) in suppliers.into_iter().enumerate() {
-            if let Some(complains) = complains {
+        let mut change = Change {
+            regions: regions(),
+            nations: nations(),
+            ..Change::default()
+        };
+        for (key, supplied) in suppliers.into_iter().enumerate() {
+            if let Some((complains, nation_key)) = supplied {
                 let comment = if complains { COMPLAINTS } else { "quiet" };
-                change.suppliers.push((supplier(key as i64, comment), true));
+                let supplier = of_nation(supplier(key as i64, comment), nation_key);
+                change.suppliers.push((supplier, true));
             }
         }
         for (key, part_type) in parts.into_iter().enumerate() {
@@ -763,6 +907,8 @@ fn change_between(before: &Reference, after: &Reference) -> Change {
         upserts.chain(deletions).collect()
     }
     Change {
+        regions: rows(&before.regions, &after.regions),
+        nations: rows(&before.nations, &after.nations),
         suppliers: rows(&before.suppliers, &after.suppliers),
         parts: rows(&before.parts, &after.parts),
         partsupps: rows(&before.partsupps, &after.partsupps),

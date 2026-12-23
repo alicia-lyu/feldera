@@ -3,7 +3,7 @@
 //! The program maintains a chosen subset of the views in `views/`, fixed when
 //! it is built and the same in both modes, so that one view's cost is the full
 //! set against the set without it (user decision of 2026-12-14). The Cargo
-//! features `view-v14` and its siblings, all on by default, select the set. The
+//! features `view-v2` and its siblings, all on by default, select the set. The
 //! native circuit is generated for the same set (`generate.sh --views`), and the
 //! reconstructed circuit takes the same features; `Pipeline::new` refuses a
 //! view circuit that holds another set. The checks, the transcripts, and the
@@ -13,6 +13,7 @@
 //! `merged_index_p::mip_views::MipView` with its circuit.
 
 #[cfg(not(any(
+    feature = "view-v2",
     feature = "view-v14",
     feature = "view-v16",
     feature = "view-v17",
@@ -24,6 +25,7 @@ compile_error!("the program maintains at least one view: enable `view-v14` or a 
 /// A view of `views/`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum View {
+    V2,
     V14,
     V16,
     V17,
@@ -33,11 +35,19 @@ pub enum View {
 
 impl View {
     /// Every view, in the order of the report and the transcripts.
-    pub const ALL: [View; 5] = [View::V14, View::V16, View::V17, View::V19, View::V20];
+    pub const ALL: [View; 6] = [
+        View::V2,
+        View::V14,
+        View::V16,
+        View::V17,
+        View::V19,
+        View::V20,
+    ];
 
     /// The view's name in SQL and in the catalog.
     pub const fn name(self) -> &'static str {
         match self {
+            View::V2 => "V2",
             View::V14 => "V14",
             View::V16 => "V16",
             View::V17 => "V17",
@@ -49,6 +59,7 @@ impl View {
     /// Whether this build maintains the view (its Cargo feature is on).
     pub const fn is_built(self) -> bool {
         match self {
+            View::V2 => cfg!(feature = "view-v2"),
             View::V14 => cfg!(feature = "view-v14"),
             View::V16 => cfg!(feature = "view-v16"),
             View::V17 => cfg!(feature = "view-v17"),

@@ -7,8 +7,8 @@
 //!
 //! | Delta | Key | Value: the columns, and the views that read them |
 //! | --- | --- | --- |
-//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V14, V16); `p_brand` (V16, V17, V19); `p_container` (V17, V19); `p_size` (V16, V19); `p_name` (V20) |
-//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey` (V16, V20), `ps_availqty` (V20) |
+//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V2, V14, V16); `p_brand` (V16, V17, V19); `p_container` (V17, V19); `p_size` (V2, V16, V19); `p_name` (V20); `p_mfgr` (V2) |
+//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey` (V2, V16, V20), `ps_availqty` (V20), `ps_supplycost` (V2) |
 //! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice` (V14, V17, V19), `l_discount` (V14, V19), `l_shipdate` (V14), `l_quantity` (V17, V19), `l_shipinstruct`, `l_shipmode` (V19) |
 //!
 //! The union does not narrow for a subset of the views, as native's view
@@ -17,7 +17,7 @@
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup2, Tup5, Tup9},
+    utils::{Tup1, Tup3, Tup6, Tup9},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -33,12 +33,12 @@ use crate::{
 pub type PartNode = Tup1<i64>;
 
 /// The columns of a part that some view reads: `(p_type, p_brand, p_size,
-/// p_container, p_name)`. A column that a further view adds goes last, so the
+/// p_container, p_name, p_mfgr)`. A column that a further view adds goes last, so the
 /// positions of the others stay.
-pub type PartColumns = Tup5<SqlString, SqlString, i32, SqlString, SqlString>;
+pub type PartColumns = Tup6<SqlString, SqlString, i32, SqlString, SqlString, SqlString>;
 
-/// A supply below its part: `(ps_suppkey, ps_availqty)`.
-pub type SupplyRow = Tup2<i64, i32>;
+/// A supply below its part: `(ps_suppkey, ps_availqty, ps_supplycost)`.
+pub type SupplyRow = Tup3<i64, i32, SqlDecimal<15, 2>>;
 
 /// A line item below its part: `(l_suppkey, l_orderkey, l_linenumber,
 /// l_extendedprice, l_discount, l_shipdate, l_quantity, l_shipinstruct,
@@ -75,12 +75,13 @@ pub fn unfold_part(key: &Key, payload: &Payload) -> Result<(PartNode, PartColumn
     match (key, payload) {
         (Key::PartByPartkey(key), Payload::PartByPartkey(payload)) => Ok((
             Tup1(key.partkey),
-            Tup5(
+            Tup6(
                 payload.p_type.clone(),
                 payload.p_brand.clone(),
                 payload.p_size,
                 payload.p_container.clone(),
                 payload.p_name.clone(),
+                payload.p_mfgr.clone(),
             ),
         )),
         other => Err(format!("expected a Part entry, found {other:?}")),
@@ -90,9 +91,10 @@ pub fn unfold_part(key: &Key, payload: &Payload) -> Result<(PartNode, PartColumn
 /// A Partsupp entry as a row of [`PartsuppByPartkeyVector`].
 pub fn unfold_supply(key: &Key, payload: &Payload) -> Result<(PartNode, SupplyRow), String> {
     match (key, payload) {
-        (Key::PartsuppByPartkeySuppkey(key), Payload::PartsuppByPartkeySuppkey(payload)) => {
-            Ok((Tup1(key.partkey), Tup2(key.suppkey, payload.ps_availqty)))
-        }
+        (Key::PartsuppByPartkeySuppkey(key), Payload::PartsuppByPartkeySuppkey(payload)) => Ok((
+            Tup1(key.partkey),
+            Tup3(key.suppkey, payload.ps_availqty, payload.ps_supplycost),
+        )),
         other => Err(format!("expected a Partsupp entry, found {other:?}")),
     }
 }
