@@ -22,7 +22,8 @@ A `ReaderDefinition` names its class (`type Class: ReaderClass<Self::Key, Self::
 | Class | `Batch<K, V>` | `Weight` | Readers |
 | --- | --- | --- | --- |
 | `JoinPartner` | `OrdIndexedZSet<K, V>` | `ZWeight` | `C⁺`, `O⁻`, `J⁺`, `O⁺`, `L⁻`, `D⁻` and `Q⁻` (the output integral of an aggregate's upsert, which a join also reads), MI_P's `P⁺`, `L⁻` and `PS⁻`, V17's `A⁻` and `J⁺`, and the readers of the tests |
-| `AggregateInput<W>` | `OrdWSet<K, W, DynWeight>` (`V = ()`) | `W` | `N⁺` (`W = ZWeight`), V18's `S⁺` (`W = Tup3<SqlDecimal<38, 2>, i64, i64>`), and V17's `S⁺` (`W = Tup3<SqlDecimal<38, 5>, i64, SqlDecimal<38, 5>>`) |
+| `AggregateInput<W>` | `OrdWSet<K, W, DynWeight>` (`V = ()`) | `W` | `N⁺` (`W = ZWeight`) and `S⁺` (`W = Tup3<SqlDecimal<38, 2>, i64, i64>`); Q21's `N⁺` (`W = Tup2<i64, i64>`, the total `(n_other, late_other)`) |
+| `ZSetInput` | `OrdZSet<K>` (`V = ()`) | `ZWeight` | Q21's `LO⁻`, `distinct`'s input integral (`distinct` needs a batch type that matches its input, an `OrdZSet`; since 2026-12-22) |
 
 `AggregateInput<W>` is native's own type for an aggregate's input integral (`IncAggregateLinearFactories::aggregate_factories` is an `IncAggregateFactories<OrdWSet<I::Key, R>, …>`, and the typed `weigh` returns an `OrdWSet<Z::Key, T, DynWeight>`). It holds no value, so the class accepts only a unit `V`: Rust's trait system refuses a definition that pairs `AggregateInput` with another value type.
 
