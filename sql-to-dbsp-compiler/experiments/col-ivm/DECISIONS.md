@@ -405,6 +405,12 @@ The user chose Q21, the last of COL's eleven queries, on 2026-12-22 and approved
 - **The pair-keyed readers stay on the trie.** A pair is not a trie node, but it sorts under its order's prefix, so every request is an order and every read stays inside that order's lines. The hook (`Q21Query`, which has its own accumulator, a deviation from generalizing `NodeAccumulator`) builds five readers of its own: `LO⁻`, `P⁺`, `N⁺`, `D⁻` and `LO⁺` ([merged-index-col/CLAUDE.md](../merged-index-col/CLAUDE.md#q21s-view-srcq21rs-srcq21)). `distinct` gets a supplied snapshot reader in DBSP ([crates/dbsp/CLAUDE.md](../../../crates/dbsp/CLAUDE.md)) and a reader class, `ZSetInput`, for its input integral.
 - **Columns.** `Orders` gains `o_orderstatus` and Supplier `s_name` in the view circuit's tables, `O⁺` (the shared reader) gains `o_orderstatus` (`OrderAfter`, a third column that V12 and V4 ignore), and `ΔO`'s columns (`OrderColumns`) gain it as their last. The index payload already had it.
 - **Measurement version 37.** Both modes' images are invalid ([MEASUREMENT.md](MEASUREMENT.md)).
+- **The build's other departures are confirmed** (the user, 2026-12-22):
+  - `O⁺` carries `o_orderstatus`, which touched Q4's and Q12's code without changing their outputs;
+  - the reader class `ZSetInput` exists because `distinct` needs an old-weights batch of its input's type;
+  - `check_manifest.py` drops the summed `L⁻` sources of V13 and V21 from the lower bound on a reader's union requests;
+  - there are 22 `q21-*` fixtures, and `q21-order-moves` moves only the order;
+  - a test-only registry lock in the driver fixes the flaky storage-backed diagnostics test.
 
 ### 2026-12-22: The version 36 pilots: clustered customers, K = 10, 100 and 1,000
 
