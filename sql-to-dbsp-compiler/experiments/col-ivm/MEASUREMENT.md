@@ -29,7 +29,7 @@ Nothing here infers an unmeasured quantity.
 ## Current state
 
 - **Version 37 is built and verified, not measured.** It adds `V21` (Q21, the eleventh and last COL view: the late lines of fulfilled orders whose supplier is the only late one of an order that has another supplier) and the columns `o_orderstatus` and `s_name` of the view circuit's `Orders` and `Supplier` tables, and no input file ([what it changes](#the-eleventh-view-v21-version-37)). Both modes' images are invalid. Only the Mac view check of 2026-12-22 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 36 or earlier.
-- **Version 36 (ten views, `V3` to `V13`) is being measured** ([results so far](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress)). It adds `V13` (Q13, the tenth view) and the column `o_comment` of the view circuit's `Orders` table ([what it changes](#the-tenth-view-v13-version-36)). With dbgen keys at K = 10 the merged index wins the view circuit in both refreshes and both arms, by 49 to 58%; native wins the base RF2 by 34 to 38%.
+- **Version 36 (ten views, `V3` to `V13`) is being measured** ([results so far](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress)). It adds `V13` (Q13, the tenth view) and the column `o_comment` of the view circuit's `Orders` table ([what it changes](#the-tenth-view-v13-version-36)). With dbgen keys the merged index wins the view circuit in both refreshes, both arms and at K = 10, 100 and 1,000, by 43 to 61%; native wins the base RF2 by 22 to 38%.
 - **Version 35 is built and verified, not measured.** It adds `V22` (Q22, the ninth view: the customers with no order) and no table ([what it changes](#the-ninth-view-v22-version-35)). Both modes' images are invalid. Only the Mac view check of 2026-12-21 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier, or of version 36.
 - **Version 34 is built and verified, not measured.** It adds `V7` and `V8` (Q7 and Q8, the seventh and eighth views) and Part ([what it changes](#the-seventh-and-eighth-views-v7-and-v8-version-34)). Both modes' images are invalid. Only the Mac view check of 2026-12-21 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier, or of version 36.
 - **Version 33 is built and verified, not measured.** It changes the shape of `reader_counts` (each source's own `requests` and `entries_filtered`, in `sources`) and states the per-order aggregate's σ and weight in one place, with no change to any view's output ([what it changes](#reader-counts-by-source-version-33)). It follows version 32 (`V18`, the sixth view: a second aggregate over the per-order aggregate's code, with a sum, widening Orders and Lineitem, [what it changes](#the-sixth-view-v18-version-32)). No image has been built for a Linux run and no run made at version 32 or 33, and every earlier image is invalid; every number below of a measured run is of version 28 or earlier, or of version 36.
@@ -80,7 +80,7 @@ Nothing here infers an unmeasured quantity.
 
 ## Version 36: the clustered pilots, ten views (2026-12-23, in progress)
 
-**Status.** The two dbgen K = 10 timed pilots are measured. The other ten timed pilots (dbgen K = 100 and 1,000; uuid K = 10, 100 and 1,000) and the four K = 10 `--diagnostics` reruns are not yet recorded here ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
+**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) and the four K = 10 `--diagnostics` reruns are not yet recorded here ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
 
 **Settings.**
 - **The views.** `V3 V12 V4 V10 V5 V18 V7 V8 V22 V13`, timed together in `ivm_ms`. `V21` (version 37) is not in these runs.
@@ -91,13 +91,18 @@ Nothing here infers an unmeasured quantity.
 
 ### Which mode wins each combination (version 36)
 
-Both pilots completed, qualified in both modes, and recorded no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is; "level" means within 5%. Refreshes 2 and later.
+All pilots below completed, qualified in both modes, and recorded no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is; "level" means within 5%. Refreshes 2 and later.
 
 | Keys | K | Arm | View RF1 | View RF2 | View verdict | Base (amortized) RF1 / RF2 |
 | --- | ---: | --- | --- | --- | --- | --- |
 | dbgen | 10 | stock | merged-index, 49% | merged-index, 58% | **merged-index** | level / native 38% |
 | dbgen | 10 | budgets-m64 | merged-index, 49% | merged-index, 57% | **merged-index** | native 8% / native 34% |
+| dbgen | 100 | stock | merged-index, 49% | merged-index, 61% | **merged-index** | native 6% / native 28% |
+| dbgen | 100 | budgets-m64 | merged-index, 49% | merged-index, 59% | **merged-index** | native 12% / native 30% |
+| dbgen | 1,000 | stock | merged-index, 47% | merged-index, 60% | **merged-index** | level / native 22% |
+| dbgen | 1,000 | budgets-m64 | merged-index, 43% | merged-index, 56% | **merged-index** | native 9% / native 33% |
 
+- **A transaction grows with K, a refresh does not.** The three K split the same 15,000 orders per refresh into about 6,000, 735 and 75 transactions, so p50 compares modes within one K.
 - **Limits.** One repetition, clustered customers only. Version 28 measured three views on another machine, so the shift from it is not attributed to a cause.
 
 ### Details of the version 36 pilots
@@ -108,6 +113,10 @@ Both pilots completed, qualified in both modes, and recorded no errors. A cell n
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- |
 | dbgen | 10 | stock | 48.04 / 64.26 / 73.60 | 24.47 / 37.66 / 43.56 | 57.98 / 83.71 / 191.40 | 24.28 / 36.73 / 42.29 | 8.94 / 14.46 | 9.09 / 23.30 |
 | dbgen | 10 | budgets-m64 | 16.21 / 18.72 / 20.04 | 8.21 / 10.71 / 11.75 | 21.57 / 26.77 / 29.19 | 9.25 / 12.30 / 13.78 | 8.33 / 13.85 | 9.08 / 20.92 |
+| dbgen | 100 | stock | 106.91 / 117.46 / 122.76 | 54.44 / 65.01 / 70.86 | 171.22 / 195.10 / 208.26 | 66.76 / 78.98 / 84.19 | 24.20 / 30.91 | 25.86 / 42.90 |
+| dbgen | 100 | budgets-m64 | 54.11 / 60.97 / 65.18 | 27.59 / 32.81 / 35.74 | 99.56 / 113.26 / 121.33 | 40.71 / 47.53 / 51.80 | 22.63 / 31.83 | 25.72 / 45.30 |
+| dbgen | 1,000 | stock | 515.26 / 546.90 / 563.09 | 275.23 / 295.25 / 302.89 | 1038.40 / 1157.54 / 1222.11 | 419.09 / 454.60 / 479.09 | 184.18 / 199.66 | 189.01 / 257.26 |
+| dbgen | 1,000 | budgets-m64 | 379.28 / 427.42 / 441.22 | 217.03 / 236.58 / 243.59 | 819.36 / 869.49 / 926.70 | 359.72 / 384.36 / 392.21 | 171.88 / 189.42 | 188.86 / 281.26 |
 
 **Reads per transaction** (`compare_arms.py`). The scan's reads are shared by the ten views.
 
@@ -115,6 +124,10 @@ Both pilots completed, qualified in both modes, and recorded no errors. A cell n
 | --- | ---: | --- | --- | --- | --- | --- | --- |
 | dbgen | 10 | stock | 93.5 / 149.6 | 37.5 / 98.9 | 2.2 / 5.3 | 9.6 / 24.7 | 12.00 / 8.91 |
 | dbgen | 10 | budgets-m64 | 46.1 / 87.1 | 32.0 / 71.9 | 3.2 / 7.7 | 3.2 / 8.1 | 6.16 / 6.19 |
+| dbgen | 100 | stock | 378.4 / 681.3 | 137.8 / 205.4 | 12.0 / 43.2 | 56.9 / 193.8 | 47.73 / 67.96 |
+| dbgen | 100 | budgets-m64 | 215.2 / 427.5 | 117.7 / 180.1 | 17.4 / 63.5 | 17.8 / 67.4 | 33.87 / 51.26 |
+| dbgen | 1,000 | stock | 2313.3 / 4569.9 | 1030.9 / 1140.0 | 108.7 / 421.3 | 441.6 / 1776.1 | 346.76 / 845.43 |
+| dbgen | 1,000 | budgets-m64 | 1867.4 / 3716.7 | 961.1 / 1040.1 | 156.3 / 600.4 | 213.0 / 910.1 | 309.58 / 671.70 |
 
 **Pressure and memory** (after each refresh; window peak / end RSS, MiB).
 
@@ -124,6 +137,14 @@ Both pilots completed, qualified in both modes, and recorded no errors. A cell n
 | dbgen | 10 | stock | merged-index | critical × 5 | 36,964 (2120 s) | 828 / 792 |
 | dbgen | 10 | budgets-m64 | native | critical × 5 | 18 (44 s) | 903 / 878 |
 | dbgen | 10 | budgets-m64 | merged-index | critical × 5 | 6 (27 s) | 788 / 758 |
+| dbgen | 100 | stock | native | critical × 5 | 17,607 (771 s) | 836 / 823 |
+| dbgen | 100 | stock | merged-index | critical × 5 | 6,636 (502 s) | 770 / 748 |
+| dbgen | 100 | budgets-m64 | native | critical × 5 | 21 (58 s) | 849 / 820 |
+| dbgen | 100 | budgets-m64 | merged-index | critical × 5 | 6 (25 s) | 725 / 712 |
+| dbgen | 1,000 | stock | native | critical × 5 | 2,189 (167 s) | 794 / 761 |
+| dbgen | 1,000 | stock | merged-index | critical × 5 | 757 (166 s) | 714 / 685 |
+| dbgen | 1,000 | budgets-m64 | native | critical × 5 | 21 (56 s) | 817 / 806 |
+| dbgen | 1,000 | budgets-m64 | merged-index | critical × 5 | 8 (34 s) | 700 / 649 |
 
 ## Version 28: the clustered K = 10 pilots, V3, V12 and V4 (2026-12-10)
 
