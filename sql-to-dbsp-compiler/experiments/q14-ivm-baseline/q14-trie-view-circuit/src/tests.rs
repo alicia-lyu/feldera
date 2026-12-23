@@ -693,9 +693,8 @@ fn clusters_with_enclosing_regions(graph_json: &str) -> Vec<(String, Vec<String>
     found
 }
 
-/// The stored `W` is the only integral of `ΔW`: V16's antijoin and V2's join reuse it
-/// through DBSP's trace cache instead of building others. The trie pipeline keeps no
-/// trace.
+/// The stored `W` is the only integral of `ΔW`: `shared_pipeline_output` builds it, and
+/// V16's and V2's joins read it. The trie pipeline keeps no trace.
 #[test]
 fn the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline() {
     let state = MipViews::new(ViewSet::ALL);
@@ -720,23 +719,20 @@ fn the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline() {
     };
     assert_eq!(within(TRIE_PIPELINE_REGION), 0, "{traces:#?}");
     assert_eq!(within(STORED_W_REGION), 1, "{traces:#?}");
-    // The antijoin's own two are the suppliers with complaints: their distinct
-    // keys, and the join's trace of those.
-    assert_eq!(within("antijoin"), 2, "{traces:#?}");
-    let named = |name: &str, enclosing: &[&str]| {
+    let within_root = |wanted: &str| {
         traces
             .iter()
-            .filter(|(trace, regions)| trace == name && *regions == enclosing)
+            .filter(|(name, enclosing)| name == wanted && *enclosing == ["root"])
             .count()
     };
-    // V2's join has one of its own, Supplier's. Nation and Region are plain
-    // integrals, since a change of theirs never comes.
-    assert_eq!(
-        named("shard_accumulate_trace", &["root", "join"]),
-        1,
-        "{traces:#?}"
-    );
-    assert_eq!(named("integrate", &["root"]), 2, "{traces:#?}");
+    // The partners' own traces: the complaining suppliers' keys for V16, and Supplier for
+    // V2. Nation and Region are plain integrals, since a change of theirs never comes.
+    assert_eq!(within_root("accumulate_trace"), 1, "{traces:#?}");
+    assert_eq!(within_root("shard_accumulate_trace"), 1, "{traces:#?}");
+    assert_eq!(within_root("integrate"), 2, "{traces:#?}");
+    // One delayed trace of the stored `W` serves both partners' changes; the other two
+    // belong to V16's distincts, of the suppliers' keys and of the counted pairs.
+    assert_eq!(graph.matches("AccumulateDelayTrace").count(), 3);
 }
 
 /// One random state of small tables: 2 suppliers, each absent or in some nation and
