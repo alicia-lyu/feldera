@@ -296,7 +296,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 7;
+    const FORMAT: u32 = 9;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 

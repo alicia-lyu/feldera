@@ -417,19 +417,23 @@ impl Pipeline {
     /// steps; the reconstructed one takes all of it, which one collection
     /// prepared, in the first, and nothing in the rest.
     ///
-    /// Refuses a change of Nation or Region once they, a supply or a line item have
-    /// been loaded, before either circuit sees it, and in both modes, so that their
+    /// Refuses a change of Nation or Region once they, an order, a supply or a line item
+    /// have been loaded, before either circuit sees it, and in both modes, so that their
     /// transcripts stay comparable.
     pub fn transact(&mut self, change: Change, stepped: bool) -> Result<Committed> {
         let changes_unchanging_tables = !change.nations.is_empty() || !change.regions.is_empty();
         if changes_unchanging_tables && !self.unchanging_tables_open {
             bail!(
-                "Nation or Region changed after Nation, Region, a supply or a line item had been \
-                 loaded: they are assumed unchanging, and V2 and V9 keep no integral to answer a \
+                "Nation or Region changed after Nation, Region, an order, a supply or a line item \
+                 had been loaded: they are assumed unchanging, and V2 and V9 keep no integral to answer a \
                  change to them"
             );
         }
-        if changes_unchanging_tables || !change.partsupps.is_empty() || !change.lines.is_empty() {
+        if changes_unchanging_tables
+            || !change.orders.is_empty()
+            || !change.partsupps.is_empty()
+            || !change.lines.is_empty()
+        {
             self.unchanging_tables_open = false;
         }
         let mut timings = Timings::default();
