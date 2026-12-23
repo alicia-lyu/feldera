@@ -676,7 +676,7 @@
             "V2",
             "V16"
           ],
-          "role": "The one stored W of V2 and V16: Delta(Partsupp join Part) from the trie pipeline, by ps_suppkey with both views' columns, integrated in the region `stored_w`; V16's antijoin and V2's join with Supplier reuse it, read by the supplier delta (W- from dS). The complaining suppliers' traces (the filter's Min aggregate and its re-index, the antijoin's right side) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
+          "role": "The one stored W of V2 and V16: Delta(Partsupp join Part) from the trie pipeline, by ps_suppkey with both views' columns, integrated in the region `stored_w`; built by shared_pipeline_output, whose joins read it for V2's supplier delta (W- from dS) and for V16's delta of the complaining suppliers. The complaining suppliers' traces (their distinct's input and output) are empty when no supplier has a complaint, as at scale factor 0.01, and then hold no file.",
           "found_by": {
             "circuit": 1,
             "descriptor": "stored_w"
@@ -694,7 +694,7 @@
           "role": "V16 the distinct's input integral above the sort boundary: the antijoin's output re-indexed by group, with the supplier",
           "found_by": {
             "circuit": 1,
-            "descriptor": "MapIndexedZSet(AccumulateConcat(Map(Plus(JoinTrace(Empty left state(input), input), JoinTrace(Empty right state(input), input))), Plus(JoinTrace(DistinctIncrementalTotal(MapIndexedZSet(FilterVals)), Map(Plus(JoinTrace, JoinTrace))), JoinTrace(DistinctIncrementalTotal(MapIndexedZSet(FilterVals)), Map(Plus(JoinTrace, JoinTrace))))))"
+            "descriptor": "MapIndexedZSet(Minus(Map(Plus(JoinTrace(Empty left state(input), input), JoinTrace(Empty right state(input), input))), Plus(FlatMap(JoinTrace(DistinctIncrementalTotal(MapIndexedZSet), Map(Plus))), JoinTrace(DistinctIncrementalTotal(MapIndexedZSet(FilterVals)), FilterVals(Map(Plus))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -709,7 +709,7 @@
           "role": "V16 the count's input integral: each group's number of distinct suppliers, as the weight of a key-only row",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Weigh(DistinctIncrementalTotal(MapIndexedZSet(AccumulateConcat(Map(Plus(JoinTrace, JoinTrace)), Plus(JoinTrace(DistinctIncrementalTotal, Map), JoinTrace(DistinctIncrementalTotal, Map))))))"
+            "descriptor": "Weigh(DistinctIncrementalTotal(MapIndexedZSet(Minus(Map(Plus(JoinTrace, JoinTrace)), Plus(FlatMap(JoinTrace), JoinTrace(DistinctIncrementalTotal, FilterVals))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
@@ -724,7 +724,7 @@
           "role": "V16 the upsert's output: each group's count of suppliers",
           "found_by": {
             "circuit": 1,
-            "descriptor": "Upsert(AggregateIncremental(Weigh(DistinctIncrementalTotal(MapIndexedZSet(AccumulateConcat(Map, Plus))))))"
+            "descriptor": "Upsert(AggregateIncremental(Weigh(DistinctIncrementalTotal(MapIndexedZSet(Minus(Map, Plus))))))"
           },
           "count": {
             "keys": "SELECT COUNT(*) FROM (SELECT DISTINCT p_brand, p_type, p_size FROM partsupp JOIN part ON p_partkey = ps_partkey WHERE ps_suppkey NOT IN (SELECT s_suppkey FROM supplier WHERE s_comment GLOB '*Customer*Complaints*'))",
