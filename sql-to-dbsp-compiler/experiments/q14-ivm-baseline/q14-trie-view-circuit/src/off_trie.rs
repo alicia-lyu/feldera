@@ -5,12 +5,12 @@
 use dbsp::{
     circuit::RootCircuit,
     mono::SharedPipelineOutput,
-    utils::{Tup0, Tup1, Tup2, Tup3, Tup4, Tup6},
+    utils::{Tup0, Tup1, Tup10, Tup2, Tup3, Tup4, Tup6, Tup8},
     OrdIndexedZSet, OrdZSet, Stream,
 };
-use feldera_sqllib::{SqlDecimal, SqlString};
+use feldera_sqllib::{Date, SqlDecimal, SqlString};
 
-use crate::{Tup13, V16Tuple, V2Tuple};
+use crate::{Tup13, V16Tuple, V2Tuple, V9Tuple, STORED_W_REGION};
 
 /// The columns of a supplier that some view reads: `(s_comment, s_name, s_address,
 /// s_nationkey, s_phone, s_acctbal)`. A column that a further view adds goes last.
@@ -26,6 +26,10 @@ pub type NationVector = OrdIndexedZSet<Tup1<i64>, Tup2<SqlString, i64>>;
 /// The regions, indexed by `r_regionkey`: `(r_name)`, unchanging as the nations are.
 pub type RegionVector = OrdIndexedZSet<Tup1<i64>, Tup1<SqlString>>;
 
+/// The orders, indexed by `o_orderkey`: `(o_orderdate)`. An order may change at any
+/// time: TPC-H's refreshes insert and delete orders with their line items.
+pub type OrdersVector = OrdIndexedZSet<Tup1<i64>, Tup1<Date>>;
+
 /// One transaction's changes of the tables outside the index. They never reach it:
 /// the driver builds them from the base circuit's net delta.
 #[derive(Default)]
@@ -33,6 +37,7 @@ pub struct OffTrieDeltas {
     pub suppliers: SupplierVector,
     pub nations: NationVector,
     pub regions: RegionVector,
+    pub orders: OrdersVector,
 }
 
 /// `V16`'s grouping columns: `(p_brand, p_type, p_size)`.
@@ -51,6 +56,27 @@ pub type SuppliedPartVector = OrdIndexedZSet<Tup1<i64>, SuppliedPartColumns>;
 /// The stored `W` of [`SuppliedPartVector`], which `V2` and `V16` join with Supplier
 /// and with the suppliers that have complaints.
 pub type StoredSuppliedParts = SharedPipelineOutput<Tup1<i64>, SuppliedPartColumns>;
+
+/// The columns of a line item with its part and its supply that `V9` reads:
+/// `(p_partkey, p_name, l_linenumber, l_quantity, l_extendedprice, l_discount,
+/// ps_supplycost, l_suppkey)`.
+pub type SoldLineColumns = Tup8<
+    i64,
+    SqlString,
+    i32,
+    SqlDecimal<15, 2>,
+    SqlDecimal<15, 2>,
+    SqlDecimal<4, 2>,
+    SqlDecimal<15, 2>,
+    i64,
+>;
+
+/// `ΔW = Δ(Lineitem ⋈ Partsupp ⋈ Part)` by `l_orderkey`. Its integral is `V9`'s stored
+/// `W` ([`STORED_W_REGION`](crate::STORED_W_REGION)).
+pub type SoldLineVector = OrdIndexedZSet<Tup1<i64>, SoldLineColumns>;
+
+/// The stored `W` of [`SoldLineVector`], which `V9` joins with Orders.
+pub type StoredSoldLines = SharedPipelineOutput<Tup1<i64>, SoldLineColumns>;
 
 /// Q16's test of `s_comment`, `LIKE '%Customer%Complaints%'`: the first word, and
 /// the second somewhere after it.
@@ -147,6 +173,56 @@ pub fn view_v2(
                 )
             },
         )
+}
+
+/// A line item with its order: `(l_orderkey, the line's columns, o_orderdate)`.
+type OrderedLine = Tup3<i64, SoldLineColumns, Date>;
+
+/// `V9`: `W` joined to Orders on `l_orderkey`, then to Supplier on `l_suppkey`, then to
+/// Nation.
+///
+/// Orders and Supplier may both change, so each join answers a change of either side
+/// from two traces, its partner's and a stored `W`: `W_o`, by order, is the pipeline's
+/// output, and `W_s`, by supplier, is the first join's output `W ⋈ Orders`, stored here
+/// as COL's `V8` stores its second, `W_p`. Nation never changes, so it is an index
+/// nested-loop join, as in [`view_v2`].
+pub fn view_v9(
+    stored_w_o: &StoredSoldLines,
+    orders: &Stream<RootCircuit, OrdersVector>,
+    suppliers: &Stream<RootCircuit, SupplierVector>,
+    nation_integral: &Stream<RootCircuit, NationVector>,
+) -> Stream<RootCircuit, OrdZSet<V9Tuple>> {
+    let by_supplier: Stream<RootCircuit, OrdIndexedZSet<Tup1<i64>, OrderedLine>> = stored_w_o.join(
+        orders,
+        |_orderkey, _line| true,
+        |orderkey, line, order| {
+            let row = Tup3::new(orderkey.0, line.clone(), order.0);
+            Some((Tup1::new(line.7), row))
+        },
+    );
+    let stored_w_s = by_supplier.shared_pipeline_output(STORED_W_REGION);
+    let by_nation: Stream<RootCircuit, OrdIndexedZSet<Tup1<i64>, OrderedLine>> = stored_w_s.join(
+        suppliers,
+        |_suppkey, _row| true,
+        |_suppkey, row, supplier| Some((Tup1::new(supplier.3), row.clone())),
+    );
+    by_nation.stream_join(
+        nation_integral,
+        |_, Tup3(orderkey, line, orderdate), nation| -> V9Tuple {
+            Tup10::new(
+                line.0,
+                line.1.clone(),
+                *orderkey,
+                line.2,
+                line.3,
+                line.4,
+                line.5,
+                line.6,
+                *orderdate,
+                nation.0.clone(),
+            )
+        },
+    )
 }
 
 #[cfg(test)]

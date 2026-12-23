@@ -3,13 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::{
     mip_deltas::PartColumns,
-    q14, q17, q19, q20,
+    q14, q17, q19, q20, q9,
     test_support::{
-        consolidated, delta, difference, evaluate, evaluate_v17, evaluate_v20, join, join_supplies,
-        line, line_by, line_of, line_row, lines_of, part, part_in, part_row, parts_of, partsupp,
-        run, small_line, source, summed, supplies_of, supply_row, supply_view_row, tuples,
-        v14_keeps, v19_keeps, v19_keeps_line, view_row, SmallLineRow, SourceRow, SupplyViewRow,
-        ViewRow,
+        consolidated, delta, difference, evaluate, evaluate_v17, evaluate_v20, evaluate_v9, join,
+        join_supplies, line, line_by, line_of, line_row, lines_of, part, part_in, part_row,
+        parts_of, partsupp, run, small_line, sold_row, source, summed, supplies_of, supply_row,
+        supply_view_row, tuples, v14_keeps, v19_keeps, v19_keeps_line, view_row, SmallLineRow,
+        SoldViewRow, SourceRow, SupplyViewRow, ViewRow,
     },
 };
 use dbsp::{
@@ -23,24 +23,26 @@ use proptest::{prelude::*, test_runner::TestCaseError};
 
 const V14_ONLY: ViewSet = ViewSet::NONE.with(MipView::V14, true);
 const V2_ONLY: ViewSet = ViewSet::NONE.with(MipView::V2, true);
+const V9_ONLY: ViewSet = ViewSet::NONE.with(MipView::V9, true);
 const V16_ONLY: ViewSet = ViewSet::NONE.with(MipView::V16, true);
 const V17_ONLY: ViewSet = ViewSet::NONE.with(MipView::V17, true);
 const V19_ONLY: ViewSet = ViewSet::NONE.with(MipView::V19, true);
 const V20_ONLY: ViewSet = ViewSet::NONE.with(MipView::V20, true);
 
 /// The views whose readers need no hook.
-const WITHOUT_V17: ViewSet = ViewSet::NONE
+const WITHOUT_HOOKS: ViewSet = ViewSet::NONE
     .with(MipView::V2, true)
     .with(MipView::V14, true)
     .with(MipView::V16, true)
     .with(MipView::V19, true)
     .with(MipView::V20, true);
 
-/// Every view, every view but the one with a hook, and each alone.
-const VIEW_SETS: [ViewSet; 8] = [
+/// Every view, every view but the two with a hook, and each alone.
+const VIEW_SETS: [ViewSet; 9] = [
     ViewSet::ALL,
-    WITHOUT_V17,
+    WITHOUT_HOOKS,
     V2_ONLY,
+    V9_ONLY,
     V14_ONLY,
     V16_ONLY,
     V17_ONLY,
@@ -50,21 +52,27 @@ const VIEW_SETS: [ViewSet; 8] = [
 
 /// Whether some view of `views` reads the line items.
 fn reads_lines(views: ViewSet) -> bool {
-    [MipView::V14, MipView::V17, MipView::V19]
+    [MipView::V9, MipView::V14, MipView::V17, MipView::V19]
         .into_iter()
         .any(|view| views.contains(view))
 }
 
-/// Whether `view` starts with `PS ⋈ P`.
+/// Whether `view` starts with `PS ⋈ P`, whose readers are `P⁺` and `PS⁻`.
 fn joins_supplies(view: MipView) -> bool {
     matches!(view, MipView::V2 | MipView::V16 | MipView::V20)
 }
 
-/// Whether some view of `views` reads the supplies.
-fn reads_supplies(views: ViewSet) -> bool {
+/// Whether some view of `views` starts with `PS ⋈ P`.
+fn some_view_joins_supplies(views: ViewSet) -> bool {
     MipView::ALL
         .into_iter()
         .any(|view| views.contains(view) && joins_supplies(view))
+}
+
+/// Whether some view of `views` reads the supplies: those that start with
+/// `PS ⋈ P`, and V9, which joins its line items with their supplies.
+fn reads_supplies(views: ViewSet) -> bool {
+    some_view_joins_supplies(views) || views.contains(MipView::V9)
 }
 
 /// Publishes `old` and `dlt` to a state of `views` whose partner reads check
@@ -231,6 +239,12 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
                     [Some(groups([6])), of_parts.clone(), None]
                 );
             }
+            // V9 requests the parts of `ΔL` and `ΔPS` of `P⁺`, for its second join;
+            // its first join and `J₁⁻` have readers of their own.
+            assert_eq!(
+                requests_of(readers, MipView::V9),
+                [Some(groups([1, 2, 3, 4, 5, 6])), None, None]
+            );
 
             // `P⁺`: part 1 after its change, part 2 gone, parts 3, 4 and 6 as in
             // `Old`, and part 5 from `ΔP` alone.
@@ -269,7 +283,7 @@ fn a_worked_transaction_reads_the_parts_after_and_their_children_before() {
     }
 }
 
-/// Without V17, a transaction with no `ΔP` requests nothing of `L⁻` or `PS⁻`, so
+/// Without V9 and V17, a transaction with no `ΔP` requests nothing of `L⁻` or `PS⁻`, so
 /// the session takes no step: each seek passes the rest of the group before it, whether `Old` or
 /// `Dlt` holds it (part 1's new line and part 6's supply are only in `Dlt`).
 #[test]
@@ -283,7 +297,7 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
         ]
     };
     for pass in [Pass::Seek, Pass::Step] {
-        let (state, _) = published(WITHOUT_V17, worked_old(), dlt(), pass);
+        let (state, _) = published(WITHOUT_HOOKS, worked_old(), dlt(), pass);
         with_readers(&state, |readers| {
             assert_eq!(
                 tuples(&readers.parts_after.reader.partner()),
@@ -315,11 +329,12 @@ fn a_group_that_no_child_reader_requests_is_left_after_its_first_entry() {
 
 /// The worked transaction changes parts 1, 2 and 5, so `L⁻` or `PS⁻`, whichever
 /// the views read, requests their groups and the session steps through all 7, 2
-/// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6, except for V17.
+/// and 2 of their entries; it takes no step in the groups of parts 3, 4 and 6, except for V9 and V17.
 /// V2, V16 or V20 alone reads no line items, so the capture leaves the two lines that only
 /// `Dlt` has, of parts 1 and 5, out of the session. V17's hook also totals the
 /// lines of the parts of `ΔL`, so the session steps through the 2 and 3 entries of
-/// parts 3 and 4.
+/// parts 3 and 4. V9 reads every
+/// touched group whole, with the 2 entries of part 6 too.
 #[test]
 fn a_group_that_a_child_reader_requests_is_scanned_whole() {
     for views in VIEW_SETS {
@@ -328,6 +343,8 @@ fn a_group_that_a_child_reader_requests_is_scanned_whole() {
         assert_eq!(counts.groups, 6, "{views:?}");
         let steps = if !reads_lines(views) {
             6 + 2 + 1
+        } else if views.contains(MipView::V9) {
+            7 + 2 + 2 + 2 + 3 + 2
         } else if views.contains(MipView::V17) {
             7 + 2 + 2 + 2 + 3
         } else {
@@ -424,13 +441,13 @@ fn at_parts<V: Clone>(
 /// against a brute force over the consolidated states:
 ///
 /// * each view's requests: the parts of its driving rows, those that pass V19's
-///   predicate for V19;
+///   predicate for V19; V9 asks `P⁺` alone, for the parts of `ΔL` and `ΔPS`;
 /// * `P⁺`, the parts after, and `L⁻` and `PS⁻`, the lines and the supplies
 ///   before, at the union of the built views' requests;
 /// * each built view's delta rule, `ΔL ⋈ P⁺ + L⁻ ⋈ ΔP = V(after) - V(before)`
 ///   under the view's predicates, or with Partsupp for `PS ⋈ P`, the join that V2,
-///   V16 and V20 share, from the readers alone.
-///   V17's, whose readers the hook builds, is checked through its circuit.
+///   V16 and V20 share, from the readers alone. V17's and V9's, whose readers are
+///   their own, are checked through their circuits.
 fn check_readers(
     views: ViewSet,
     old_runs: Vec<Vec<SourceRow>>,
@@ -473,6 +490,17 @@ fn check_readers(
                     partkeys(&delta_lines, v19_keeps_line),
                     partkeys(&delta_parts, |_| true),
                 ),
+                MipView::V9 => {
+                    let of_lines = partkeys(&delta_lines, |_| true);
+                    let of_supplies = partkeys(&delta_supplies, |_| true);
+                    let of_either = &of_lines | &of_supplies;
+                    prop_assert_eq!(
+                        requests_of(readers, view),
+                        [Some(groups(of_either.clone())), None, None]
+                    );
+                    requested_parts.extend(of_either);
+                    continue;
+                }
                 MipView::V2 | MipView::V16 | MipView::V20 => (
                     partkeys(&delta_supplies, |_| true),
                     partkeys(&delta_parts, |_| true),
@@ -536,7 +564,7 @@ fn check_readers(
             );
         }
     }
-    if reads_supplies(views) {
+    if some_view_joins_supplies(views) {
         let terms = join_supplies(&delta_supplies, &parts_after)
             .into_iter()
             .chain(join_supplies(&supplies_before, &delta_parts));
@@ -690,8 +718,9 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
         [ViewOutput<ViewRow>; 2],
         ViewOutput<SmallLineRow>,
         ViewOutput<SupplyViewRow>,
+        ViewOutput<SoldViewRow>,
     );
-    let (mut circuit, ((parts, supplies, lines), (outputs, v17, v20))): (_, (Inputs, Outputs)) =
+    let (mut circuit, ((parts, supplies, lines), (outputs, v17, v20, v9))): (_, (Inputs, Outputs)) =
         Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
             let (part_stream, parts) = circuit.add_input_stream::<PartByPartkeyVector>();
             let (supply_stream, supplies) = circuit.add_input_stream::<PartsuppByPartkeyVector>();
@@ -701,8 +730,20 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
             let v19 = q19::join_lineitems_parts(&line_stream, &part_stream, state(), view_row);
             let v20 =
                 q20::join_supplies_parts(&supply_stream, &part_stream, state(), supply_view_row);
+            let v9 = q9::join_lines_supplies_parts(
+                &line_stream,
+                &supply_stream,
+                &part_stream,
+                state(),
+                sold_row,
+            );
             let v17 = q17::view_v17(&line_stream, &part_stream, state(), small_line);
-            let outputs = ([v14.output(), v19.output()], v17.output(), v20.output());
+            let outputs = (
+                [v14.output(), v19.output()],
+                v17.output(),
+                v20.output(),
+                v9.output(),
+            );
             Ok(((parts, supplies, lines), outputs))
         })
         .unwrap();
@@ -738,6 +779,8 @@ fn check_circuit(transactions: Vec<Vec<SourceRow>>) {
         assert_eq!(observed(&v17), wanted, "transaction {number} of V17");
         let wanted = difference(&evaluate_v20(&after), &evaluate_v20(&before));
         assert_eq!(observed(&v20), wanted, "transaction {number} of V20");
+        let wanted = difference(&evaluate_v9(&after), &evaluate_v9(&before));
+        assert_eq!(observed(&v9), wanted, "transaction {number} of V9");
     }
 }
 

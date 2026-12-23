@@ -3,13 +3,13 @@
 //!
 //! As COL's deltas (`merged_index_col::col_deltas`), each carries the union of
 //! the columns that any view reads. Every view joins on `partkey`, so every
-//! delta is keyed by it and no view re-keys them.
+//! delta is keyed by it; only V9's first join, at the supply, re-keys two.
 //!
 //! | Delta | Key | Value: the columns, and the views that read them |
 //! | --- | --- | --- |
-//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V2, V14, V16); `p_brand` (V16, V17, V19); `p_container` (V17, V19); `p_size` (V2, V16, V19); `p_name` (V20); `p_mfgr` (V2) |
-//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey` (V2, V16, V20), `ps_availqty` (V20), `ps_supplycost` (V2) |
-//! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice` (V14, V17, V19), `l_discount` (V14, V19), `l_shipdate` (V14), `l_quantity` (V17, V19), `l_shipinstruct`, `l_shipmode` (V19) |
+//! | `ΔP` | `(partkey)` | [`PartColumns`]: `p_type` (V2, V14, V16); `p_brand` (V16, V17, V19); `p_container` (V17, V19); `p_size` (V2, V16, V19); `p_name` (V9, V20); `p_mfgr` (V2) |
+//! | `ΔPS` | `(partkey)` | [`SupplyRow`]: `ps_suppkey` (V2, V9, V16, V20), `ps_availqty` (V20), `ps_supplycost` (V2, V9) |
+//! | `ΔL` | `(partkey)` | [`LineRow`]: the rest of the trie path, then `l_extendedprice` (V9, V14, V17, V19), `l_discount` (V9, V14, V19), `l_shipdate` (V14), `l_quantity` (V9, V17, V19), `l_shipinstruct`, `l_shipmode` (V19) |
 //!
 //! The union does not narrow for a subset of the views, as native's view
 //! tables do not. The capture decodes only the relations that some built view

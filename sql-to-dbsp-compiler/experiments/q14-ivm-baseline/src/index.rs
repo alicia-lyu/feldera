@@ -252,14 +252,18 @@ fn line_row(line: &Line, weight: ZWeight) -> Result<IndexRow> {
                 l_quantity: decimal(line.quantity_hundredths)?,
                 l_extendedprice: decimal(line.price_cents)?,
                 l_discount: decimal(line.discount_hundredths)?,
-                l_shipdate: serde_json::from_value::<Date>(line.ship_date.as_str().into())
-                    .with_context(|| format!("invalid date {}", line.ship_date))?,
+                l_shipdate: date(&line.ship_date)?,
                 l_shipinstruct: line.ship_instruction.as_str().into(),
                 l_shipmode: line.ship_mode.as_str().into(),
             },
         ),
         weight,
     ))
+}
+
+/// A date, as the index's payloads and the hand-written circuit's inputs take it.
+pub(crate) fn date(text: &str) -> Result<Date> {
+    serde_json::from_value::<Date>(text.into()).with_context(|| format!("invalid date {text}"))
 }
 
 /// A decimal of scale 2, as the index's payloads and the hand-written circuit's

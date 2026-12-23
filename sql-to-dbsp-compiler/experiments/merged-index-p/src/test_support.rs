@@ -11,7 +11,7 @@ use dbsp::{
         WithSnapshot,
     },
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
-    utils::{Tup2, Tup4, Tup6, Tup8},
+    utils::{Tup2, Tup4, Tup6, Tup8, Tup9},
     DBData, DynZWeight, OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -22,6 +22,7 @@ use crate::{
         unfold_line, unfold_part, unfold_supply, LineRow, PartColumns, PartNode, SupplyRow,
     },
     q17::JoinedPart,
+    q9::{PricedPart, SoldLine, SupplyNode},
     Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
     LineitemByPartkeySuppkeyOrderkeyLinenumberPayload, PartByPartkeyKey, PartByPartkeyPayload,
     PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload, Payload, StoredPayload,
@@ -80,7 +81,7 @@ pub(crate) fn partsupp(partkey: i64, suppkey: i64, available: i32, weight: i64) 
 /// A line item's key: `(l_partkey, l_suppkey, l_orderkey, l_linenumber)`.
 pub(crate) type LinePath = (i64, i64, i64, i32);
 
-/// A line item of `quantity` and `price`, in hundredths.
+/// A line item of `quantity` and `price`, in hundredths, at a discount of 4 %.
 fn line_item(
     (partkey, suppkey, orderkey, linenumber): LinePath,
     quantity: i128,
@@ -120,9 +121,35 @@ pub(crate) fn line_of(path: LinePath, quantity: i128, weight: i64) -> SourceRow 
     line_item(path, quantity, 1_000, BY_AIR, weight)
 }
 
+/// `line_of` at another discount, in hundredths, which V9 and V14 read.
+pub(crate) fn discounted_line_of(
+    path: LinePath,
+    quantity: i128,
+    discount: i128,
+    weight: i64,
+) -> SourceRow {
+    let (key, mut payload, weight) = line_of(path, quantity, weight);
+    if let Payload::LineitemByPartkeySuppkeyOrderkeyLinenumber(line) = &mut payload {
+        line.l_discount = SqlDecimal::new(discount, 2).unwrap();
+    }
+    (key, payload, weight)
+}
+
 /// A line item that V19 keeps.
 pub(crate) fn line(path: LinePath, price: i128, weight: i64) -> SourceRow {
     line_by(path, price, BY_AIR, weight)
+}
+
+/// A supply of `cost` hundredths and five available.
+pub(crate) fn partsupp_at(partkey: i64, suppkey: i64, cost: i128, weight: i64) -> SourceRow {
+    (
+        Key::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyKey { partkey, suppkey }),
+        Payload::PartsuppByPartkeySuppkey(PartsuppByPartkeySuppkeyPayload {
+            ps_availqty: 5,
+            ps_supplycost: SqlDecimal::new(cost, 2).unwrap(),
+        }),
+        weight,
+    )
 }
 
 /// `row` as the readers of the parts hold it.
@@ -398,6 +425,62 @@ pub(crate) fn evaluate_v17(state: &State) -> BTreeMap<SmallLineRow, i64> {
                     line.3,
                 );
                 rows.push((row, weight * part_weight));
+            }
+        }
+    }
+    summed(rows)
+}
+
+/// A row of V9's `W` in the tests: `(p_partkey, l_suppkey, p_name, ps_supplycost,
+/// l_orderkey, l_linenumber, l_quantity, l_extendedprice, l_discount)`.
+pub(crate) type SoldViewRow = Tup9<
+    i64,
+    i64,
+    SqlString,
+    SqlDecimal<15, 2>,
+    i64,
+    i32,
+    SqlDecimal<15, 2>,
+    SqlDecimal<15, 2>,
+    SqlDecimal<4, 2>,
+>;
+
+pub(crate) fn sold_row(supply: &SupplyNode, line: &SoldLine, priced: &PricedPart) -> SoldViewRow {
+    Tup9(
+        supply.0,
+        supply.1,
+        priced.0.clone(),
+        priced.1,
+        line.0,
+        line.1,
+        line.2,
+        line.3,
+        line.4,
+    )
+}
+
+/// The rows of V9's `W = L ⋈ (PS ⋈ P)` over a state, by nested loops over the three
+/// tables.
+pub(crate) fn evaluate_v9(state: &State) -> BTreeMap<SoldViewRow, i64> {
+    let (parts, supplies, lines) = (parts_of(state), supplies_of(state), lines_of(state));
+    let mut rows = Vec::new();
+    for (part, columns, part_weight) in &parts {
+        for (_, supply, supply_weight) in supplies.iter().filter(|(of, ..)| of == part) {
+            let of_supply =
+                |(of, line, _): &&(PartNode, LineRow, i64)| of == part && line.0 == supply.0;
+            for (_, line, weight) in lines.iter().filter(of_supply) {
+                let row = Tup9(
+                    part.0,
+                    supply.0,
+                    columns.4.clone(),
+                    supply.2,
+                    line.1,
+                    line.2,
+                    line.6,
+                    line.3,
+                    line.4,
+                );
+                rows.push((row, weight * supply_weight * part_weight));
             }
         }
     }

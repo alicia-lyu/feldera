@@ -3,13 +3,14 @@ name = "q14-trie-view-circuit"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "The view circuit over MI_P (the views of Q2, Q14, Q16, Q17, Q19 and Q20), written by hand like q3-trie-view-circuit: DBSP's joins and aggregate, with their partner reads from the merged index. It replaces the generated view circuit in the merged-index build."
+description = "The view circuit over MI_P (the views of Q2, Q9, Q14, Q16, Q17, Q19 and Q20), written by hand like q3-trie-view-circuit: DBSP's joins and aggregate, with their partner reads from the merged index. It replaces the generated view circuit in the merged-index build."
 
 [features]
 # The views that the circuit maintains, a build-time set (decision of 2026-12-14). The driver forwards
 # its own features of the same names.
-default = ["view-v2", "view-v14", "view-v16", "view-v17", "view-v19", "view-v20"]
+default = ["view-v2", "view-v9", "view-v14", "view-v16", "view-v17", "view-v19", "view-v20"]
 view-v2 = []
+view-v9 = []
 view-v14 = []
 view-v16 = []
 view-v17 = []

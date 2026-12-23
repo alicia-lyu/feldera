@@ -48,6 +48,21 @@ pub struct Supplier {
     pub comment: String,
 }
 
+/// An order. Its table lies outside the index and may change, as Supplier's may, and
+/// its row has every dbgen column.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct Order {
+    pub key: i64,
+    pub customer_key: i64,
+    pub status: String,
+    pub total_cents: i64,
+    pub date: String,
+    pub priority: String,
+    pub clerk: String,
+    pub ship_priority: i32,
+    pub comment: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct Part {
     pub key: i64,
@@ -195,6 +210,51 @@ impl Supplier {
     }
 }
 
+impl Row for Order {
+    fn json(&self) -> Value {
+        json!({"o_orderkey": self.key, "o_custkey": self.customer_key,
+            "o_orderstatus": self.status, "o_totalprice": decimal_string(self.total_cents),
+            "o_orderdate": self.date, "o_orderpriority": self.priority, "o_clerk": self.clerk,
+            "o_shippriority": self.ship_priority, "o_comment": self.comment})
+    }
+
+    fn key_json(&self) -> Value {
+        json!({"o_orderkey": self.key})
+    }
+}
+
+impl Order {
+    /// A row of dbgen's `orders.tbl` or of an RF1 file (`orders.tbl.uN`).
+    pub fn from_tbl(row: &str) -> Result<Self> {
+        let f = tbl_fields(row, 9)?;
+        Ok(Self {
+            key: f[0].parse()?,
+            customer_key: f[1].parse()?,
+            status: f[2].to_owned(),
+            total_cents: parse_hundredths(f[3])?,
+            date: f[4].to_owned(),
+            priority: f[5].to_owned(),
+            clerk: f[6].to_owned(),
+            ship_priority: f[7].parse()?,
+            comment: f[8].to_owned(),
+        })
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            key: integer(row, "o_orderkey")?,
+            customer_key: integer(row, "o_custkey")?,
+            status: string(row, "o_orderstatus")?,
+            total_cents: hundredths(row, "o_totalprice")?,
+            date: string(row, "o_orderdate")?,
+            priority: string(row, "o_orderpriority")?,
+            clerk: string(row, "o_clerk")?,
+            ship_priority: i32::try_from(integer(row, "o_shippriority")?)?,
+            comment: string(row, "o_comment")?,
+        })
+    }
+}
+
 impl Row for Part {
     fn json(&self) -> Value {
         json!({"p_partkey": self.key, "p_name": self.name, "p_mfgr": self.manufacturer,
@@ -328,6 +388,7 @@ pub struct Change {
     pub suppliers: Vec<(Supplier, bool)>,
     pub parts: Vec<(Part, bool)>,
     pub partsupps: Vec<(Partsupp, bool)>,
+    pub orders: Vec<(Order, bool)>,
     pub lines: Vec<(Line, bool)>,
 }
 
@@ -338,6 +399,7 @@ impl Change {
             + self.suppliers.len()
             + self.parts.len()
             + self.partsupps.len()
+            + self.orders.len()
             + self.lines.len()
     }
 
@@ -346,7 +408,7 @@ impl Change {
     }
 
     /// The change as a transaction's steps: with `stepped`, one for each table
-    /// (regions, nations, suppliers, parts, Partsupp rows, then line items);
+    /// (regions, nations, suppliers, parts, Partsupp rows, orders, then line items);
     /// otherwise one in all.
     pub fn steps(self, stepped: bool) -> Vec<Change> {
         if !stepped {
@@ -371,6 +433,10 @@ impl Change {
             },
             Change {
                 partsupps: self.partsupps,
+                ..Change::default()
+            },
+            Change {
+                orders: self.orders,
                 ..Change::default()
             },
             Change {
@@ -441,6 +507,55 @@ impl V2Row {
             comment: string(row, "s_comment")?,
             nation: string(row, "n_name")?,
             region: string(row, "r_name")?,
+        })
+    }
+}
+
+/// A row of `V9`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct V9Row {
+    pub part_key: i64,
+    pub part_name: String,
+    pub order_key: i64,
+    pub line_number: i32,
+    pub quantity_hundredths: i64,
+    pub price_cents: i64,
+    pub discount_hundredths: i64,
+    pub cost_cents: i64,
+    pub order_date: String,
+    pub nation: String,
+}
+
+impl V9Row {
+    /// The row of a line item with its part, the supply it was sold from, its order,
+    /// and its supplier's nation: V9 keeps every combination.
+    fn of(part: &Part, supply: &Partsupp, line: &Line, order: &Order, nation: &Nation) -> Self {
+        Self {
+            part_key: part.key,
+            part_name: part.name.clone(),
+            order_key: order.key,
+            line_number: line.number,
+            quantity_hundredths: line.quantity_hundredths,
+            price_cents: line.price_cents,
+            discount_hundredths: line.discount_hundredths,
+            cost_cents: supply.cost_cents,
+            order_date: order.date.clone(),
+            nation: nation.name.clone(),
+        }
+    }
+
+    pub fn parse(row: &Value) -> Result<Self> {
+        Ok(Self {
+            part_key: integer(row, "p_partkey")?,
+            part_name: string(row, "p_name")?,
+            order_key: integer(row, "l_orderkey")?,
+            line_number: i32::try_from(integer(row, "l_linenumber")?)?,
+            quantity_hundredths: hundredths(row, "l_quantity")?,
+            price_cents: hundredths(row, "l_extendedprice")?,
+            discount_hundredths: hundredths(row, "l_discount")?,
+            cost_cents: hundredths(row, "ps_supplycost")?,
+            order_date: string(row, "o_orderdate")?,
+            nation: string(row, "n_name")?,
         })
     }
 }
@@ -632,6 +747,7 @@ impl V20Row {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewRows {
     pub v2: BTreeMap<V2Row, i64>,
+    pub v9: BTreeMap<V9Row, i64>,
     pub v14: BTreeMap<V14Row, i64>,
     pub v16: BTreeMap<V16Row, i64>,
     pub v17: BTreeMap<V17Row, i64>,
@@ -644,6 +760,7 @@ impl ViewRows {
     pub fn since(&self, before: &Self) -> Self {
         Self {
             v2: difference(&before.v2, &self.v2),
+            v9: difference(&before.v9, &self.v9),
             v14: difference(&before.v14, &self.v14),
             v16: difference(&before.v16, &self.v16),
             v17: difference(&before.v17, &self.v17),
@@ -662,6 +779,7 @@ impl ViewRows {
     pub fn weights(&self, view: View) -> Vec<i64> {
         match view {
             View::V2 => self.v2.values().copied().collect(),
+            View::V9 => self.v9.values().copied().collect(),
             View::V14 => self.v14.values().copied().collect(),
             View::V16 => self.v16.values().copied().collect(),
             View::V17 => self.v17.values().copied().collect(),
@@ -674,6 +792,7 @@ impl ViewRows {
     pub fn json(&self, view: View) -> Value {
         match view {
             View::V2 => json!(self.v2.iter().collect::<Vec<_>>()),
+            View::V9 => json!(self.v9.iter().collect::<Vec<_>>()),
             View::V14 => json!(self.v14.iter().collect::<Vec<_>>()),
             View::V16 => json!(self.v16.iter().collect::<Vec<_>>()),
             View::V17 => json!(self.v17.iter().collect::<Vec<_>>()),
@@ -691,6 +810,7 @@ pub struct Reference {
     pub suppliers: BTreeMap<i64, Supplier>,
     pub parts: BTreeMap<i64, Part>,
     pub partsupps: BTreeMap<(i64, i64), Partsupp>,
+    pub orders: BTreeMap<i64, Order>,
     pub lines: BTreeMap<(i64, i32), Line>,
 }
 
@@ -732,6 +852,13 @@ impl Reference {
                 self.partsupps.remove(&key);
             }
         }
+        for (row, insert) in &change.orders {
+            if *insert {
+                self.orders.insert(row.key, row.clone());
+            } else {
+                self.orders.remove(&row.key);
+            }
+        }
         for (row, insert) in &change.lines {
             let key = (row.order_key, row.number);
             if *insert {
@@ -745,7 +872,7 @@ impl Reference {
     /// The views of this build: each line item, or each supply for V2, V16 and V20,
     /// joined with its part, if the part exists and the view keeps the pair. V2 goes
     /// on to the supplier, its nation and its region, and V16 counts the suppliers of
-    /// each group of parts.
+    /// each group of parts. V9 joins each line item with everything that its keys name.
     pub fn evaluate(&self) -> ViewRows {
         let averages = self.average_quantities();
         ViewRows {
@@ -755,6 +882,16 @@ impl Reference {
                     let nation = self.nations.get(&supplier.nation_key)?;
                     let region = self.regions.get(&nation.region_key)?;
                     Some(V2Row::of(part, supply, supplier, nation, region))
+                })
+            }),
+            v9: count_rows(View::V9, || {
+                self.lines.values().filter_map(|line| {
+                    let part = self.parts.get(&line.part_key)?;
+                    let supply = self.partsupps.get(&(line.part_key, line.supplier_key))?;
+                    let order = self.orders.get(&line.order_key)?;
+                    let supplier = self.suppliers.get(&line.supplier_key)?;
+                    let nation = self.nations.get(&supplier.nation_key)?;
+                    Some(V9Row::of(part, supply, line, order, nation))
                 })
             }),
             v14: self.join_lines(View::V14, V14Row::of),
@@ -1017,6 +1154,22 @@ mod tests {
                 ship_mode: "MAIL".into(),
             }
         );
+        assert_eq!(
+            Order::from_tbl("7|39136|O|252004.18|1996-01-10|2-HIGH|Clerk#000000470|0|a comment|")
+                .unwrap(),
+            Order {
+                key: 7,
+                customer_key: 39_136,
+                status: "O".into(),
+                total_cents: 25_200_418,
+                date: "1996-01-10".into(),
+                priority: "2-HIGH".into(),
+                clerk: "Clerk#000000470".into(),
+                ship_priority: 0,
+                comment: "a comment".into(),
+            }
+        );
+        assert!(Order::from_tbl("7|39136|O|252004.18|1996-01-10|2-HIGH|0|a comment|").is_err());
         assert_eq!(delete_order_key("7|").unwrap(), 7);
         assert!(Part::from_tbl("7|name|").is_err());
         assert!(Partsupp::from_tbl("x|8|9|1.50|c|").is_err());
