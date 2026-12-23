@@ -50,7 +50,7 @@ Every view joins `Part` with a table below it on `partkey`: `V14` and `V19` with
 | `V19` | `σ(L) ⋈ P`: the ship modes and the ship instruction on `L`, the tests that all three arms share | Q19's whole `OR`: per arm, `p_brand`, the containers, the range of `p_size`, and the range of `l_quantity` |
 | `V20` | `PS ⋈ P`, every row | the prefix of `p_name`; the comparison of `ps_availqty` with the quantities shipped in a year, from Lineitem; Supplier and Nation |
 
-`V19` and `V20` are the workbook's (`key_trie_merged_index_order`, Sections 4.E.15 and 4.E.16). Each arm of Q19's `OR` names substitution parameters, so the whole `OR` moves up, each arm's containers and sizes with it, and only the tests that all arms share stay. Q20's filters all name parameters, so `V20` keeps none ([decisions.md](../../../docs/design/merged-index/decisions.md#2026-12-20-q19-is-the-second-view-over-mi_p)). TPC-H's refreshes change neither table of `V20`, so only other changes test it.
+`V19` and `V20` are the workbook's (`key_trie_merged_index_order`, Sections 4.E.15 and 4.E.16). Each arm of Q19's `OR` names substitution parameters, so the whole `OR` moves up, each arm's containers and sizes with it, and only the tests that all arms share stay. Q20's filters name parameters, except the correlated test of `ps_availqty` against the subquery's sum, a term over an intermediate result; so `V20` keeps none ([decisions.md](../../../docs/design/merged-index/decisions.md#2026-12-20-q19-is-the-second-view-over-mi_p)). TPC-H's refreshes change neither table of `V20`, so only other changes test it.
 
 The views read three shared readers, all at depth 1, the part group ([view-sharing.md](../../../docs/design/merged-index/view-sharing.md)):
 
