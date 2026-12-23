@@ -19,7 +19,7 @@ Nothing here infers an unmeasured quantity.
 **Contents:**
 1. [Current state](#current-state).
 2. [Pending: Linux campaign](#pending-linux-campaign).
-3. [Version 28: the clustered K = 10 pilots](#version-28-the-clustered-k--10-pilots-v3-v12-and-v4-2026-12-10), with [the comparison against version 27](#against-the-version-27-clustered-cells), and [disk space at version 28](#disk-space-at-version-28).
+3. [Version 36: the clustered pilots, ten views](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress), then [version 28: the clustered K = 10 pilots](#version-28-the-clustered-k--10-pilots-v3-v12-and-v4-2026-12-10), with [the comparison against version 27](#against-the-version-27-clustered-cells), and [disk space at version 28](#disk-space-at-version-28).
 4. [Version 27: the K = 10 cross](#version-27-the-k--10-cross-v3-and-v12-2026-12-08), with [the comparison against version 23](#against-the-version-23-cross).
 5. [Synopsis](#synopsis): which measurement decided which dimension.
 6. [Dimensions](#dimensions): active and decided.
@@ -28,12 +28,12 @@ Nothing here infers an unmeasured quantity.
 
 ## Current state
 
-- **Version 37 is built and verified, not measured.** It adds `V21` (Q21, the eleventh and last COL view: the late lines of fulfilled orders whose supplier is the only late one of an order that has another supplier) and the columns `o_orderstatus` and `s_name` of the view circuit's `Orders` and `Supplier` tables, and no input file ([what it changes](#the-eleventh-view-v21-version-37)). Both modes' images are invalid. Only the Mac view check of 2026-12-22 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier.
-- **Version 36 is built and verified, not measured.** It adds `V13` (Q13, the tenth view: every customer with each of its orders, NULL-padded) and the column `o_comment` of the view circuit's `Orders` table, and no input file ([what it changes](#the-tenth-view-v13-version-36)). Both modes' images are invalid. Only the Mac view check of 2026-12-22 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier.
-- **Version 35 is built and verified, not measured.** It adds `V22` (Q22, the ninth view: the customers with no order) and no table ([what it changes](#the-ninth-view-v22-version-35)). Both modes' images are invalid. Only the Mac view check of 2026-12-21 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier.
-- **Version 34 is built and verified, not measured.** It adds `V7` and `V8` (Q7 and Q8, the seventh and eighth views) and Part ([what it changes](#the-seventh-and-eighth-views-v7-and-v8-version-34)). Both modes' images are invalid. Only the Mac view check of 2026-12-21 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier.
-- **Version 33 is built and verified, not measured.** It changes the shape of `reader_counts` (each source's own `requests` and `entries_filtered`, in `sources`) and states the per-order aggregate's σ and weight in one place, with no change to any view's output ([what it changes](#reader-counts-by-source-version-33)). It follows version 32 (`V18`, the sixth view: a second aggregate over the per-order aggregate's code, with a sum, widening Orders and Lineitem, [what it changes](#the-sixth-view-v18-version-32)). No image has been built for a Linux run and no run made at version 32 or 33, and every earlier image is invalid; every number below of a measured run is of version 28 or earlier.
-- **Version 31 (`V5`, the fifth view) is built and verified, not measured.** It adds Supplier and Region and the stored `W` ([what it changes](#the-fifth-view-v5-version-31)). No image has been built and no run made at version 31, and every earlier image is invalid; every number below is of version 28 or earlier.
+- **Version 37 is built and verified, not measured.** It adds `V21` (Q21, the eleventh and last COL view: the late lines of fulfilled orders whose supplier is the only late one of an order that has another supplier) and the columns `o_orderstatus` and `s_name` of the view circuit's `Orders` and `Supplier` tables, and no input file ([what it changes](#the-eleventh-view-v21-version-37)). Both modes' images are invalid. Only the Mac view check of 2026-12-22 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 36 or earlier.
+- **Version 36 (ten views, `V3` to `V13`) is being measured** ([results so far](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress)). It adds `V13` (Q13, the tenth view) and the column `o_comment` of the view circuit's `Orders` table ([what it changes](#the-tenth-view-v13-version-36)). With dbgen keys the merged index wins the view circuit in both refreshes, both arms and at K = 10, 100 and 1,000, by 43 to 61%; native wins the base RF2 by 22 to 38%.
+- **Version 35 is built and verified, not measured.** It adds `V22` (Q22, the ninth view: the customers with no order) and no table ([what it changes](#the-ninth-view-v22-version-35)). Both modes' images are invalid. Only the Mac view check of 2026-12-21 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier, or of version 36.
+- **Version 34 is built and verified, not measured.** It adds `V7` and `V8` (Q7 and Q8, the seventh and eighth views) and Part ([what it changes](#the-seventh-and-eighth-views-v7-and-v8-version-34)). Both modes' images are invalid. Only the Mac view check of 2026-12-21 ran ([results](#the-mac-view-check)); no image has been built for a Linux run, and every number below of a measured run is of version 28 or earlier, or of version 36.
+- **Version 33 is built and verified, not measured.** It changes the shape of `reader_counts` (each source's own `requests` and `entries_filtered`, in `sources`) and states the per-order aggregate's σ and weight in one place, with no change to any view's output ([what it changes](#reader-counts-by-source-version-33)). It follows version 32 (`V18`, the sixth view: a second aggregate over the per-order aggregate's code, with a sum, widening Orders and Lineitem, [what it changes](#the-sixth-view-v18-version-32)). No image has been built for a Linux run and no run made at version 32 or 33, and every earlier image is invalid; every number below of a measured run is of version 28 or earlier, or of version 36.
+- **Version 31 (`V5`, the fifth view) is built and verified, not measured.** It adds Supplier and Region and the stored `W` ([what it changes](#the-fifth-view-v5-version-31)). No image has been built and no run made at version 31, and every earlier image is invalid; every number below is of version 28 or earlier, or of version 36.
 - **Version 29 (`V10`, the fourth view) is built and verified, not measured.** It adds the first table outside the merged index, Nation ([what it changes](#the-view-circuit-holds-eleven-views)). No image has been built and no run made at version 29 (the images are the Linux host's, [LINUX-HANDOFF.md](LINUX-HANDOFF.md#version-31-rebuild-the-images)): every number below is of version 28 or earlier, on three views.
 - **The version 28 clustered pilots are measured** (`V3`, `V12` and `V4`; 2026-12-09 to 10): stock and budgets-m64 × {dbgen, uuid}, clustered customers only ([decided 2026-12-09](DECISIONS.md#2026-12-09-the-version-28-cross-runs-clustered-customers-only)), 4 of 4 timed pilots, each qualifying in both modes ([results](#version-28-the-clustered-k--10-pilots-v3-v12-and-v4-2026-12-10)):
   - With dbgen keys native wins under stock (by 62% RF1, 58% RF2). Under budgets native wins RF1 by 19% and RF2 is level; at version 27 the merged index won it by 12%.
@@ -64,7 +64,7 @@ Nothing here infers an unmeasured quantity.
 2. **Isolating one view's cost (decided 2026-12-14, not run).** A view's cost is the full view set against the set without it, built at build time in both modes, each with its own images ([how](#measuring-one-views-cost); [decision](../../../docs/design/merged-index/decisions.md#2026-12-14-one-views-cost-comes-from-a-build-time-view-set)). The shift from version 23 to 27 mixes wide payloads, the scan change and `V12`, and the shift from version 27 to 28 mixes `V4` and the host ([comparison](#against-the-version-27-clustered-cells)); a campaign over the sets `V3,V12` and `V3,V12,V4` on one host would separate `V4`, and `V3,V4` against all three `V12`. Which sets to run is the user's.
 3. **A COL narrowed to the measured views' columns (not decided).** COL's payloads carry the columns of all eleven COL queries ([decided 2026-12-03](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)), while native's view circuit holds only `V3`'s, `V12`'s and `V4`'s. A build whose `col.mi` payloads hold only those views' columns would give a like-for-like size and show what decoding the unused columns costs the scan ([disk space](#disk-space-at-version-28)). It is a new measurement version with new images.
 4. **The version 28 `--diagnostics` reruns (not decided).** None has run. They feed only the writes-by-kind table; version 27's first uuid rerun was OOM-killed at 2 GiB, so the limit is the user's to choose (8 GiB was proposed, with the memory target and cache unchanged).
-5. **K = 100 and 1,000 (not decided).** Scattered and uuid at K = 10 are in the cross (item 1). Each K needs its own inputs, and uuid its own images.
+5. **K = 100 and 1,000 (decided 2026-12-22, running at version 36** for clustered customers, [the entry](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)**).** Scattered and uuid at K = 10 are in the cross (item 1). Each K needs its own inputs, and uuid its own images.
 6. **The campaign.** `--runs 3` per chosen arm, after its pilot passes. `summarize.py` pools the manifests.
 7. **The hard-disk probe.** The pilots, repeated with `--storage-path` on the hard disk. This is evidence only.
 
@@ -77,6 +77,98 @@ Nothing here infers an unmeasured quantity.
 - `StorageCacheConfig::to_custom_open_flags` (`crates/feldera-types/src/config.rs`) returns `O_DIRECT` for `FelderaCache` on Linux. `cache_flags` (`crates/dbsp/src/storage/backend.rs`) applies it when the POSIX backend opens a file. The driver selects `FelderaCache`.
 - The `.tbl` inputs are read with `BufReader` over `File`, so they use the page cache. The runner evicts them inside the run's cgroup, so their reads are charged to it.
 - `FBuf::ALIGNMENT` is 512 (`crates/storage/src/fbuf.rs`). A 4Kn disk, tmpfs or an overlay filesystem may fail. Use local ext4 or xfs.
+
+## Version 36: the clustered pilots, ten views (2026-12-23, in progress)
+
+**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) and the four K = 10 `--diagnostics` reruns are not yet recorded here; the first dbgen stock rerun failed when the disk filled ([below](#the-diagnostics-reruns-at-version-36)) ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
+
+**Settings.**
+- **The views.** `V3 V12 V4 V10 V5 V18 V7 V8 V22 V13`, timed together in `ivm_ms`. `V21` (version 37) is not in these runs.
+- **Host.** The fifth Linux host (from 2026-12-22), the same hardware type as the fourth: Xeon Silver 4114, 40 cores, 187 GiB, Intel SSDSC2BB48 SSD (ext4, 512-byte sectors), Ubuntu kernel 6.8.0. Governor `performance`, turbo off. Its raw artifacts go with it; the tables here are the record.
+- **Code.** Revision `3057d8a63`, a clean checkout, measurement version 36, image sources digest `0d48ecbc6c58…`.
+- **Run settings.** As version 28: A-seek, 3 refresh pairs, target 512 MiB, cgroup 1 GiB, one repetition. stock is `rss` with a 512 MiB cache; budgets-m64 is a 448 MiB cache, a 64 MiB memtable and a pool of 2 compaction jobs. Tags `v36-t512-c512` and `v36-t512-c448-m64-budgets`.
+- **Images, `images-v36` (dbgen keys).** native-A 110.7 GB, merged-index-A 55.2 GB, before [the size comparison's exclusion](#the-size-comparisons-exclusion). The first native load failed: its compaction did not drain within the default 3,600 s. `--complete-images` reloaded it alone with `--compaction-timeout-secs 21600`, where the drain took 5,184 s, and kept the merged-index image of the first build. The load times are not comparable: the two loads had different caches and concurrency.
+
+### Which mode wins each combination (version 36)
+
+All pilots below completed, qualified in both modes, and recorded no errors. A cell names the mode with the lower p50, then how far below the other mode's p50 it is; "level" means within 5%. Refreshes 2 and later.
+
+| Keys | K | Arm | View RF1 | View RF2 | View verdict | Base (amortized) RF1 / RF2 |
+| --- | ---: | --- | --- | --- | --- | --- |
+| dbgen | 10 | stock | merged-index, 49% | merged-index, 58% | **merged-index** | level / native 38% |
+| dbgen | 10 | budgets-m64 | merged-index, 49% | merged-index, 57% | **merged-index** | native 8% / native 34% |
+| dbgen | 100 | stock | merged-index, 49% | merged-index, 61% | **merged-index** | native 6% / native 28% |
+| dbgen | 100 | budgets-m64 | merged-index, 49% | merged-index, 59% | **merged-index** | native 12% / native 30% |
+| dbgen | 1,000 | stock | merged-index, 47% | merged-index, 60% | **merged-index** | level / native 22% |
+| dbgen | 1,000 | budgets-m64 | merged-index, 43% | merged-index, 56% | **merged-index** | native 9% / native 33% |
+
+- **A transaction grows with K, a refresh does not.** The three K split the same 15,000 orders per refresh into about 6,000, 735 and 75 transactions, so p50 compares modes within one K.
+- **Limits.** One repetition, clustered customers only. Version 28 measured three views on another machine, so the shift from it is not attributed to a cause.
+
+### Details of the version 36 pilots
+
+**The view circuit (`ivm_ms` per transaction, ms, p50 / p95 / p99), refreshes 2 and later, with base `base_ms` p50 (amortized) last:**
+
+| Keys | K | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index | base p50 RF1 / RF2, native | base p50 RF1 / RF2, merged-index |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- |
+| dbgen | 10 | stock | 48.04 / 64.26 / 73.60 | 24.47 / 37.66 / 43.56 | 57.98 / 83.71 / 191.40 | 24.28 / 36.73 / 42.29 | 8.94 / 14.46 | 9.09 / 23.30 |
+| dbgen | 10 | budgets-m64 | 16.21 / 18.72 / 20.04 | 8.21 / 10.71 / 11.75 | 21.57 / 26.77 / 29.19 | 9.25 / 12.30 / 13.78 | 8.33 / 13.85 | 9.08 / 20.92 |
+| dbgen | 100 | stock | 106.91 / 117.46 / 122.76 | 54.44 / 65.01 / 70.86 | 171.22 / 195.10 / 208.26 | 66.76 / 78.98 / 84.19 | 24.20 / 30.91 | 25.86 / 42.90 |
+| dbgen | 100 | budgets-m64 | 54.11 / 60.97 / 65.18 | 27.59 / 32.81 / 35.74 | 99.56 / 113.26 / 121.33 | 40.71 / 47.53 / 51.80 | 22.63 / 31.83 | 25.72 / 45.30 |
+| dbgen | 1,000 | stock | 515.26 / 546.90 / 563.09 | 275.23 / 295.25 / 302.89 | 1038.40 / 1157.54 / 1222.11 | 419.09 / 454.60 / 479.09 | 184.18 / 199.66 | 189.01 / 257.26 |
+| dbgen | 1,000 | budgets-m64 | 379.28 / 427.42 / 441.22 | 217.03 / 236.58 / 243.59 | 819.36 / 869.49 / 926.70 | 359.72 / 384.36 / 392.21 | 171.88 / 189.42 | 188.86 / 281.26 |
+
+**Reads per transaction** (`compare_arms.py`). The scan's reads are shared by the ten views.
+
+| Keys | K | Arm | worker device reads, native RF1 / RF2 | worker device reads, merged-index RF1 / RF2 | index per-run seeks RF1 / RF2 | runs skipped by the filter RF1 / RF2 | index device reads RF1 / RF2 |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| dbgen | 10 | stock | 93.5 / 149.6 | 37.5 / 98.9 | 2.2 / 5.3 | 9.6 / 24.7 | 12.00 / 8.91 |
+| dbgen | 10 | budgets-m64 | 46.1 / 87.1 | 32.0 / 71.9 | 3.2 / 7.7 | 3.2 / 8.1 | 6.16 / 6.19 |
+| dbgen | 100 | stock | 378.4 / 681.3 | 137.8 / 205.4 | 12.0 / 43.2 | 56.9 / 193.8 | 47.73 / 67.96 |
+| dbgen | 100 | budgets-m64 | 215.2 / 427.5 | 117.7 / 180.1 | 17.4 / 63.5 | 17.8 / 67.4 | 33.87 / 51.26 |
+| dbgen | 1,000 | stock | 2313.3 / 4569.9 | 1030.9 / 1140.0 | 108.7 / 421.3 | 441.6 / 1776.1 | 346.76 / 845.43 |
+| dbgen | 1,000 | budgets-m64 | 1867.4 / 3716.7 | 961.1 / 1040.1 | 156.3 / 600.4 | 213.0 / 910.1 | 309.58 / 671.70 |
+
+**Pressure and memory** (after each refresh; window peak / end RSS, MiB).
+
+| Keys | K | Arm | Mode | Pressure | Merges (merger real time) | RSS peak / end |
+| --- | ---: | --- | --- | --- | --- | --- |
+| dbgen | 10 | stock | native | critical × 5 | 90,437 (3435 s) | 933 / 904 |
+| dbgen | 10 | stock | merged-index | critical × 5 | 36,964 (2120 s) | 828 / 792 |
+| dbgen | 10 | budgets-m64 | native | critical × 5 | 18 (44 s) | 903 / 878 |
+| dbgen | 10 | budgets-m64 | merged-index | critical × 5 | 6 (27 s) | 788 / 758 |
+| dbgen | 100 | stock | native | critical × 5 | 17,607 (771 s) | 836 / 823 |
+| dbgen | 100 | stock | merged-index | critical × 5 | 6,636 (502 s) | 770 / 748 |
+| dbgen | 100 | budgets-m64 | native | critical × 5 | 21 (58 s) | 849 / 820 |
+| dbgen | 100 | budgets-m64 | merged-index | critical × 5 | 6 (25 s) | 725 / 712 |
+| dbgen | 1,000 | stock | native | critical × 5 | 2,189 (167 s) | 794 / 761 |
+| dbgen | 1,000 | stock | merged-index | critical × 5 | 757 (166 s) | 714 / 685 |
+| dbgen | 1,000 | budgets-m64 | native | critical × 5 | 21 (56 s) | 817 / 806 |
+| dbgen | 1,000 | budgets-m64 | merged-index | critical × 5 | 8 (34 s) | 700 / 649 |
+
+### The diagnostics reruns at version 36
+
+**The dbgen stock rerun failed** (2026-12-23, 8 GiB cgroup): native filled the 368 GB partition after it had reported two of its six refreshes. The files it had written, 673,000 of them and 58.4 GB, were all still in its storage directory, beside the 110.7 GB image copy, whereas the timed native run of the same arm wrote 75.5 GB in its window and grew by 9 GB. Why a `--diagnostics` run keeps them is not known. Its process RSS after the first refresh was 1.94 GB, against 0.93 GB in the timed run.
+
+### Disk space at version 36 (dbgen keys)
+
+Measured on `images-v36` with `image_space.py`, before any refresh. GB, the sum of run files.
+
+| Part | native | merged-index |
+| --- | ---: | ---: |
+| View operators' state (native: the operators' traces; merged-index: the traces above the trie pipeline) | 67.10 | 9.04 |
+| Merged index | — | 6.79 |
+| **State that maintains the views** | **67.10** | **15.82** |
+| Materialized views (ten) | 23.90 | 23.91 |
+| Base tables | 15.42 | 15.43 |
+| **Total compared** | **106.42** | **55.16** |
+| Left out of the comparison (below) | 4.30 | — |
+| Total on disk | 110.72 | 55.16 |
+
+- **The state that maintains the views is 76% smaller in the merged-index mode**, and the whole image 48% smaller.
+- **Left out** ([the exclusion](#the-size-comparisons-exclusion)): the four native traces that only a Nation or Region delta reads, `0-c1-193` (`SL` by `s_nationkey`, 3.92 GB), `0-c1-127` (`Customer` by `c_nationkey`, 0.38 GB), and `0-c1-161` and `0-c1-166` (Region and Nation, under 1 MB). Their ids were resolved by `trace_inventory.py` at SF 0.01 on this host, for the same circuit.
+- **The merged-index mode's largest trace above the trie pipeline** is `0-c1-104`, the stored `W` that `V5`, `V7` and `V8` share: 7.04 GB, more than the index itself.
+- **Not like-for-like in columns.** COL's payloads carry the columns of all eleven COL queries; native holds only those of the ten views.
 
 ## Version 28: the clustered K = 10 pilots, V3, V12 and V4 (2026-12-10)
 
