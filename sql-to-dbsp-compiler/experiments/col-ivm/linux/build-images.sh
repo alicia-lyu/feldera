@@ -2,8 +2,9 @@
 # Build one image set (native-A and merged-index-A) with measure.py --build-images.
 # About 2.3 h and 62 GB at version 28 (2026-12-09: warm release builds of 3 min, then the two
 # loads at once, 107 and 134 min); version 29's time and size are unmeasured. Run it as a
-# background job, one set at a time. From version 29 the base files include nation.tbl (Q10's
-# view joins Nation); a set without V10 (`--views V3,V12,V4`) ignores it.
+# background job, one set at a time. The base files include nation.tbl, supplier.tbl,
+# region.tbl and part.tbl, which the views above the merged index join (measure.py's
+# OFF_TRIE_INPUTS); a set without those views ignores them.
 # Usage: linux/build-images.sh <name> [measure.py flags...]
 #   name:  the set's directory under $R5_OUT, by the convention images-v<version>[-<keys>]
 #   flags: for another --order-keys arm, pass
@@ -22,6 +23,7 @@ cd "$REPO/sql-to-dbsp-compiler/experiments/col-ivm"
 echo "$(date -u +%FT%TZ) images $name at $(git rev-parse --short HEAD)"
 python3 measure.py --build-images "$out" \
   --customer "$base/customer.tbl" --nation "$base/nation.tbl" \
+  --supplier "$base/supplier.tbl" --region "$base/region.tbl" --part "$base/part.tbl" \
   --orders "$base/orders.tbl" --lineitem "$base/lineitem.tbl" \
   --device-label ssd "$@"
 echo "$(date -u +%FT%TZ) images $name done"

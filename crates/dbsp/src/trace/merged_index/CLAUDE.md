@@ -128,7 +128,7 @@ delta's keys, with a forward pointer) and a partner batch holding the requested 
 
 | Symbol | Role |
 | --- | --- |
-| `ReaderClass`, `JoinPartner`, `AggregateInput<W>` | The types of a kind of reader: the partner batch (`OrdIndexedZSet`, or native's key-only `OrdWSet` for an aggregate's input), its builder, and its weight; each definition names one with `type Class` ([reader-classes.md](../../../../../docs/design/merged-index/reader-classes.md)) |
+| `ReaderClass`, `JoinPartner`, `AggregateInput<W>`, `ZSetInput` | The types of a kind of reader: the partner batch (`OrdIndexedZSet`, or native's key-only `OrdWSet` for an aggregate's input, and `OrdZSet` for `distinct`'s), its builder, and its weight; each definition names one with `type Class` ([reader-classes.md](../../../../../docs/design/merged-index/reader-classes.md)) |
 | `ReaderDefinition` | Static plan: `Class`, `PARTNER_STREAM` (or none), `STATE` (`PartnerState::Before`: `Old`'s values; `After`: `Old`'s and `Dlt`'s), `REQUEST_DEPTH`, `DRIVING_DELTA`, `unfold`, `unfold_delta`; optionally `FILTERS_REQUESTS` with `requests_row`, a filter over the decoded driving row (default: every row; decision of 2026-12-07); `REQUEST_PATH_STREAM`, for a reader with neither a partner nor a driving stream, to give its request width (Q4's `D⁻`, decision of 2026-12-08) |
 | `DrivingDelta::{Stream(id), Join}` | `Dlt` rows of one stream, or requests that the index-specific hook computes during the scan (`Reader::request`): the output of a join (Q3's `L⁻`) or the orders that two sources mention (Q4's `D⁻`) |
 | `Delta<R>` | The driving delta; owned by the caller of `build_deltas`; `into_batch` moves it out |
