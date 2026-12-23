@@ -21,6 +21,7 @@ page-cache eviction and no ``/usr/bin/time``, so that the small-scale check can 
 Mac. A smoke run never qualifies, and its timings mean nothing.
 """
 import argparse
+import hashlib
 import itertools
 import json
 import os
@@ -44,6 +45,15 @@ TABLES = ["region", "nation", "supplier", "part", "partsupp", "orders", "lineite
 TOOLCHAIN = "+1.96.1"
 GIB = 1 << 30
 MIB = 1 << 20
+# The memtables' part of the budget under --memory-model budgets (Q3 decision of 2026-12-04).
+DEFAULT_MEMTABLE_MIB = 64
+# DBSP's own limit of open merges under budgets (DEFAULT_COMPACTION_JOBS in crates/dbsp).
+DEFAULT_COMPACTION_JOBS = 2
+# The load programs' caches, as Q3's (2026-11-17): a share of the host's available memory, split
+# between the two loads that run at once, since a small cache makes a large load read back what it
+# wrote. The rest is the loads' working memory. A host without /proc/meminfo takes the fallback.
+LOAD_MEMORY_SHARE = 0.75
+LOAD_CACHE_FALLBACK_BYTES = 512 * MIB
 
 
 def driver_features(mode: str, views: str) -> list:
@@ -56,14 +66,14 @@ def build_drivers(out: Path, views: str) -> dict:
     """Builds both release drivers and copies them into ``out``, so a run never sees a rebuild."""
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run([HERE / "generate.sh", "--views", views], check=True)
-    drivers = {}
+    built = {}
     for mode in MODES:
         subprocess.run(["cargo", TOOLCHAIN, "build", "--release", *driver_features(mode, views)],
                        cwd=HERE, check=True)
         driver = out / f"q14-{mode}"
         shutil.copy2(HERE / "target/release/q14-ivm-baseline", driver)
-        drivers[mode] = str(driver)
-    return drivers
+        built[mode] = str(driver.resolve())
+    return built
 
 
 def storage_flags(args) -> list:
@@ -71,15 +81,95 @@ def storage_flags(args) -> list:
             "--elide-value-headers"]
 
 
+def memory_flags(args) -> list:
+    """The refresh driver's memory model: nothing for ``stock``, DBSP's own default."""
+    if args.memory_model == "rss":
+        return []
+    return ["--memory-model", args.memory_model, "--memtable-mib", str(args.memtable_mib),
+            "--compaction-jobs", str(args.compaction_jobs)]
+
+
+def resolve_memory(args) -> None:
+    """Checks the memory options and fills in their defaults. The cache and the memtables share
+    one budget, the memory target (Q3 decision of 2026-11-18), so ``budgets`` takes the memtables'
+    part out of the cache."""
+    if args.memory_model == "budgets":
+        args.memtable_mib = DEFAULT_MEMTABLE_MIB if args.memtable_mib is None else args.memtable_mib
+        if args.memtable_mib < 1 or args.memtable_mib * MIB * 2 >= args.memory_target_bytes:
+            sys.exit("--memtable-mib must be positive and below half of --memory-target-bytes")
+        if args.compaction_jobs is None:
+            args.compaction_jobs = DEFAULT_COMPACTION_JOBS
+        if args.compaction_jobs < 1:
+            sys.exit("--compaction-jobs must be positive")
+    elif args.memtable_mib is not None or args.compaction_jobs is not None:
+        sys.exit("--memtable-mib and --compaction-jobs need --memory-model budgets")
+    if args.cache_bytes is None:
+        args.cache_bytes = args.memory_target_bytes - (args.memtable_mib or 0) * MIB
+
+
+def report_problems(report: dict, args, mode: str, views: list) -> list:
+    """Where a driver's report states another mode, view set or setting than the runner asked
+    for, so that a default of the driver cannot pass unseen."""
+    asked = {"views": views, "cache_bytes": args.cache_bytes,
+             "memory_target_bytes": args.memory_target_bytes, "memory_model": args.memory_model,
+             "memtable_mib": args.memtable_mib, "compaction_jobs": args.compaction_jobs,
+             "front_code_byte_keys": True, "elide_value_headers": True,
+             "index_prefix_filter": True if mode == "reconstructed" else None,
+             "verified": False}
+    problems = [] if report.get("mode") == mode else [
+        f"mode is {report.get('mode')!r}, expected {mode!r}"]
+    configuration = report.get("configuration", {})
+    for key, expected in asked.items():
+        if key not in configuration:
+            problems.append(f"configuration.{key} is missing, expected {expected!r}")
+        elif configuration[key] != expected:
+            problems.append(f"configuration.{key} is {configuration[key]!r}, expected {expected!r}")
+    return problems
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while block := handle.read(MIB):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def available_memory(meminfo: Path = Path("/proc/meminfo")):
+    """The host's ``MemAvailable`` in bytes, or None where the file does not give it."""
+    try:
+        for line in meminfo.read_text().splitlines():
+            name, value = line.split(":", 1)
+            if name == "MemAvailable":
+                return int(value.split()[0]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def load_cache_bytes(available, concurrent: int) -> int:
+    """Each load's buffer cache, in whole MiB: its part of ``LOAD_MEMORY_SHARE`` of
+    ``available``, or the fallback."""
+    if available is None:
+        return LOAD_CACHE_FALLBACK_BYTES
+    return max(int(available * LOAD_MEMORY_SHARE / concurrent) // MIB * MIB, 2 * MIB)
+
+
+def drivers(args) -> None:
+    print(json.dumps(build_drivers(args.out, args.views), indent=2))
+
+
 def build(args) -> None:
     images = args.storage / "images"
     if images.exists():
         sys.exit(f"{images} already exists")
-    drivers = build_drivers(images / "bin", args.views)
+    if args.cache_bytes is None:
+        args.cache_bytes = load_cache_bytes(available_memory(), len(MODES))
+    binaries = build_drivers(images / "bin", args.views)
     tables = {table: str(args.inputs / f"{table}.tbl") for table in TABLES}
     base_files = [word for table, path in tables.items() for word in (f"--{table}", path)]
     loads = {}
-    for mode, driver in drivers.items():
+    for mode, driver in binaries.items():
         command = [driver, *base_files, "--write-image", str(images / mode),
                    "--batch", str(args.batch), "--no-verify", *storage_flags(args)]
         log = open(images / f"{mode}.log", "w")
@@ -91,7 +181,10 @@ def build(args) -> None:
         log.close()
     if failed:
         sys.exit(f"loading failed for {failed}; see {images}/<mode>.log")
-    manifest = {"drivers": drivers, "views": args.views.split(","), "inputs": tables, "batch": args.batch,
+    manifest = {"drivers": binaries,
+                "driver_sha256": {mode: sha256(Path(path)) for mode, path in binaries.items()},
+                "views": args.views.split(","),
+                "inputs": tables, "batch": args.batch,
                 "cache_bytes": args.cache_bytes,
                 "images": {mode: {"size_bytes": tree_bytes(images / mode),
                                   "load": json.loads((images / mode / "image.json").read_text())["load"]}
@@ -166,8 +259,9 @@ def run_one(args, images: dict, mode: str, name: str, out: Path) -> dict:
     driver = [images["drivers"][mode], "--from-image", str(copy),
               "--refresh-list", str(args.refresh_list), "--report", str(run_dir / "report.json"),
               "--memory-target-bytes", str(args.memory_target_bytes), "--no-verify",
-              "--session-pass", "seek", *storage_flags(args)]
-    record = {"name": name, "mode": mode, "image_bytes": images["images"][mode]["size_bytes"]}
+              *memory_flags(args), *storage_flags(args)]
+    record = {"name": name, "mode": mode, "image_bytes": images["images"][mode]["size_bytes"],
+              "driver_sha256": images["driver_sha256"][mode]}
     if args.smoke:
         with open(run_dir / "stdout.txt", "w") as log:
             status = subprocess.run(driver, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -205,17 +299,28 @@ def run_one(args, images: dict, mode: str, name: str, out: Path) -> dict:
                     f"{(run_dir / 'time.txt').read_text().strip()}")
     if status == 0:
         shutil.rmtree(copy)
+        record["report_problems"] = report_problems(
+            json.loads((run_dir / "report.json").read_text()), args, mode, images["views"])
+        record["qualifying"] = record["qualifying"] and not record["report_problems"]
     (run_dir / "run.json").write_text(json.dumps(record, indent=2))
     print(f"{name}: status={status} qualifying={record['qualifying']} {evidence}", flush=True)
     if status != 0:
         sys.exit(f"{name} failed; its copy is kept at {copy}")
+    if record["report_problems"]:
+        sys.exit(f"{name} did not run as asked: {'; '.join(record['report_problems'])}")
     return record
 
 
 def run(args) -> None:
     if not args.smoke and platform.system() != "Linux":
         sys.exit("a measured run needs Linux's cgroups; pass --smoke for a pilot that measures nothing")
+    resolve_memory(args)
     images = json.loads((args.storage / "images" / "images.json").read_text())
+    if args.drivers:
+        images["drivers"] = {mode: str((args.drivers / f"q14-{mode}").resolve()) for mode in MODES}
+    # Taken here, not from the images' manifest: --drivers may name others, and a run must say
+    # which binary it measured.
+    images["driver_sha256"] = {mode: sha256(Path(path)) for mode, path in images["drivers"].items()}
     out = args.out / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out.mkdir(parents=True)
     configuration = {key: str(value) if isinstance(value, Path) else value
@@ -270,10 +375,28 @@ def main() -> None:
         command.set_defaults(func=func)
         command.add_argument("--storage", type=Path, required=True,
                              help="a local ext4 or xfs directory for the images and run copies")
-        command.add_argument("--cache-bytes", type=int, default=512 * MIB,
-                             help="the buffer cache; by default equal to the memory target, one "
-                                  "budget, as in Q3 (decided 2026-11-18)")
     build_command, run_command = commands.choices["build"], commands.choices["run"]
+    build_command.add_argument("--cache-bytes", type=int,
+                               help="each load program's buffer cache (default: its part of "
+                                    f"{LOAD_MEMORY_SHARE:.0%}% of the host's available memory)")
+    run_command.add_argument("--cache-bytes", type=int,
+                             help="the buffer cache; by default the memory target less the "
+                                  "memtables, one budget, as in Q3 (decided 2026-11-18)")
+    run_command.add_argument("--memory-model", choices=["rss", "budgets"], default="rss",
+                             help="rss is the arm stock (default); budgets lets the cache's and "
+                                  "the memtables' budgets decide what goes to storage")
+    run_command.add_argument("--memtable-mib", type=int,
+                             help=f"the memtables' budget under budgets (default {DEFAULT_MEMTABLE_MIB})")
+    run_command.add_argument("--compaction-jobs", type=int,
+                             help="the most merges open at once under budgets "
+                                  f"(default {DEFAULT_COMPACTION_JOBS}, DBSP's own)")
+    run_command.add_argument("--drivers", type=Path,
+                             help="the directory of drivers built by the command drivers, in place "
+                                  "of the images' own, for a driver change that leaves images valid")
+    drivers_command = commands.add_parser("drivers", help="build both release drivers only")
+    drivers_command.set_defaults(func=drivers)
+    drivers_command.add_argument("--out", type=Path, required=True)
+    drivers_command.add_argument("--views", choices=VIEW_SETS, default=VIEW_SETS[0])
     build_command.add_argument("--inputs", type=Path, required=True,
                                help=f"the directory of dbgen's files: {', '.join(TABLES)} .tbl")
     build_command.add_argument("--views", choices=VIEW_SETS, default=VIEW_SETS[0],

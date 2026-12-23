@@ -1,4 +1,4 @@
-//! The two chained circuits in one runtime, as in the Q3 harness's `Pipeline`.
+//! The two chained circuits in one runtime, as in the Q3 experiment's `Pipeline`.
 //!
 //! A transaction runs first on `base`, which holds the base relations in
 //! primary-key input maps, and commits. Its net delta then goes to the view
@@ -15,7 +15,7 @@
 //! A pipeline can be checkpointed into an image and reopened from it, the
 //! merged index included (`write_checkpoint`, `reopen`), and can evict the
 //! base tables' blocks from the buffer cache after each base transaction
-//! (`set_evict_base`), as the Q3 harness does.
+//! (`set_evict_base`), as the Q3 experiment does.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -186,7 +186,7 @@ pub struct Timings {
     /// Folding the net delta into `Dlt` and appending it, with the snapshot
     /// `Old` (reconstructed mode). Base maintenance: the index is base storage.
     pub index: Duration,
-    /// Reading the net delta, the same in both modes. Harness overhead: one
+    /// Reading the net delta, the same in both modes. The driver's overhead: one
     /// DBSP circuit would pass it as an in-memory stream.
     pub forward: Duration,
     /// Preparing the view circuit's transaction delta. Native: converting the
@@ -383,6 +383,11 @@ impl Pipeline {
         Ok((base, view))
     }
 
+    /// The runtime of both circuits.
+    pub fn runtime(&self) -> &Runtime {
+        self.base.runtime()
+    }
+
     /// DBSP's memory pressure level now.
     pub fn memory_pressure(&self) -> MemoryPressure {
         self.base.runtime().current_memory_pressure()
@@ -404,8 +409,9 @@ impl Pipeline {
         self.index_views.enable_contract_check();
     }
 
-    /// How the scan session passes untouched groups (reconstructed mode).
-    #[cfg(feature = "merged-index")]
+    /// How the scan session passes untouched groups (reconstructed mode). Every run seeks;
+    /// stepping is the tests' reference (Q3 decision of 2026-12-03).
+    #[cfg(all(test, feature = "merged-index"))]
     pub fn set_session_pass(&mut self, pass: Pass) {
         self.session_pass = pass;
     }
