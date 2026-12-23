@@ -783,11 +783,15 @@ The user decided on 2026-11-22 that Q14 is measured with nearly the same method 
 
 ### 2026-12-15: The stored W is an explicit, named trace
 
-The user decided on 2026-12-15, planning V5 (TPC-H Q5), that the stored `W` ([pipeline-boundary.md](pipeline-boundary.md#a-partner-that-can-change-the-stored-w)) is a trace in its own right: stored once, built explicitly in the named DBSP region `stored_w`, and keyed by `l_suppkey`, with the nation equality `s_nationkey = c_nationkey` applied as a filter in the join's output function. DBSP's trace cache lets the join with Supplier reuse that one trace. V5's stored `W` holds V5's columns only; whether Q7, Q8 or Q21 share it is a question for their plans.
+The user decided on 2026-12-15, planning V5 (TPC-H Q5), that the stored `W` ([pipeline-boundary.md](pipeline-boundary.md#a-partner-that-can-change-the-stored-w)) is a trace in its own right: stored once, built explicitly in the named DBSP region `stored_w`, and keyed by `l_suppkey`, with the nation equality `s_nationkey = c_nationkey` applied as a filter in the join's output function. DBSP's trace cache lets the join with Supplier reuse that one trace. (Since 2026-12-21, `shared_pipeline_output` builds the trace and the joins that read it, [below](#2026-12-21-the-boundary-join-is-shared_pipeline_output).) V5's stored `W` holds V5's columns only; whether Q7, Q8 or Q21 share it is a question for their plans.
 
 ### 2026-12-21: The boundary join is `shared_pipeline_output`
 
 The user decided on 2026-12-21, adding V7 and V8 (TPC-H Q7 and Q8), and chose the name, that the join of a stored `W` with a partner table is built by `Stream::shared_pipeline_output`, not by stock `join_generic` or `join_generic_with_snapshot_readers`: one stored `W` (`W_s`, shared by V5, V7, and V8, plus V8's `W_p`), a driving term `σ_v(ΔW) ⋈ S⁺` for each view, and one shared `W⁻ ⋈ ΔS` for each partner stream, filtered for each view. The 2026-12-09 rule that operators above the boundary are stock DBSP stands; this join is the one thing above the boundary that is ours. The reasons are in [pipeline-boundary.md](pipeline-boundary.md#the-boundary-join).
+
+### 2026-12-22: MI_P's boundary joins use `shared_pipeline_output` too
+
+The user decided on 2026-12-22, reviewing V2, that the rule of [2026-12-21](#2026-12-21-the-boundary-join-is-shared_pipeline_output) holds for MI_P. V2's join with Supplier and V16's antijoin read the one stored `W` by `ps_suppkey` through one handle ([pipeline-boundary.md](pipeline-boundary.md#v2-the-same-stored-w-joined)). The handle has no antijoin, so V16 computes DBSP's own identity, `W − W ⋈ distinct(keys)`, with the handle's join. Supplier and the complaining suppliers are two partner streams, so each has a join `W⁻ ⋈ Δ(partner)` of its own. The hand-written circuit is one of an image's sources, so images are written anew (format 8).
 
 ### 2026-12-21: A left join's saturation reads count as partner reads
 

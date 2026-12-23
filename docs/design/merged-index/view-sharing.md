@@ -78,7 +78,7 @@ V17's `S⁺`, `A⁻`, `A⁺` and `J₁⁻`, which its hook builds, have no secon
 
 V2, V16 and V20 also share the pipeline itself, `W = PS ⋈ P`: the circuit has one join, whose row holds the three views' columns (`q20::SuppliedPart`). V20 projects `ΔW`.
 
-**V2 and V16 share the stored `W` too.** Both join Supplier on `ps_suppkey` above the boundary, so `ΔW` is re-indexed once, with the union of their columns, and its integral is stored once. V16's antijoin and V2's join both reuse it, and both read one Supplier input with the union of their columns. V16 alone stores the brand, the type and the size; V2 adds the part's key and manufacturer and the supply's cost.
+**V2 and V16 share the stored `W` too.** Both join Supplier on `ps_suppkey` above the boundary, so `ΔW` is re-indexed once, with the union of their columns, and its integral is stored once. V16's antijoin and V2's join both read it, through one `shared_pipeline_output` handle ([pipeline-boundary.md](pipeline-boundary.md#the-boundary-join)), and both read one Supplier input with the union of their columns. V16 alone stores the brand, the type and the size; V2 adds the part's key and manufacturer and the supply's cost.
 
 Native shares indexes too, but not the join. V2, V14, V16, V17, V19 and V20 read one Part index, V16 and V20 one Partsupp index, and V14 and V17 one Lineitem index, each widened to the union of their columns. V16 and V20 each have their own `PS ⋈ P`, and V2, which joins Supplier first, has none. The compiler pushes V19's line predicate below its join, so V19 has a filtered trace of Lineitem of its own.
 

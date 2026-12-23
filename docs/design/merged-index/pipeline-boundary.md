@@ -76,7 +76,7 @@ Q16's view on MI_P ([decisions.md](decisions.md#2026-12-20-q16-is-the-fifth-view
 
 - **The pipeline** is `W = PS ⋈ P` on `partkey`, which V16 shares with V20.
 - **The boundary** re-indexes `ΔW` by `ps_suppkey`. V16 reads the brand, the type, and the size.
-- **The antijoin** is DBSP's: `W − W ⋈ distinct(keys of σ(S))`. Its join keeps both inputs, so `W` is stored, in `stored_w`, for the term that a change of Supplier drives. DBSP's trace cache hands the join that trace, and a test asserts it (`the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline`).
+- **The antijoin** is DBSP's identity, `W − W ⋈ distinct(keys of σ(S))`, with its join built by [`shared_pipeline_output`](#the-boundary-join) (decided 2026-12-22, [decisions.md](decisions.md#2026-12-22-mi_ps-boundary-joins-use-shared_pipeline_output-too)). The join's term for a change of the complaining suppliers reads the stored `W`, in `stored_w`. A test asserts that the graph holds no other integral of `ΔW` (`the_graph_holds_one_trace_of_w_and_none_in_the_trie_pipeline`).
 - **The count** is a stock `distinct` over the pairs of group and supplier, since a supplier counts once however many parts of the group it supplies, and a stock count of each group's pairs. Both keep their own state. The group `(p_brand, p_type, p_size)` is not a node of the trie, so the index cannot supply it.
 
 Native plans the antijoin as a left join that keeps the unmatched rows, and computes the same `distinct` and count.
@@ -86,7 +86,7 @@ Native plans the antijoin as a left join that keeps the unmatched rows, and comp
 Q2's view on MI_P ([decisions.md](decisions.md#2026-12-20-q2-is-the-sixth-view-over-mi_p)) joins each supply to its supplier, and that to its nation and region.
 
 - **The pipeline and the boundary are V16's.** V2 reads the same `W` by `ps_suppkey`, so the circuit re-indexes and stores it once, with both views' columns ([view-sharing.md](view-sharing.md#mi_ps-shared-readers)).
-- **The join with Supplier** is V5's: `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`.
+- **The join with Supplier** is V5's: `ΔW ⋈ S⁺ + W⁻ ⋈ ΔS`, through the handle of [`shared_pipeline_output`](#the-boundary-join) that V16 uses (decided 2026-12-22). V16's partner is another stream, the complaining suppliers, so the two views share the stored `W` but not the second term.
 - **Nation and Region** are index nested loops, as in V5, with the guard below.
 
 Native joins Supplier with Partsupp first, then the nations with their regions, then Part, and keeps both inputs of each join.
