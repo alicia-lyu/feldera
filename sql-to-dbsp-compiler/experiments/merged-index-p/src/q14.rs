@@ -185,9 +185,12 @@ fn unfold_line(key: &Key, payload: &Payload) -> Result<(Tup1<i64>, LineValue), S
 ///
 /// Only `L⁻` keeps entries past a group's first: `P⁺` keeps the part's row,
 /// whose key (the group prefix, the terminator, the part's stream id) sorts
-/// below every child's, since the terminator is below every tag. So a group
-/// that `L⁻` does not request is left after its first entry, and the session
-/// moves on to the next group without reading the rest of this one.
+/// below every child's: `KeyEncoder::finish` ends a complete key with the
+/// terminator `0x00`, where a child's key goes on with a tag
+/// (`KeyEncoder::field`), and tags start at `0x01`. So a group that `L⁻` does
+/// not request is left after its first entry, and the session moves on to the
+/// next group without reading the rest of this one. COL's scan has no such step:
+/// it reads each touched group end to end.
 fn scan(
     session: &mut ScanSession<'_, Definition>,
     parts: &mut Reader<PartsAfter>,
