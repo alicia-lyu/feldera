@@ -13,7 +13,7 @@ use dbsp::{
     trace::{BatchReader as DynamicBatchReader, Cursor, WithSnapshot},
     typed_batch::{BatchReader, SpineSnapshot, TypedBatch},
     utils::{Tup1, Tup2, Tup3, Tup4, Tup5, Tup6, Tup7},
-    DBData, DBWeight, OrdIndexedZSet, OrdWSet, ZWeight,
+    DBData, DBWeight, OrdIndexedZSet, OrdWSet, OrdZSet, ZWeight,
 };
 #[cfg(feature = "merged-index")]
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -180,6 +180,7 @@ struct ViewStates {
     v8: BTreeMap<Q8Row, i64>,
     v22: BTreeMap<Q22Row, i64>,
     v13: BTreeMap<Q13Row, i64>,
+    v21: BTreeMap<Q21Row, i64>,
 }
 
 impl ViewStates {
@@ -195,6 +196,7 @@ impl ViewStates {
             v8: views::evaluate_built(View::V8, reference, Reference::evaluate_q8),
             v22: views::evaluate_built(View::V22, reference, Reference::evaluate_q22),
             v13: views::evaluate_built(View::V13, reference, Reference::evaluate_q13),
+            v21: views::evaluate_built(View::V21, reference, Reference::evaluate_q21),
         }
     }
 }
@@ -458,6 +460,9 @@ fn check_collected_readers(
     }
     if View::V13.is_built() {
         check_q13_readers(q3, &old, &new)?;
+    }
+    if View::V21.is_built() {
+        check_q21_readers(q3, &old, &new)?;
     }
     Ok(())
 }
@@ -756,7 +761,11 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
             .map(|(c, o)| {
                 (
                     Tup2(*c, *o),
-                    Tup2(Date::from_days(0), SqlString::from("request")),
+                    Tup3(
+                        Date::from_days(0),
+                        SqlString::from("request"),
+                        SqlString::default(),
+                    ),
                     1,
                 )
             })
@@ -786,7 +795,11 @@ fn check_q4_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result
         if late_delta_nodes.contains(&(*c, *o)) {
             expected_orders.push((
                 Tup2(*c, *o),
-                Tup2(date(&order.date)?, SqlString::from(order.priority.as_str())),
+                Tup3(
+                    date(&order.date)?,
+                    SqlString::from(order.priority.as_str()),
+                    SqlString::from(order.status.as_str()),
+                ),
                 1,
             ));
         }
@@ -889,6 +902,173 @@ fn check_q13_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Resul
     .filter(|c| customers_of_delta_orders.contains(c))
     .collect();
     assert_eq!(customers_read, expected_customers);
+    Ok(())
+}
+
+/// A snapshot of a key-only Z-set (the reader class `ZSetInput`'s batch), one row of weight 1 for
+/// each key.
+#[cfg(feature = "merged-index")]
+fn zset_snapshot<K: DBData>(keys: Vec<K>) -> SpineSnapshot<OrdZSet<K>> {
+    let batch = OrdZSet::from_keys((), keys.into_iter().map(|key| Tup2(key, 1)).collect());
+    TypedBatch::new(batch.into_inner().into_ro_snapshot())
+}
+
+/// The keys of a key-only Z-set with their weights, as `zset_snapshot` builds it.
+#[cfg(feature = "merged-index")]
+fn zset_tuples<K: DBData>(snapshot: &SpineSnapshot<OrdZSet<K>>) -> Vec<(K, i64)> {
+    let mut cursor = snapshot.inner().cursor();
+    let mut rows = Vec::new();
+    while cursor.key_valid() {
+        rows.push((
+            cursor.key().downcast_checked::<K>().clone(),
+            **cursor.weight(),
+        ));
+        cursor.step_key();
+    }
+    rows
+}
+
+/// Q21's five readers against brute force over the two index states. The hook builds every row, in
+/// each order it opens: an order with a line in `ΔL` or a row in `ΔO` (`P⁺`'s own requests are
+/// the orders of `ΔL`). An order's rows are built for each supplier of its lines, from the lines
+/// before and after the change and from whether the order is fulfilled (`o_orderstatus = 'F'`)
+/// before and after: `LO⁻` holds a pair's late lines before, `P⁺` the pairs after (in the orders
+/// of `ΔL`), `N⁺` each pair's `(n_other, late_other)` after, `D⁻` the same before for the pairs
+/// that had a line of another supplier, and `LO⁺` the pair's late lines after.
+#[cfg(feature = "merged-index")]
+fn check_q21_readers(q3: &ColViews, old: &IndexState, new: &IndexState) -> Result<()> {
+    let is_late = |line: &Line| line.commit_date < line.receipt_date;
+    let nodes_of_delta_lines = differing_nodes(&old.lines, &new.lines, |(c, o, _)| (*c, *o));
+    let nodes_of_delta_orders = differing_nodes(&old.orders, &new.orders, |(c, o)| (*c, *o));
+    let opened: BTreeSet<(i64, i64)> = nodes_of_delta_lines
+        .union(&nodes_of_delta_orders)
+        .copied()
+        .collect();
+
+    // An order's lines by supplier: `(lines, late lines)`, and the late lines' numbers.
+    type Counts = BTreeMap<i64, (i64, i64)>;
+    let counts_of = |state: &IndexState, node: (i64, i64)| -> (Counts, Vec<(i64, i32)>) {
+        let mut counts = Counts::new();
+        let mut late_lines = Vec::new();
+        for ((_, _, number), line) in state
+            .lines
+            .range((node.0, node.1, i32::MIN)..=(node.0, node.1, i32::MAX))
+        {
+            let entry = counts.entry(line.supplier_key).or_default();
+            entry.0 += 1;
+            if is_late(line) {
+                entry.1 += 1;
+                late_lines.push((line.supplier_key, *number));
+            }
+        }
+        (counts, late_lines)
+    };
+    let fulfilled = |state: &IndexState, node: (i64, i64)| {
+        state.orders.get(&node).is_some_and(|o| o.status == "F")
+    };
+    // What the other suppliers of the order have: `(n_other, late_other)`.
+    let others = |counts: &Counts, supplier: i64| -> (i64, i64) {
+        counts
+            .iter()
+            .filter(|(other, _)| **other != supplier)
+            .fold((0, 0), |sum, (_, (lines, late))| {
+                (sum.0 + lines, sum.1 + late)
+            })
+    };
+
+    let (mut lo_before, mut pairs_after, mut totals_after) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut output_before, mut lo_after) = (Vec::new(), Vec::new());
+    for &node in &opened {
+        let pair = |supplier: i64| Tup3(node.0, node.1, supplier);
+        let ((counts_before, _), (counts_after, late_lines_after)) =
+            (counts_of(old, node), counts_of(new, node));
+        let (fulfilled_before, fulfilled_after) = (fulfilled(old, node), fulfilled(new, node));
+        let suppliers: BTreeSet<i64> = counts_before
+            .keys()
+            .chain(counts_after.keys())
+            .copied()
+            .collect();
+        for &supplier in &suppliers {
+            let late_before = counts_before.get(&supplier).map_or(0, |c| c.1);
+            let late_after = counts_after.get(&supplier).map_or(0, |c| c.1);
+            if fulfilled_before && late_before > 0 {
+                lo_before.push((pair(supplier), late_before));
+                let other = others(&counts_before, supplier);
+                if other.0 > 0 {
+                    output_before.push((pair(supplier), Tup2(other.0, other.1), 1));
+                }
+            }
+            if fulfilled_after && late_after > 0 {
+                if nodes_of_delta_lines.contains(&node) {
+                    pairs_after.push((Tup2(node.0, node.1), supplier, 1));
+                }
+                let other = others(&counts_after, supplier);
+                if other.0 != 0 {
+                    totals_after.push((pair(supplier), Tup2(other.0, other.1)));
+                }
+            }
+        }
+        if fulfilled_after {
+            for (supplier, number) in late_lines_after {
+                lo_after.push((pair(supplier), number, 1));
+            }
+        }
+    }
+    lo_before.sort();
+    pairs_after.sort();
+    totals_after.sort();
+    output_before.sort();
+    lo_after.sort();
+
+    // One request for each opened order (a pair of supplier 0 names its order's prefix).
+    let order_pairs: Vec<_> = opened.iter().map(|(c, o)| Tup3(*c, *o, 0)).collect();
+    let line_nodes_delta = snapshot(
+        nodes_of_delta_lines
+            .iter()
+            .map(|(c, o)| {
+                (
+                    Tup2(*c, *o),
+                    merged_index_col::col_deltas::LineRow::default(),
+                    1,
+                )
+            })
+            .collect(),
+    );
+    assert_eq!(
+        zset_tuples(
+            &q3.q21_lo_weights_before(&zset_snapshot(order_pairs.clone()))
+                .map_err(anyhow::Error::msg)?
+        ),
+        lo_before
+    );
+    assert_eq!(
+        tuples(
+            &q3.q21_pairs_after(&line_nodes_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        pairs_after
+    );
+    assert_eq!(
+        weighed_key_tuples(
+            &q3.q21_totals_after(&weighed_keys(
+                order_pairs.iter().map(|pair| (*pair, Tup2(0, 0))).collect()
+            ))
+            .map_err(anyhow::Error::msg)?
+        ),
+        totals_after
+    );
+    let pair_delta = snapshot(order_pairs.iter().map(|pair| (*pair, (), 1)).collect());
+    assert_eq!(
+        tuples(
+            &q3.q21_output_before(&pair_delta)
+                .map_err(anyhow::Error::msg)?
+        ),
+        output_before
+    );
+    assert_eq!(
+        tuples(&q3.q21_lo_after(&pair_delta).map_err(anyhow::Error::msg)?),
+        lo_after
+    );
     Ok(())
 }
 
@@ -1564,6 +1744,12 @@ fn verify_output(
             verify_view(catalog, "V13", &before.v13, &after.v13, name)?,
         );
     }
+    if View::V21.is_built() {
+        entry.insert(
+            "V21".into(),
+            verify_view(catalog, "V21", &before.v21, &after.v21, name)?,
+        );
+    }
     Ok(Value::Object(entry))
 }
 
@@ -1738,6 +1924,7 @@ fn replay_with_image(
         assert_eq!(reached.v8, after_view.v8, "{name}: fixture state of V8");
         assert_eq!(reached.v22, after_view.v22, "{name}: fixture state of V22");
         assert_eq!(reached.v13, after_view.v13, "{name}: fixture state of V13");
+        assert_eq!(reached.v21, after_view.v21, "{name}: fixture state of V21");
         transcript.push(verify_output(
             &pipeline.view.catalog,
             &before_view,
@@ -2058,7 +2245,7 @@ fn with_dates(order_key: i64, number: i32, commit_date: &str, receipt_date: &str
 #[test]
 fn general_transcript() -> Result<()> {
     let transcript = replay(general_fixtures(), Pass::Seek)?;
-    assert_eq!(transcript.len(), 111);
+    assert_eq!(transcript.len(), 133);
     write_transcript("Q3_GENERAL_TRANSCRIPT", &transcript)
 }
 
@@ -2532,7 +2719,9 @@ fn v8_is_populated_and_follows_order_dates_parts_and_suppliers() -> Result<()> {
     assert_eq!(other[0][0]["nation_name"], "PERU");
     // A part's change reaches no view but V8.
     for name in ["q8-part-arrives", "q8-part-type-changes"] {
-        for view in ["V3", "V12", "V4", "V10", "V5", "V18", "V7", "V22", "V13"] {
+        for view in [
+            "V3", "V12", "V4", "V10", "V5", "V18", "V7", "V22", "V13", "V21",
+        ] {
             assert!(
                 transcript_rows(&transcript, name, view, "delta").is_empty(),
                 "{name}: {view}"
@@ -2671,6 +2860,103 @@ fn v22_is_populated_and_follows_the_antijoin_with_orders() -> Result<()> {
     assert!(delta("q22-customer-arrives-for-its-orders").is_empty());
     assert_eq!(rows("q22-last-order-of-36-deleted"), [(36, 1)]);
     assert_eq!(rows("q22-mixed"), [(34, -1), (35, 1), (37, 1)]);
+    Ok(())
+}
+
+/// `V21` is not empty, in either set of fixtures (the RF1/RF2 orders are never fulfilled, so only
+/// the general set populates it), and follows Q21's rule: a late line of a fulfilled order is a row
+/// if the order has a line of another supplier and none of those lines is late. A second supplier's
+/// on-time line adds the first supplier's rows and its leaving removes them; a second late supplier
+/// removes them; the order's status leaving `F` removes them; a supplier's nation and name replace
+/// them; a line of an unknown supplier counts for the others and has no row; an order moves with its
+/// lines; and lines that arrive before their order enter with it.
+#[test]
+fn v21_is_populated_and_follows_the_exists_and_the_not_exists() -> Result<()> {
+    let transcript = replay(general_fixtures(), Pass::Seek)?;
+    assert!(
+        transcript
+            .iter()
+            .any(|entry| !entry["V21"]["view"].as_array().unwrap().is_empty()),
+        "V21 is empty after every transaction"
+    );
+    // The delta's rows as `(customer, order, line, weight)`, sorted.
+    let rows = |name| -> Vec<(i64, i64, i64, i64)> {
+        let mut rows: Vec<_> = transcript_rows(&transcript, name, "V21", "delta")
+            .iter()
+            .map(|row| {
+                (
+                    row[0]["customer_key"].as_i64().unwrap(),
+                    row[0]["order_key"].as_i64().unwrap(),
+                    row[0]["line_number"].as_i64().unwrap(),
+                    row[1].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    let both_lines = |weight| vec![(2, 901, 1, weight), (2, 901, 2, weight)];
+
+    assert!(rows("q21-order-of-one-supplier").is_empty());
+    assert_eq!(rows("q21-second-supplier-arrives"), both_lines(1));
+    assert_eq!(rows("q21-second-supplier-leaves"), both_lines(-1));
+    assert_eq!(rows("q21-second-supplier-returns"), both_lines(1));
+    assert_eq!(rows("q21-second-supplier-line-turns-late"), both_lines(-1));
+    assert_eq!(
+        rows("q21-second-supplier-line-turns-on-time"),
+        both_lines(1)
+    );
+    assert_eq!(rows("q21-third-supplier-late-line-arrives"), both_lines(-1));
+    assert_eq!(rows("q21-third-supplier-late-line-leaves"), both_lines(1));
+    assert_eq!(rows("q21-status-leaves-fulfilled"), both_lines(-1));
+    assert_eq!(rows("q21-status-returns-to-fulfilled"), both_lines(1));
+    // A supplier's nation and then its name replace its rows, and the new rows carry them.
+    let replaced = vec![
+        (2, 901, 1, -1),
+        (2, 901, 1, 1),
+        (2, 901, 2, -1),
+        (2, 901, 2, 1),
+    ];
+    assert_eq!(rows("q21-supplier-changes-nation"), replaced);
+    assert_eq!(rows("q21-supplier-is-renamed"), replaced);
+    let inserted = |name| -> Vec<(String, String)> {
+        transcript_rows(&transcript, name, "V21", "delta")
+            .iter()
+            .filter(|row| row[1].as_i64() == Some(1))
+            .map(|row| {
+                (
+                    row[0]["supplier_name"].as_str().unwrap().to_owned(),
+                    row[0]["nation_name"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    assert!(inserted("q21-supplier-changes-nation")
+        .iter()
+        .all(|(name, nation)| name == "Supplier#000007706" && nation == "MOZAMBIQUE"));
+    assert!(inserted("q21-supplier-is-renamed")
+        .iter()
+        .all(|(name, nation)| name == "Supplier#renamed" && nation == "MOZAMBIQUE"));
+    // A line of an unknown supplier makes the order's other line a row, and has none of its own.
+    assert_eq!(
+        rows("q21-line-of-an-unknown-supplier-counts"),
+        [(3, 902, 1, 1)]
+    );
+    assert!(rows("q21-late-line-of-an-unknown-supplier").is_empty());
+    assert_eq!(rows("q21-unknown-supplier-arrives"), [(3, 903, 1, 1)]);
+    assert_eq!(rows("q21-order-moves"), [(2, 902, 1, 1), (3, 902, 1, -1)]);
+    assert_eq!(rows("q21-order-deleted-its-lines-stay"), [(2, 902, 1, -1)]);
+    assert_eq!(rows("q21-order-arrives-for-its-lines"), [(2, 902, 1, 1)]);
+    assert!(rows("q21-lines-before-their-order").is_empty());
+    assert_eq!(rows("q21-order-arrives-after-its-lines"), [(3, 904, 1, 1)]);
+    assert_eq!(
+        rows("q21-order-and-its-lines-deleted-together"),
+        [(3, 904, 1, -1)]
+    );
+    assert_eq!(
+        rows("q21-mixed"),
+        [(2, 901, 1, -1), (2, 901, 2, -1), (4, 905, 1, 1)]
+    );
     Ok(())
 }
 
@@ -2840,6 +3126,38 @@ fn with_quantity(order_key: i64, number: i32, quantity_hundredths: i64) -> Line 
 fn on_time(order_key: i64, number: i32) -> Line {
     with_dates(order_key, number, "1996-03-30", "1996-03-27")
 }
+
+/// An order of Q21's fixtures: fulfilled (`o_orderstatus = 'F'`), the only status V21 keeps. The
+/// other fixtures' orders have the sample's status, `O`.
+fn fulfilled(order_key: i64, customer_key: i64) -> Order {
+    with_status(order_key, customer_key, "F")
+}
+
+/// `order` with another status, which only Q21 reads.
+fn with_status(order_key: i64, customer_key: i64, status: &str) -> Order {
+    Order {
+        status: status.to_owned(),
+        ..order(order_key, customer_key)
+    }
+}
+
+/// A line of Q21's fixtures: of the given supplier, late (the sample's dates: received after it
+/// was committed) or `on_time`.
+fn supplied_line(order_key: i64, number: i32, supplier_key: i64, late: bool) -> Line {
+    Line {
+        supplier_key,
+        ..if late {
+            line(order_key, number)
+        } else {
+            on_time(order_key, number)
+        }
+    }
+}
+
+/// The three suppliers of Q21's fixtures: the fixtures' suppliers, in nations 15, 16 and 17.
+const SUPPLIER_A: i64 = 7706;
+const SUPPLIER_B: i64 = 7707;
+const SUPPLIER_C: i64 = 7708;
 
 fn general_fixtures() -> Vec<Fixture> {
     vec![
@@ -4141,6 +4459,247 @@ fn general_fixtures() -> Vec<Fixture> {
                 orders: vec![
                     (commented(807, 44, "mixed"), true),
                     (commented(803, 41, "furiously quiet"), false),
+                ],
+                ..Change::default()
+            },
+            true,
+        ),
+        // Q21's rule: a late line of a fulfilled order whose supplier is the only late one, with a
+        // line of another supplier in the order. Order 901 has two late lines of one supplier:
+        // the order has no other supplier, so no row.
+        (
+            "q21-order-of-one-supplier",
+            Change {
+                orders: vec![(fulfilled(901, 2), true)],
+                lines: vec![
+                    (supplied_line(901, 1, SUPPLIER_A, true), true),
+                    (supplied_line(901, 2, SUPPLIER_A, true), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A second supplier's on-time line: both late lines of the first supplier enter.
+        (
+            "q21-second-supplier-arrives",
+            Change {
+                lines: vec![(supplied_line(901, 3, SUPPLIER_B, false), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-second-supplier-leaves",
+            Change {
+                lines: vec![(supplied_line(901, 3, SUPPLIER_B, false), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-second-supplier-returns",
+            Change {
+                lines: vec![(supplied_line(901, 3, SUPPLIER_B, false), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The second supplier's line turns late: the order fails for both suppliers.
+        (
+            "q21-second-supplier-line-turns-late",
+            Change {
+                lines: vec![
+                    (supplied_line(901, 3, SUPPLIER_B, false), false),
+                    (supplied_line(901, 3, SUPPLIER_B, true), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-second-supplier-line-turns-on-time",
+            Change {
+                lines: vec![
+                    (supplied_line(901, 3, SUPPLIER_B, true), false),
+                    (supplied_line(901, 3, SUPPLIER_B, false), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A third supplier's late line makes the order fail, and its leaving restores the rows.
+        (
+            "q21-third-supplier-late-line-arrives",
+            Change {
+                lines: vec![(supplied_line(901, 4, SUPPLIER_C, true), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-third-supplier-late-line-leaves",
+            Change {
+                lines: vec![(supplied_line(901, 4, SUPPLIER_C, true), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order's status leaves `F` and returns.
+        (
+            "q21-status-leaves-fulfilled",
+            Change {
+                orders: vec![(fulfilled(901, 2), false), (with_status(901, 2, "O"), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-status-returns-to-fulfilled",
+            Change {
+                orders: vec![(with_status(901, 2, "O"), false), (fulfilled(901, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The first supplier moves to another nation, then changes its name: each replaces its
+        // rows.
+        (
+            "q21-supplier-changes-nation",
+            Change {
+                suppliers: vec![
+                    (supplier(SUPPLIER_A, 15), false),
+                    (supplier(SUPPLIER_A, 16), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-supplier-is-renamed",
+            Change {
+                suppliers: vec![
+                    (supplier(SUPPLIER_A, 16), false),
+                    (
+                        Supplier {
+                            name: "Supplier#renamed".to_owned(),
+                            ..supplier(SUPPLIER_A, 16)
+                        },
+                        true,
+                    ),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // A line of an unknown supplier counts as the order's other supplier, and has no row of
+        // its own. Order 902 has a late line of supplier B and an on-time line of supplier 7999,
+        // which is not in Supplier.
+        (
+            "q21-line-of-an-unknown-supplier-counts",
+            Change {
+                orders: vec![(fulfilled(902, 3), true)],
+                lines: vec![
+                    (supplied_line(902, 1, SUPPLIER_B, true), true),
+                    (supplied_line(902, 2, 7999, false), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Order 903's late line is of the unknown supplier: no row until the supplier arrives.
+        (
+            "q21-late-line-of-an-unknown-supplier",
+            Change {
+                orders: vec![(fulfilled(903, 3), true)],
+                lines: vec![
+                    (supplied_line(903, 1, 7999, true), true),
+                    (supplied_line(903, 2, SUPPLIER_A, false), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-unknown-supplier-arrives",
+            Change {
+                suppliers: vec![(supplier(7999, 17), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Order 902 moves to customer 2: its lines name only the order, so they are not in the
+        // change, and the index folds them under the new owner.
+        (
+            "q21-order-moves",
+            Change {
+                orders: vec![(fulfilled(902, 3), false), (fulfilled(902, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // The order is deleted and its lines stay, then it arrives for them again.
+        (
+            "q21-order-deleted-its-lines-stay",
+            Change {
+                orders: vec![(fulfilled(902, 2), false)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-order-arrives-for-its-lines",
+            Change {
+                orders: vec![(fulfilled(902, 2), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Lines arrive before their order, and the order arrives; then both go together.
+        (
+            "q21-lines-before-their-order",
+            Change {
+                lines: vec![
+                    (supplied_line(904, 1, SUPPLIER_A, true), true),
+                    (supplied_line(904, 2, SUPPLIER_B, false), true),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-order-arrives-after-its-lines",
+            Change {
+                orders: vec![(fulfilled(904, 3), true)],
+                ..Change::default()
+            },
+            false,
+        ),
+        (
+            "q21-order-and-its-lines-deleted-together",
+            Change {
+                orders: vec![(fulfilled(904, 3), false)],
+                lines: vec![
+                    (supplied_line(904, 1, SUPPLIER_A, true), false),
+                    (supplied_line(904, 2, SUPPLIER_B, false), false),
+                ],
+                ..Change::default()
+            },
+            false,
+        ),
+        // Several changes in one transaction of several steps: order 905 arrives with its lines,
+        // order 901's second supplier leaves, and supplier B changes nation.
+        (
+            "q21-mixed",
+            Change {
+                orders: vec![(fulfilled(905, 4), true)],
+                lines: vec![
+                    (supplied_line(905, 1, SUPPLIER_C, true), true),
+                    (supplied_line(905, 2, SUPPLIER_A, false), true),
+                    (supplied_line(901, 3, SUPPLIER_B, false), false),
+                ],
+                suppliers: vec![
+                    (supplier(SUPPLIER_C, 17), false),
+                    (supplier(SUPPLIER_C, 15), true),
                 ],
                 ..Change::default()
             },

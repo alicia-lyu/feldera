@@ -9,20 +9,27 @@ manifest passed those checks. This adds what `LINUX-HANDOFF.md` ("Pilot command"
 asks a person to read in the sequence's `reader_counts`, which has one row per reader, labeled
 with the built views it serves (`consumers`; `V3+V10+V5+V18+V7+V8` for the chain they share, and
 `V3+V10+V5+V18+V7+V8+V22+V13` for `C+`, which `V22` and `V13` also read, and
-`V3+V10+V5+V18+V7+V8+V13` for `O-`, which `V13` also reads), with the
+`V3+V10+V5+V18+V7+V8+V13` for `O-`, which `V13` also reads, `V12+V4+V21` for `O+`, which
+`V21` also reads, and `V3+V12+V10+V5+V18+V7+V8+V21` for `L-`), with the
 reader's shared counters and `sources`, each consumer's own `requests` (before the union) and
 `entries_filtered`. It checks only what real data can show; that a source's filter is its own and
 cannot hide another's is fixed by the code and tested where it lives (`reader::tests` in dbsp):
 
 - every row's `requests` lies between its largest source's and the sum of its sources', and each
-  source is a built view (or the chain);
+  source is a built view (or the chain); a source that reports two (`V13`'s on `O-`, `V21`'s on
+  `L-`, `SUMMED_SOURCES`) is a sum and does not count as a lower bound, since its two may ask for
+  the same node;
 - each filtering source of a built view has `entries_filtered` above 0 (a 0 means the predicate
   never reached the gate, or the data held no such line): `V12`'s and `V4`'s sources of `O+`,
-  `V10`'s and `V7`'s sources of `J+`, and `V4`'s `N+`;
+  `V10`'s and `V7`'s sources of `J+`, `V4`'s `N+`, and `V21`'s sources of `O+` and `L-` (its late-line
+  predicate);
 - each reader that takes requests has some: `N+` and `D-` for `V4`, `S+` and `Q-` for `V18`,
   `N+` and `D-` for `V22` (the same names as `V4`'s, so a row is told apart by its consumers),
   and `V22`'s source of the shared `C+`, and `V13`'s sources of the shared `C+` and `O-` (`O-`
-  reports `V13`'s two sources, on `ΔC` and on `ΔO`, as one);
+  reports `V13`'s two sources, on `ΔC` and on `ΔO`, as one), and `V21`'s five readers (`LO-`,
+  `P+`, `N+`, `D-` and `LO+`; `N+` and `D-` again share their names with `V4`'s and `V22`'s) and its
+  sources of the shared `O+` and `L-` (`L-` reports its two sources, on the late lines of `ΔL`
+  and on `ΔO`, as one);
 - `V4`'s `N+` and its source of `O+` share their driving delta and filter, so their requests and
   their filtered entries are equal.
 
@@ -45,10 +52,18 @@ from typing import Any
 
 # The sources whose filter must fire, each as (reader, source label, the view it belongs to).
 FILTERING_SOURCES = (("O+", "V12", "V12"), ("O+", "V4", "V4"), ("J+", "V10", "V10"),
-                     ("J+", "V7", "V7"), ("N+", "V4", "V4"))
+                     ("J+", "V7", "V7"), ("N+", "V4", "V4"), ("O+", "V21", "V21"),
+                     ("L-", "V21", "V21"))
+# The sources that a reader reports as one label although the view has two on it (each driven
+# by a different delta), so the label's requests are their sum, and the two may ask for the same
+# node: `V13`'s on `O-` and `V21`'s on `L-`. The sum can exceed the reader's union, so these labels
+# do not bound it from below.
+SUMMED_SOURCES = (("O-", "V13"), ("L-", "V21"))
 # The readers that must take requests, with the view that builds them.
 REQUESTING_READERS = (("N+", "V4"), ("D-", "V4"), ("S+", "V18"), ("Q-", "V18"), ("N+", "V22"),
-                      ("D-", "V22"), ("C+", "V22"), ("C+", "V13"), ("O-", "V13"))
+                      ("D-", "V22"), ("C+", "V22"), ("C+", "V13"), ("O-", "V13"), ("LO-", "V21"),
+                      ("P+", "V21"), ("N+", "V21"), ("D-", "V21"), ("LO+", "V21"), ("O+", "V21"),
+                      ("L-", "V21"))
 
 
 def reader_problems(report: dict[str, Any]) -> list[str]:
@@ -118,8 +133,10 @@ def source_problems(row: dict[str, Any], views: set[str]) -> list[str]:
     if problems:
         return problems
     asked = [source["requests"] for source in sources.values()]
+    single = [source["requests"] for label, source in sources.items()
+              if (reader, label) not in SUMMED_SOURCES]
     requests = row.get("requests")
-    if isinstance(requests, int) and not max(asked) <= requests <= sum(asked):
+    if isinstance(requests, int) and not max(single, default=0) <= requests <= sum(asked):
         problems.append(f"{reader} has {requests} requests, outside its sources' {asked}")
     return problems
 

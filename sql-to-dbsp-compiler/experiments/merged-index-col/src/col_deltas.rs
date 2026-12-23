@@ -23,7 +23,7 @@
 
 use dbsp::{
     trace::merged_index::{Delta, DeltaSink, DrivingDelta, RequestSource},
-    utils::{Tup1, Tup10, Tup2, Tup3, Tup5, Tup7},
+    utils::{Tup1, Tup10, Tup2, Tup3, Tup6, Tup7},
     OrdIndexedZSet,
 };
 use feldera_sqllib::{Date, SqlDecimal, SqlString};
@@ -47,9 +47,9 @@ pub type CustomerColumns =
     Tup7<SqlString, SqlString, SqlString, i64, SqlString, SqlDecimal<15, 2>, SqlString>;
 
 /// The columns of an order below its keys that some view reads: `(o_orderdate, o_shippriority,
-/// o_orderpriority, o_totalprice, o_comment)`. A column a further view adds goes last, so the
-/// positions of the others stay.
-pub type OrderColumns = Tup5<Date, i32, SqlString, SqlDecimal<15, 2>, SqlString>;
+/// o_orderpriority, o_totalprice, o_comment, o_orderstatus)`. A column a further view adds goes
+/// last, so the positions of the others stay.
+pub type OrderColumns = Tup6<Date, i32, SqlString, SqlDecimal<15, 2>, SqlString, SqlString>;
 
 /// The columns of a line item below its keys that some view reads: `(l_extendedprice,
 /// l_discount, l_shipdate, l_commitdate, l_receiptdate, l_shipmode, l_returnflag, l_suppkey,
@@ -174,12 +174,13 @@ impl RequestSource for OrdersDriving {
         match (key, payload) {
             (Key::OrdersByCustkeyOrderkey(key), Payload::OrdersByCustkeyOrderkey(payload)) => Ok((
                 Tup2(key.custkey, key.orderkey),
-                Tup5(
+                Tup6(
                     payload.o_orderdate,
                     payload.o_shippriority,
                     payload.o_orderpriority.clone(),
                     payload.o_totalprice,
                     payload.o_comment.clone(),
+                    payload.o_orderstatus.clone(),
                 ),
             )),
             other => Err(format!("expected an Orders entry, found {other:?}")),
