@@ -272,7 +272,7 @@ struct ImageManifest {
 impl ImageManifest {
     /// The image format. Bump it whenever a change alters what an image
     /// holds: the circuits, the index, the load loop, or the checkpoint.
-    const FORMAT: u32 = 1;
+    const FORMAT: u32 = 2;
     const FILE: &'static str = "image.json";
     const STORAGE: &'static str = "storage";
 
@@ -587,6 +587,7 @@ pub fn run(config: &Config) -> Result<Vec<RefreshReport>> {
                     .then(|| format!("{:?}", config.session_pass).to_lowercase()),
                 "front_code_byte_keys": config.front_code_byte_keys,
                 "elide_value_headers": config.elide_value_headers,
+                "index_prefix_filter": cfg!(feature = "merged-index").then_some(true),
                 "evict_base_after_transaction": true,
                 "verified": config.verify,
             },
@@ -871,7 +872,7 @@ mod tests {
         path
     }
 
-    /// Three parts (part 3 has no line items) and four orders; RF1 adds order
+    /// Three parts (part 12 has no line items) and four orders; RF1 adds order
     /// 5 and a line item of absent part 9; RF2 deletes orders 1 and 5 and
     /// absent order 7. Loading takes three transactions. The run is verified,
     /// file-backed, and writes its report into `directory`.
@@ -891,7 +892,7 @@ mod tests {
                 part: write(
                     directory,
                     "part.tbl",
-                    "1|n|m|b|A|1|c|1.00|x|\n2|n|m|b|B|1|c|1.00|x|\n3|n|m|b|C|1|c|1.00|x|\n",
+                    "1|n|m|b|A|1|c|1.00|x|\n2|n|m|b|B|1|c|1.00|x|\n12|n|m|b|C|1|c|1.00|x|\n",
                 ),
                 partsupp: write(
                     directory,
@@ -1033,7 +1034,15 @@ mod tests {
             ..refresher.clone()
         };
         assert!(run(&other_format).is_err());
-        assert_eq!(summaries(&run(&refresher)?), expected);
+        let reports = run(&refresher)?;
+        assert_eq!(summaries(&reports), expected);
+        // Every run of the reopened index is a file with a prefix filter. RF1's
+        // absent part 9 lies inside the files' key range, so only the filter
+        // can answer that seek.
+        if cfg!(feature = "merged-index") {
+            let reads = reports[0].session_reads.context("the session's reads")?;
+            assert!(reads.run_reads.filtered_prefix_probes > 0, "{reads:?}");
+        }
         let written: Value = serde_json::from_slice(&std::fs::read(path.join("from-image.json"))?)?;
         assert_eq!(written["load"]["view_rows"], 5);
         assert!(written["image"]["restore_ms"].is_f64());

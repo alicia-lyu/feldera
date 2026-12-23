@@ -25,7 +25,11 @@
 //! `route` gives it, in one entry, whether `Old` has the part or `ΔP` alone
 //! inserts it. Q14 has one join, so nothing is computed at routing and there
 //! is no hook. A Partsupp-only change touches its part's group, which the scan
-//! visits and nobody keeps anything from.
+//! enters and nobody keeps anything from.
+//!
+//! Only `L⁻` reads past a group's first entry, so the scan leaves a group that
+//! `L⁻` does not request after that entry: for a refresh that changes only
+//! line items, the session reads one entry per touched part.
 //!
 //! The query-independent state (the publication, the sealed readers, the
 //! contract check, and the session reads) is DBSP's
@@ -178,17 +182,30 @@ fn unfold_line(key: &Key, payload: &Payload) -> Result<(Tup1<i64>, LineValue), S
 
 /// Scans every touched group of `session`, routing each position to the two
 /// readers. Q14 adds no step of its own.
+///
+/// Only `L⁻` keeps entries past a group's first: `P⁺` keeps the part's row,
+/// whose key (the group prefix, the terminator, the part's stream id) sorts
+/// below every child's: `KeyEncoder::finish` ends a complete key with the
+/// terminator `0x00`, where a child's key goes on with a tag
+/// (`KeyEncoder::field`), and tags start at `0x01`. So a group that `L⁻` does
+/// not request is left after its first entry, and the session moves on to the
+/// next group without reading the rest of this one. COL's scan has no such step:
+/// it reads each touched group end to end.
 fn scan(
     session: &mut ScanSession<'_, Definition>,
     parts: &mut Reader<PartsAfter>,
     lines: &mut Reader<LineitemsBefore>,
 ) -> Result<(), String> {
-    while session.next_group().is_some() {
+    while let Some(group) = session.next_group() {
+        let whole_group = lines.requests().contains(group);
         while session.key().is_some() {
             {
                 let mut position = Position::at(session);
                 let readers: &mut [&mut dyn StoredReader<Definition>] = &mut [parts, lines];
                 route(&mut position, readers)?;
+            }
+            if !whole_group {
+                break;
             }
             session.step();
         }

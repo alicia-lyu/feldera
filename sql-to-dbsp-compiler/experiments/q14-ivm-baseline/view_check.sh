@@ -36,7 +36,7 @@ export RUSTUP_TOOLCHAIN=1.96.1
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
 dbgen_dir="${DBGEN_DIR:-${HOME}/Local/tpch-kit/dbgen}"
 scale=0.01
-cache_bytes=268435456
+cache_bytes=536870912
 # The base tables the drivers load, each from its own file.
 tables=(part partsupp lineitem)
 

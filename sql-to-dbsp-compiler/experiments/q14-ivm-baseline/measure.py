@@ -252,7 +252,9 @@ def main() -> None:
         command.set_defaults(func=func)
         command.add_argument("--storage", type=Path, required=True,
                              help="a local ext4 or xfs directory for the images and run copies")
-        command.add_argument("--cache-bytes", type=int, default=256 * MIB)
+        command.add_argument("--cache-bytes", type=int, default=512 * MIB,
+                             help="the buffer cache; by default equal to the memory target, one "
+                                  "budget, as in Q3 (decided 2026-11-18)")
     build_command, run_command = commands.choices["build"], commands.choices["run"]
     build_command.add_argument("--inputs", type=Path, required=True,
                                help="the directory of dbgen's part, partsupp and lineitem .tbl")
