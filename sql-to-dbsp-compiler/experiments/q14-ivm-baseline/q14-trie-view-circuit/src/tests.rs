@@ -1,7 +1,7 @@
 //! The circuit against a brute-force join, over general-delta transactions:
 //! parts inserted, retyped, and deleted; line items moved between parts and
 //! suppliers; Partsupp-only changes; and empty transactions. Both scan passes
-//! must give the same `V`.
+//! must give the same views, and so must a circuit of one view.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -14,31 +14,42 @@ use dbsp::{
         SpineSnapshot,
     },
     typed_batch::BatchReader,
-    utils::Tup7,
-    DynZWeight, OrdZSet, OutputHandle, Runtime,
+    utils::{Tup7, Tup9},
+    DBData, DynZWeight, OrdZSet, OutputHandle, Runtime,
 };
 use feldera_sqllib::{Date, SqlDecimal};
 use merged_index_p::{
-    build_batch, q14::Q14State, Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
+    build_batch,
+    mip_views::{MipView, MipViews, ViewSet},
+    Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
     LineitemByPartkeySuppkeyOrderkeyLinenumberPayload, PartByPartkeyKey, PartByPartkeyPayload,
     PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload, Payload, StoredPayload,
 };
 use proptest::prelude::*;
 
-use super::{view, TrieInputs, ViewTuple};
+use super::{views, TrieInputs, V14Tuple, V19Tuple};
 
 type Row = (Key, Payload);
 
 /// A state of the base tables, as the index stores it: each row once.
 type State = BTreeMap<Row, i64>;
 
-fn part(partkey: i64, part_type: &str) -> Row {
+/// A part whose size and container are `package`.
+fn packed_part(partkey: i64, part_type: &str, (container, size): (&str, i32)) -> Row {
     (
         Key::PartByPartkey(PartByPartkeyKey { partkey }),
         Payload::PartByPartkey(PartByPartkeyPayload {
+            p_brand: "Brand#12".into(),
             p_type: part_type.into(),
+            p_size: size,
+            p_container: container.into(),
         }),
     )
+}
+
+/// A part that V19 keeps.
+fn part(partkey: i64, part_type: &str) -> Row {
+    packed_part(partkey, part_type, ("MED BAG", 10))
 }
 
 fn partsupp(partkey: i64, suppkey: i64, available: i32) -> Row {
@@ -50,7 +61,12 @@ fn partsupp(partkey: i64, suppkey: i64, available: i32) -> Row {
     )
 }
 
-fn line(partkey: i64, suppkey: i64, orderkey: i64, linenumber: i32, price: i128) -> Row {
+/// A line item by `mode`, one of the ship modes.
+fn shipped_line(
+    (partkey, suppkey, orderkey, linenumber): (i64, i64, i64, i32),
+    price: i128,
+    mode: &str,
+) -> Row {
     (
         Key::LineitemByPartkeySuppkeyOrderkeyLinenumber(
             LineitemByPartkeySuppkeyOrderkeyLinenumberKey {
@@ -62,21 +78,33 @@ fn line(partkey: i64, suppkey: i64, orderkey: i64, linenumber: i32, price: i128)
         ),
         Payload::LineitemByPartkeySuppkeyOrderkeyLinenumber(
             LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
-                l_shipdate: Date::from_days(30),
+                l_quantity: SqlDecimal::new(700, 2).unwrap(),
                 l_extendedprice: SqlDecimal::new(price, 2).unwrap(),
                 l_discount: SqlDecimal::new(4, 2).unwrap(),
+                l_shipdate: Date::from_days(30),
+                l_shipinstruct: "DELIVER IN PERSON".into(),
+                l_shipmode: mode.into(),
             },
         ),
     )
+}
+
+/// A line item that V19 keeps.
+fn line(partkey: i64, suppkey: i64, orderkey: i64, linenumber: i32, price: i128) -> Row {
+    shipped_line((partkey, suppkey, orderkey, linenumber), price, "AIR")
 }
 
 fn state(rows: impl IntoIterator<Item = Row>) -> State {
     rows.into_iter().map(|row| (row, 1)).collect()
 }
 
-/// `V = P ⋈ L` on `partkey`, by nested loops over `state`.
-fn brute_force_view(state: &State) -> BTreeMap<ViewTuple, i64> {
-    let mut view = BTreeMap::new();
+/// The rows of `V14` and of `V19`.
+type Views = (BTreeMap<V14Tuple, i64>, BTreeMap<V19Tuple, i64>);
+
+/// Both views of `state` by nested loops. The tests' rows fail V19's predicate
+/// only by their ship mode; a part's size and container are columns of V19.
+fn brute_force_views(state: &State) -> Views {
+    let (mut v14, mut v19) = Views::default();
     for ((line_key, line_payload), line_weight) in state {
         let (
             Key::LineitemByPartkeySuppkeyOrderkeyLinenumber(l),
@@ -93,21 +121,36 @@ fn brute_force_view(state: &State) -> BTreeMap<ViewTuple, i64> {
             if p.partkey != l.partkey {
                 continue;
             }
-            *view
-                .entry(Tup7::new(
+            let weight = line_weight * part_weight;
+            let row = Tup7::new(
+                p.partkey,
+                pp.p_type.clone(),
+                l.orderkey,
+                l.linenumber,
+                lp.l_extendedprice,
+                lp.l_discount,
+                lp.l_shipdate,
+            );
+            *v14.entry(row).or_default() += weight;
+            if lp.l_shipinstruct.str() == "DELIVER IN PERSON" && lp.l_shipmode.str() == "AIR" {
+                let row = Tup9::new(
                     p.partkey,
-                    pp.p_type.clone(),
+                    pp.p_brand.clone(),
+                    pp.p_container.clone(),
+                    pp.p_size,
                     l.orderkey,
                     l.linenumber,
+                    lp.l_quantity,
                     lp.l_extendedprice,
                     lp.l_discount,
-                    lp.l_shipdate,
-                ))
-                .or_default() += line_weight * part_weight;
+                );
+                *v19.entry(row).or_default() += weight;
+            }
         }
     }
-    view.retain(|_, weight| *weight != 0);
-    view
+    v14.retain(|_, weight| *weight != 0);
+    v19.retain(|_, weight| *weight != 0);
+    (v14, v19)
 }
 
 /// `after - before`, without zeros.
@@ -123,29 +166,37 @@ fn difference<T: Ord + Clone>(
     delta
 }
 
-fn rows_of(zset: &OrdZSet<ViewTuple>) -> BTreeMap<ViewTuple, i64> {
+/// The last transaction's change of a view; none for a view outside the set.
+fn rows_of<T: DBData>(output: &Option<OutputHandle<OrdZSet<T>>>) -> BTreeMap<T, i64> {
+    let Some(output) = output else {
+        return BTreeMap::new();
+    };
+    let zset = output.consolidate();
     let mut cursor = zset.inner().cursor();
     let mut rows = BTreeMap::new();
     while cursor.key_valid() {
         *rows
-            .entry(cursor.key().downcast_checked::<ViewTuple>().clone())
+            .entry(cursor.key().downcast_checked::<T>().clone())
             .or_default() += **cursor.weight();
         cursor.step_key();
     }
     rows
 }
 
-/// Runs the base tables through `states` in order, starting empty. Each
-/// transaction's `Dlt` is the difference between consecutive states; after
-/// each, the circuit's output must be the brute-force change of `V`.
-fn check(states: &[State], pass: Pass) -> Result<(), String> {
-    let state = Q14State::default();
+/// Runs the base tables through `states` in order, starting empty, in a
+/// circuit of `set`'s views. Each transaction's `Dlt` is the difference between
+/// consecutive states; after each, every view's output must be its brute-force
+/// change.
+fn check(states: &[State], set: ViewSet, pass: Pass) -> Result<(), String> {
+    let state = MipViews::new(set);
     state.enable_contract_check();
     let build_state = state.clone();
-    let (mut circuit, (inputs, output)): (_, (TrieInputs, OutputHandle<OrdZSet<ViewTuple>>)) =
+    let (mut circuit, (inputs, v14, v19)) =
         Runtime::init_circuit(CircuitConfig::with_workers(1), move |circuit| {
-            let (inputs, view) = view(circuit, build_state.clone());
-            Ok((inputs, view.output()))
+            let (inputs, views): (TrieInputs, _) = views(circuit, build_state.clone());
+            let v14 = views.v14.map(|view| view.output());
+            let v19 = views.v19.map(|view| view.output());
+            Ok((inputs, v14, v19))
         })
         .map_err(|error| error.to_string())?;
 
@@ -168,8 +219,15 @@ fn check(states: &[State], pass: Pass) -> Result<(), String> {
         circuit.transaction().map_err(|error| error.to_string())?;
         state.finish()?;
 
-        let observed = rows_of(&output.consolidate());
-        let wanted = difference(&brute_force_view(&before), &brute_force_view(after));
+        let observed: Views = (rows_of(&v14), rows_of(&v19));
+        let (old, new) = (brute_force_views(&before), brute_force_views(after));
+        let mut wanted = (difference(&old.0, &new.0), difference(&old.1, &new.1));
+        if !set.contains(MipView::V14) {
+            wanted.0.clear();
+        }
+        if !set.contains(MipView::V19) {
+            wanted.1.clear();
+        }
         if observed != wanted {
             return Err(format!(
                 "transaction {number}: observed {observed:?}, wanted {wanted:?}"
@@ -180,9 +238,17 @@ fn check(states: &[State], pass: Pass) -> Result<(), String> {
     Ok(())
 }
 
-fn check_both_passes(states: &[State]) {
-    for pass in [Pass::Seek, Pass::Step] {
-        check(states, pass).unwrap_or_else(|error| panic!("{pass:?}: {error}"));
+const VIEW_SETS: [ViewSet; 3] = [
+    ViewSet::ALL,
+    ViewSet::NONE.with(MipView::V14, true),
+    ViewSet::NONE.with(MipView::V19, true),
+];
+
+fn check_every_set_and_pass(states: &[State]) {
+    for set in VIEW_SETS {
+        for pass in [Pass::Seek, Pass::Step] {
+            check(states, set, pass).unwrap_or_else(|error| panic!("{set:?}, {pass:?}: {error}"));
+        }
     }
 }
 
@@ -191,7 +257,9 @@ fn check_both_passes(states: &[State]) {
 /// from part 3 to part 4 and another to a different supplier; part 5 arrives
 /// with its line; part 6 changes only in Partsupp. Part 1's suppliers carry
 /// orderkeys out of order. Then an empty transaction, a part deleted while its
-/// line stays, and its return with a new type.
+/// line stays, and its return with a new type. Last, a transaction that only
+/// V19 sees: part 1 changes its size, a column of V19 alone, and a line of part
+/// 3 changes its ship mode.
 #[test]
 fn general_deltas_match_the_brute_force_join() {
     let load = state([
@@ -232,30 +300,40 @@ fn general_deltas_match_the_brute_force_join() {
     let mut part_1_returns = part_1_deleted.clone();
     part_1_returns.insert(part(1, "AB"), 1);
 
-    check_both_passes(&[
+    let mut leaving_v19 = part_1_returns.clone();
+    leaving_v19.remove(&part(1, "AB"));
+    leaving_v19.insert(packed_part(1, "AB", ("MED BAG", 11)), 1);
+    leaving_v19.remove(&line(3, 20, 104, 1, 310));
+    leaving_v19.insert(shipped_line((3, 20, 104, 1), 310, "TRUCK"), 1);
+
+    check_every_set_and_pass(&[
         load,
         general.clone(),
         general,
         part_1_deleted,
         part_1_returns,
+        leaving_v19,
     ]);
 }
 
-/// One random state of small tables: 4 parts (each absent or of 2 types), their
-/// Partsupp rows over 2 suppliers, and 6 line items over them. A line's
+/// One random state of small tables: 4 parts (each absent or of 2 types and 2
+/// sizes, a column of V19), their Partsupp rows over 2 suppliers, and
+/// 6 line items over them, by air or by truck. A line's
 /// primary key is not its index key, so moving it to another part or supplier
 /// deletes it at one key and inserts it at another.
 fn arbitrary_state() -> impl Strategy<Value = State> {
-    let parts = prop::collection::vec(prop::option::of(0..2usize), 4);
+    let parts = prop::collection::vec(prop::option::of((0..2usize, 10..=11i32)), 4);
     let partsupps = prop::collection::vec(prop::option::of(0..2i32), 8);
     // A line item per primary key `(orderkey, linenumber)`: its part,
-    // supplier, and price, or absent.
-    let lines = prop::collection::vec(prop::option::of((0..4i64, 0..2i64, 1..3i128)), 6);
+    // supplier, price, and whether it ships by air, or absent.
+    let line_slot = (0..4i64, 0..2i64, 1..3i128, any::<bool>());
+    let lines = prop::collection::vec(prop::option::of(line_slot), 6);
     (parts, partsupps, lines).prop_map(|(parts, partsupps, lines)| {
         let mut rows = Vec::new();
         for (partkey, part_type) in parts.into_iter().enumerate() {
-            if let Some(part_type) = part_type {
-                rows.push(part(partkey as i64, ["A", "B"][part_type]));
+            if let Some((part_type, size)) = part_type {
+                let part_type = ["A", "B"][part_type];
+                rows.push(packed_part(partkey as i64, part_type, ("MED BAG", size)));
             }
         }
         for (slot, available) in partsupps.into_iter().enumerate() {
@@ -264,11 +342,16 @@ fn arbitrary_state() -> impl Strategy<Value = State> {
             }
         }
         for (slot, line_slot) in lines.into_iter().enumerate() {
-            if let Some((partkey, suppkey, price)) = line_slot {
+            if let Some((partkey, suppkey, price, by_air)) = line_slot {
                 // Orderkeys fall as `slot` rises, so a later supplier's line can
                 // carry a smaller orderkey.
                 let orderkey = 10 - slot as i64 / 2;
-                rows.push(line(partkey, suppkey, orderkey, slot as i32 % 2, price));
+                let path = (partkey, suppkey, orderkey, slot as i32 % 2);
+                rows.push(shipped_line(
+                    path,
+                    price,
+                    if by_air { "AIR" } else { "TRUCK" },
+                ));
             }
         }
         state(rows)
@@ -283,9 +366,10 @@ proptest! {
     #[test]
     fn random_transactions_match_the_brute_force_join(
         states in prop::collection::vec(arbitrary_state(), 1..5),
+        set in prop::sample::select(VIEW_SETS.to_vec()),
         step in any::<bool>(),
     ) {
         let pass = if step { Pass::Step } else { Pass::Seek };
-        check(&states, pass).map_err(TestCaseError::fail)?;
+        check(&states, set, pass).map_err(TestCaseError::fail)?;
     }
 }

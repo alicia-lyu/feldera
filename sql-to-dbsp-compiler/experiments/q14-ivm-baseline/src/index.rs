@@ -212,7 +212,10 @@ fn part_row(part: &Part, weight: ZWeight) -> IndexRow {
     (
         Key::PartByPartkey(PartByPartkeyKey { partkey: part.key }),
         Payload::PartByPartkey(PartByPartkeyPayload {
+            p_brand: part.brand.as_str().into(),
             p_type: part.part_type.as_str().into(),
+            p_size: part.size,
+            p_container: part.container.as_str().into(),
         }),
         weight,
     )
@@ -243,10 +246,13 @@ fn line_row(line: &Line, weight: ZWeight) -> Result<IndexRow> {
         ),
         Payload::LineitemByPartkeySuppkeyOrderkeyLinenumber(
             LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
-                l_shipdate: serde_json::from_value::<Date>(line.ship_date.as_str().into())
-                    .with_context(|| format!("invalid date {}", line.ship_date))?,
+                l_quantity: decimal(line.quantity_hundredths)?,
                 l_extendedprice: decimal(line.price_cents)?,
                 l_discount: decimal(line.discount_hundredths)?,
+                l_shipdate: serde_json::from_value::<Date>(line.ship_date.as_str().into())
+                    .with_context(|| format!("invalid date {}", line.ship_date))?,
+                l_shipinstruct: line.ship_instruction.as_str().into(),
+                l_shipmode: line.ship_mode.as_str().into(),
             },
         ),
         weight,

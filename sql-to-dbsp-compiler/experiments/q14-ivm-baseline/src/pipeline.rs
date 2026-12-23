@@ -7,7 +7,7 @@
 //! * Native: the net delta's Part and Lineitem rows go to the generated view
 //!   circuit's keyless tables, whole rows for deletions.
 //! * Reconstructed (`merged-index`): the net delta is folded into the index's
-//!   `Dlt` and appended (base maintenance); `Q14State` publishes `Old` and
+//!   `Dlt` and appended (base maintenance); `MipViews` publishes `Old` and
 //!   `Dlt`, collects once, and hands the driving deltas to the hand-written
 //!   circuit's input handles.
 //!
@@ -35,17 +35,20 @@ use dbsp::{
     DBSPHandle, RootCircuit, Runtime,
 };
 use dbsp_adapters::{Catalog, CircuitCatalog, DeCollectionStream, RecordFormat};
-use feldera_adapterlib::catalog::{SerBatchReader, SerBatchReaderHandle};
+use feldera_adapterlib::catalog::{OutputCollectionHandles, SerBatchReader, SerBatchReaderHandle};
 use feldera_types::checkpoint::CheckpointMetadata;
 use feldera_types::memory_pressure::MemoryPressure;
 use feldera_types::program_schema::SqlIdentifier;
 #[cfg(feature = "merged-index")]
-use merged_index_p::q14::Q14State;
+use merged_index_p::mip_views::{MipViews, NamedReaderCounts};
+#[cfg(feature = "merged-index")]
+use serde_json::json;
 use serde_json::Value;
 
-use crate::data::{Change, Line, Part, Partsupp, Row, ViewRow};
+use crate::data::{Change, Line, Part, Partsupp, Row, V14Row, V19Row, ViewRows};
 #[cfg(feature = "merged-index")]
 use crate::index::{index_rows, ManualIndex};
+use crate::views::{names, View};
 
 /// The base tables, by their catalog names.
 const BASE_TABLES: [&str; 3] = ["PART", "PARTSUPP", "LINEITEM"];
@@ -61,7 +64,7 @@ enum DeleteStyle {
 }
 
 /// The JSON input streams of one circuit's tables. The native view circuit has
-/// no Partsupp, since `V` does not read it.
+/// no Partsupp, since no view reads it.
 struct Inputs {
     parts: Box<dyn DeCollectionStream>,
     partsupps: Option<Box<dyn DeCollectionStream>>,
@@ -195,6 +198,9 @@ pub struct Committed {
     pub timings: Timings,
     /// What the scan session read from the index (reconstructed mode).
     pub session_reads: Option<SessionReads>,
+    /// What each partner reader did, with each view's own requests
+    /// (reconstructed mode; null natively).
+    pub reader_counts: Value,
     /// The buffer cache's cost that the base eviction freed.
     pub base_evicted_bytes: usize,
 }
@@ -214,7 +220,7 @@ pub struct Pipeline {
     #[cfg(feature = "merged-index")]
     index: ManualIndex,
     #[cfg(feature = "merged-index")]
-    q14_state: Q14State,
+    index_views: MipViews,
     #[cfg(feature = "merged-index")]
     session_pass: Pass,
     /// Whether each transaction evicts the base tables' blocks after the
@@ -238,12 +244,12 @@ impl Pipeline {
         // The constructor runs on the view circuit's one worker, which hands
         // its input handles to the driver.
         #[cfg(feature = "merged-index")]
-        let q14_state = Q14State::default();
+        let index_views = MipViews::new(q14_trie_view_circuit::VIEWS);
         #[cfg(feature = "merged-index")]
         let view_input_slot = Arc::new(OnceLock::new());
         #[cfg(feature = "merged-index")]
         let view_constructor = {
-            let state = q14_state.clone();
+            let state = index_views.clone();
             let slot = view_input_slot.clone();
             CircuitConstructor::new(move |circuit: &mut RootCircuit| {
                 let (catalog, inputs) = q14_trie_view_circuit::build(circuit, state.clone())
@@ -266,6 +272,7 @@ impl Pipeline {
                 .enable_count
                 .enable();
         }
+        check_view_set(&view_catalog)?;
         let base_inputs = Inputs::new(&base_catalog, DeleteStyle::ByKey)?;
         #[cfg(not(feature = "merged-index"))]
         let view_inputs = Inputs::new(&view_catalog, DeleteStyle::WholeRow)?;
@@ -286,7 +293,7 @@ impl Pipeline {
             #[cfg(feature = "merged-index")]
             index,
             #[cfg(feature = "merged-index")]
-            q14_state,
+            index_views,
             #[cfg(feature = "merged-index")]
             session_pass: Pass::Seek,
             evict_base: false,
@@ -361,7 +368,7 @@ impl Pipeline {
     /// one of their reader's requests (reconstructed mode).
     pub fn enable_contract_check(&self) {
         #[cfg(feature = "merged-index")]
-        self.q14_state.enable_contract_check();
+        self.index_views.enable_contract_check();
     }
 
     /// How the scan session passes untouched groups (reconstructed mode).
@@ -397,11 +404,12 @@ impl Pipeline {
             timings.base_eviction = started.elapsed();
         }
 
-        let session_reads = self.run_view(&net_delta, stepped, &mut timings)?;
+        let (session_reads, reader_counts) = self.run_view(&net_delta, stepped, &mut timings)?;
         Ok(Committed {
             net_delta,
             timings,
             session_reads,
+            reader_counts,
             base_evicted_bytes,
         })
     }
@@ -451,31 +459,31 @@ impl Pipeline {
         net_delta: &Change,
         stepped: bool,
         timings: &mut Timings,
-    ) -> Result<Option<SessionReads>> {
+    ) -> Result<(Option<SessionReads>, Value)> {
         let steps = net_delta.clone().steps(stepped);
         let view_inputs = &mut self.view_inputs;
         let started = Instant::now();
         timings.delta = run_transaction(&mut self.view, steps, |step| view_inputs.push(step))?;
         timings.view = started.elapsed().saturating_sub(timings.delta);
-        Ok(None)
+        Ok((None, Value::Null))
     }
 
     /// Appends the net delta to the index and publishes `Old` and `Dlt`. The
     /// session collects once, before the transaction; its steps share it.
-    /// Returns what the session read.
+    /// Returns what the session read and what each reader did.
     #[cfg(feature = "merged-index")]
     fn run_view(
         &mut self,
         net_delta: &Change,
         stepped: bool,
         timings: &mut Timings,
-    ) -> Result<Option<SessionReads>> {
+    ) -> Result<(Option<SessionReads>, Value)> {
         let started = Instant::now();
         let (old, dlt) = self.index.append(index_rows(net_delta)?)?;
         timings.index = started.elapsed();
 
         let started = Instant::now();
-        self.q14_state
+        self.index_views
             .publish(old, dlt)
             .map_err(anyhow::Error::msg)?;
         timings.publication = started.elapsed();
@@ -486,7 +494,7 @@ impl Pipeline {
         let collection = self
             .base
             .runtime()
-            .with_buffer_cache(0, || self.q14_state.collect(self.session_pass))
+            .with_buffer_cache(0, || self.index_views.collect(self.session_pass))
             .map_err(anyhow::Error::msg)?;
         let scan = started
             .elapsed()
@@ -500,10 +508,17 @@ impl Pipeline {
         run_transaction(&mut self.view, Change::default().steps(stepped), |_| Ok(()))?;
         timings.view = scan + started.elapsed();
 
+        // Outside the timers: only the report needs the counts.
+        let counts = self
+            .index_views
+            .reader_counts()
+            .map_err(anyhow::Error::msg)?;
+        let counts = counts.iter().map(reader_counts_json).collect();
+
         let started = Instant::now();
-        let reads = self.q14_state.finish().map_err(anyhow::Error::msg)?;
+        let reads = self.index_views.finish().map_err(anyhow::Error::msg)?;
         timings.publication += started.elapsed();
-        Ok(Some(reads))
+        Ok((Some(reads), counts))
     }
 
     /// Reads, and so drains, the base circuit's delta streams: the net change
@@ -567,40 +582,103 @@ impl Pipeline {
         })
     }
 
-    /// The last transaction's change of `V`, and `V` after it. `V` is as
-    /// large as Lineitem, so only verification reads it.
-    pub fn view_output(&self) -> Result<(BTreeMap<ViewRow, i64>, BTreeMap<ViewRow, i64>)> {
-        let delta = self.view_delta()?;
-        let view = self.view_handles()?.1;
-        let view = consolidated(read_rows(&*view, Rows::ZSetKeys, ViewRow::parse)?);
-        Ok((delta, view))
+    /// The last transaction's change of every view, and the views after it.
+    /// `V14` is as large as Lineitem, so only loading and verification read the
+    /// views.
+    pub fn view_output(&self) -> Result<(ViewRows, ViewRows)> {
+        let rows = ViewRows {
+            v14: self.view_rows(View::V14, V14Row::parse)?,
+            v19: self.view_rows(View::V19, V19Row::parse)?,
+        };
+        Ok((self.view_delta()?, rows))
     }
 
-    /// The last transaction's change of `V`. `V`'s snapshot is left unread,
-    /// and the next transaction replaces it.
-    pub fn view_delta(&self) -> Result<BTreeMap<ViewRow, i64>> {
-        let (delta, _) = self.view_handles()?;
-        Ok(consolidated(read_rows(
-            &*delta,
-            Rows::ZSetKeys,
-            ViewRow::parse,
-        )?))
+    /// The last transaction's change of every view. The views' snapshots are
+    /// left unread, and the next transaction replaces them.
+    pub fn view_delta(&self) -> Result<ViewRows> {
+        Ok(ViewRows {
+            v14: self.view_changes(View::V14, V14Row::parse)?,
+            v19: self.view_changes(View::V19, V19Row::parse)?,
+        })
     }
 
-    /// `V`'s delta and materialized output handles.
-    fn view_handles(
+    /// `view`'s materialized rows; none for a view outside this build's set.
+    fn view_rows<T: Ord>(
         &self,
-    ) -> Result<(Box<dyn SerBatchReaderHandle>, Arc<dyn SerBatchReaderHandle>)> {
-        let output = self
-            .view_catalog
-            .output_handles(&SqlIdentifier::from("V"))
-            .context("missing V output")?;
-        let view = output
+        view: View,
+        parse: fn(&Value) -> Result<T>,
+    ) -> Result<BTreeMap<T, i64>> {
+        if !view.is_built() {
+            return Ok(BTreeMap::new());
+        }
+        let snapshot = self
+            .view_handles(view)?
             .integrate_handle
             .as_ref()
-            .context("V has no materialized snapshot")?;
-        Ok((output.delta_handle.clone(), view.clone()))
+            .with_context(|| format!("{} has no materialized snapshot", view.name()))?;
+        Ok(consolidated(read_rows(&**snapshot, Rows::ZSetKeys, parse)?))
     }
+
+    /// The change of `view` in the last transaction; none for a view outside
+    /// this build's set.
+    fn view_changes<T: Ord>(
+        &self,
+        view: View,
+        parse: fn(&Value) -> Result<T>,
+    ) -> Result<BTreeMap<T, i64>> {
+        if !view.is_built() {
+            return Ok(BTreeMap::new());
+        }
+        let delta = &self.view_handles(view)?.delta_handle;
+        Ok(consolidated(read_rows(&**delta, Rows::ZSetKeys, parse)?))
+    }
+
+    fn view_handles(&self, view: View) -> Result<&OutputCollectionHandles> {
+        self.view_catalog
+            .output_handles(&SqlIdentifier::from(view.name()))
+            .with_context(|| format!("missing {} output", view.name()))
+    }
+}
+
+/// Fails unless the view circuit in `catalog` maintains exactly the views of
+/// this build: a native circuit that was generated for another set would else
+/// be measured, or miss a view.
+fn check_view_set(catalog: &Catalog) -> Result<()> {
+    for view in View::ALL {
+        let name = view.name();
+        let in_circuit = catalog.output_handles(&SqlIdentifier::from(name)).is_some();
+        if in_circuit != view.is_built() {
+            bail!(
+                "this build {} {name}, but its view circuit does not match: rerun \
+                 `generate.sh --views {}`",
+                if view.is_built() {
+                    "maintains"
+                } else {
+                    "leaves out"
+                },
+                names().join(",")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One reader's counts for the report. Its own work is shared by the views;
+/// `sources` gives what each view asked for.
+#[cfg(feature = "merged-index")]
+fn reader_counts_json(reader: &NamedReaderCounts) -> Value {
+    let sources: serde_json::Map<_, _> = reader
+        .sources
+        .iter()
+        .map(|(view, counts)| ((*view).to_owned(), json!(counts)))
+        .collect();
+    json!({
+        "reader": reader.reader,
+        "requests": reader.counts.requests,
+        "keys_kept": reader.counts.keys_kept,
+        "values_taken": reader.counts.values_taken,
+        "sources": sources,
+    })
 }
 
 /// Where a batch keeps its rows.

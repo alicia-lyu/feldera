@@ -18,8 +18,8 @@ use feldera_storage::tokio::TOKIO;
 use feldera_types::config::{StorageConfig, StorageOptions};
 
 use super::{
-    build_batch_in, encode_payload, prefix_partkey, prefix_partkey_suppkey, IndexFactories, Key,
-    LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
+    build_batch_in, encode_payload, placeholder, prefix_partkey, prefix_partkey_suppkey,
+    IndexFactories, Key, LineitemByPartkeySuppkeyOrderkeyLinenumberKey,
     LineitemByPartkeySuppkeyOrderkeyLinenumberPayload, PartByPartkeyKey, PartByPartkeyPayload,
     PartPartsuppLineitemDefinition, PartsuppByPartkeySuppkeyKey, PartsuppByPartkeySuppkeyPayload,
     Payload, StoredPayload, TRIE,
@@ -115,6 +115,7 @@ fn line_payload(orderkey: i64, linenumber: i32) -> Payload {
             l_shipdate: Date::from_days((orderkey % 2_000) as i32 + linenumber),
             l_extendedprice: SqlDecimal::<15, 2>::new(i128::from(orderkey) * 10, 2).unwrap(),
             l_discount: SqlDecimal::<4, 2>::new(i128::from(linenumber), 2).unwrap(),
+            ..placeholder::lineitem()
         },
     )
 }
@@ -126,6 +127,7 @@ fn part_group(p: i64) -> Vec<SourceRow> {
         Key::PartByPartkey(PartByPartkeyKey { partkey: p }),
         Payload::PartByPartkey(PartByPartkeyPayload {
             p_type: format!("TYPE {p}").into(),
+            ..placeholder::part()
         }),
         1,
     )];

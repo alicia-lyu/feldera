@@ -19,7 +19,8 @@ merged_index PartPartsuppLineitem {
       Partsupp: *;
       orderkey {
         linenumber {
-          Lineitem: l_shipdate, l_extendedprice, l_discount;
+          Lineitem: l_quantity, l_extendedprice, l_discount, l_shipdate, l_shipinstruct,
+              l_shipmode;
         }
       }
     }

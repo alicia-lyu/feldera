@@ -94,9 +94,12 @@ pub const TRIE: merged_index::KeyTrie = merged_index::KeyTrie {
                         relation: "Lineitem",
                         via: &[],
                         payload: merged_index::Payload::Columns(&[
-                            "l_shipdate",
+                            "l_quantity",
                             "l_extendedprice",
                             "l_discount",
+                            "l_shipdate",
+                            "l_shipinstruct",
+                            "l_shipmode",
                         ]),
                     }],
                     children: &[],
@@ -115,14 +118,20 @@ pub struct PartByPartkeyKey {
 /// The payload of `PartByPartkey`, in payload order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PartByPartkeyPayload {
+    pub p_brand: SqlString,
     pub p_type: SqlString,
+    pub p_size: i32,
+    pub p_container: SqlString,
 }
 
 impl PartByPartkeyPayload {
     /// Packs the fields back to back, in order.
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
+            .field(&self.p_brand)
             .field(&self.p_type)
+            .field(&self.p_size)
+            .field(&self.p_container)
             .finish()
     }
 
@@ -130,7 +139,10 @@ impl PartByPartkeyPayload {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
+            p_brand: fields.field()?,
             p_type: fields.field()?,
+            p_size: fields.field()?,
+            p_container: fields.field()?,
         };
         fields.finish()?;
         Ok(payload)
@@ -181,18 +193,24 @@ pub struct LineitemByPartkeySuppkeyOrderkeyLinenumberKey {
 /// The payload of `LineitemByPartkeySuppkeyOrderkeyLinenumber`, in payload order.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
-    pub l_shipdate: Date,
+    pub l_quantity: SqlDecimal<15, 2>,
     pub l_extendedprice: SqlDecimal<15, 2>,
     pub l_discount: SqlDecimal<4, 2>,
+    pub l_shipdate: Date,
+    pub l_shipinstruct: SqlString,
+    pub l_shipmode: SqlString,
 }
 
 impl LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
     /// Packs the fields back to back, in order.
     pub fn encode(&self) -> Vec<u8> {
         merged_index::PayloadEncoder::new()
-            .field(&self.l_shipdate)
+            .field(&self.l_quantity)
             .field(&self.l_extendedprice)
             .field(&self.l_discount)
+            .field(&self.l_shipdate)
+            .field(&self.l_shipinstruct)
+            .field(&self.l_shipmode)
             .finish()
     }
 
@@ -200,9 +218,12 @@ impl LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut fields = merged_index::PayloadDecoder::new(bytes);
         let payload = Self {
-            l_shipdate: fields.field()?,
+            l_quantity: fields.field()?,
             l_extendedprice: fields.field()?,
             l_discount: fields.field()?,
+            l_shipdate: fields.field()?,
+            l_shipinstruct: fields.field()?,
+            l_shipmode: fields.field()?,
         };
         fields.finish()?;
         Ok(payload)

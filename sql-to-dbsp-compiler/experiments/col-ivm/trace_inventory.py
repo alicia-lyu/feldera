@@ -194,11 +194,37 @@ class GeneratedCircuit:
             arguments.append(current.strip())
         return arguments
 
-    def _columns_of(self, table: str, arguments: list[str]) -> str:
+    @staticmethod
+    def _field(argument: str) -> int | None:
+        """The index of a closure argument that is a bare field of its row, `(*p0).3`."""
+        match = re.fullmatch(r"\(\*p0\)\.(\d+)(?:\.clone\(\))?", argument)
+        return int(match.group(1)) if match else None
+
+    def stream_columns(self, stream: str) -> dict[int, str] | None:
+        """The column of each field of `stream`'s rows: an input's table columns, or, through a
+        `map` that only picks fields (MI_P's native circuit keeps only the columns of Lineitem
+        that its views read before indexing it), the picked columns. None for anything else."""
+        if stream in self.table_of:
+            return self.columns[self.table_of[stream]]
+        text = self._text(stream)
+        mapped = re.search(r"=\s*(s\d+)\s*\.\s*map\s*\(", text)
+        if mapped is None:
+            return None
+        source = self.stream_columns(mapped.group(1))
+        body = text[mapped.end():]
+        row = re.search(r"Tup\d+::new\(", body)
+        if source is None or row is None:
+            return None
+        fields = [self._field(argument) for argument in self._arguments(body, row.end() - 1)]
+        if any(field is None for field in fields):
+            return None
+        return {number: source.get(field, "?") for number, field in enumerate(fields)}
+
+    def _columns_of(self, columns: dict[int, str], arguments: list[str]) -> str:
         names = []
         for argument in arguments:
-            match = re.fullmatch(r"\(\*p0\)\.(\d+)(?:\.clone\(\))?", argument)
-            names.append(self.columns[table].get(int(match.group(1)), "?") if match else "?")
+            field = self._field(argument)
+            names.append(columns.get(field, "?") if field is not None else "?")
         return ",".join(names)
 
     def describe(self, stream: str) -> str:
@@ -208,10 +234,11 @@ class GeneratedCircuit:
         index = re.search(r"=\s*(s\d+)\s*\.\s*(map_index|flat_map_index)\s*\(", text)
         if index:
             source = self.describe(index.group(1))
-            table = self.table_of.get(index.group(1))
-            if table is None:
-                # Re-keying an operator's output (V22's aggregate), not a table: its columns are
-                # the operator's, so the description names the operator and stops.
+            columns = self.stream_columns(index.group(1))
+            if columns is None:
+                # Re-keying an operator's output (V22's aggregate), not a table or a map that only
+                # picks a table's fields: its columns are the operator's, so the description names
+                # the operator and stops.
                 return f"{index.group(2)}({source})"
             body = text[index.end():]
             key = re.search(r"Tup\d+::new\(", body)
@@ -228,8 +255,8 @@ class GeneratedCircuit:
             else:
                 raise ValueError(f"cannot read the value of {stream}: {text[:200]}")
             where = "where; " if index.group(2) == "flat_map_index" else ""
-            return (f"{source}[{where}key={self._columns_of(table, key_arguments)}; "
-                    f"value={self._columns_of(table, value_arguments)}]")
+            return (f"{source}[{where}key={self._columns_of(columns, key_arguments)}; "
+                    f"value={self._columns_of(columns, value_arguments)}]")
         joined = re.search(r"=\s*(s\d+)\s*\.\s*(join_index_balanced|join_balanced)\s*\(\s*&(s\d+)",
                            text)
         if joined:

@@ -21,7 +21,7 @@ A `ReaderDefinition` names its class (`type Class: ReaderClass<Self::Key, Self::
 
 | Class | `Batch<K, V>` | `Weight` | Readers |
 | --- | --- | --- | --- |
-| `JoinPartner` | `OrdIndexedZSet<K, V>` | `ZWeight` | `C⁺`, `O⁻`, `J⁺`, `O⁺`, `L⁻`, `D⁻` and `Q⁻` (the output integral of an aggregate's upsert, which a join also reads), MI_P's Q14 readers, and the readers of the tests |
+| `JoinPartner` | `OrdIndexedZSet<K, V>` | `ZWeight` | `C⁺`, `O⁻`, `J⁺`, `O⁺`, `L⁻`, `D⁻` and `Q⁻` (the output integral of an aggregate's upsert, which a join also reads), MI_P's `P⁺` and `L⁻`, and the readers of the tests |
 | `AggregateInput<W>` | `OrdWSet<K, W, DynWeight>` (`V = ()`) | `W` | `N⁺` (`W = ZWeight`) and `S⁺` (`W = Tup3<SqlDecimal<38, 2>, i64, i64>`); Q21's `N⁺` (`W = Tup2<i64, i64>`, the total `(n_other, late_other)`) |
 | `ZSetInput` | `OrdZSet<K>` (`V = ()`) | `ZWeight` | Q21's `LO⁻`, `distinct`'s input integral (`distinct` needs a batch type that matches its input, an `OrdZSet`; since 2026-12-22) |
 

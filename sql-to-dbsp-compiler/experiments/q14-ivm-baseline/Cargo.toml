@@ -9,6 +9,12 @@ description = "The Q14 harness and driver: the base circuit and a view circuit i
 
 [features]
 merged-index = ["dep:crossbeam", "dep:merged-index-p", "dep:q14-trie-view-circuit"]
+# The views that the program maintains in both modes, a build-time set (decision of 2026-12-14). The
+# native circuit must have been generated for the same set (`generate.sh --views`); the reconstructed
+# circuit takes the features forwarded here.
+default = ["view-v14", "view-v19"]
+view-v14 = ["q14-trie-view-circuit?/view-v14"]
+view-v19 = ["q14-trie-view-circuit?/view-v19"]
 
 [dependencies]
 anyhow = "1"
@@ -21,7 +27,7 @@ feldera-storage = { path = "../../../crates/storage" }
 feldera-types = { path = "../../../crates/feldera-types" }
 merged-index-p = { path = "../merged-index-p", optional = true }
 q14-base-circuit = { path = "q14-base-circuit" }
-q14-trie-view-circuit = { path = "q14-trie-view-circuit", optional = true }
+q14-trie-view-circuit = { path = "q14-trie-view-circuit", optional = true, default-features = false }
 q14-view-circuit = { path = "q14-view-circuit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }

@@ -71,7 +71,9 @@ The MI_P rows of the appendix, transcribed with no new claims:
 | Q19 | P, L | `L ⋈ P` at `partkey`: `P⁺` path, `L⁻` range | none |
 | Q20 | P, PS | `PS ⋈ P` at `partkey`: `P⁺` path, `PS⁻` range | none |
 
-Q14, Q19, and Q20 have one join each, so they are the smallest. Q11 has no view; the appendix
+Q14, Q19, and Q20 have one join each, so they are the smallest. Q14 and Q19 are built
+(`merged-index-p/`, `q14-ivm-baseline/`). TPC-H's refreshes change only Orders and Lineitem, so they
+never change Q20's view. Q11 has no view; the appendix
 serves it with a separate index on Partsupp.
 
 ## Steps, as COL was built
@@ -179,7 +181,6 @@ own decision log if it is driver-specific.
   `EXISTS` aggregate does (`V4`, decision of 2026-12-08), through hook-built readers; Q17's average
   and Q16's antijoin are not built. The appendix's last section also proposes storing such
   aggregates in the index, which turns their range reads into path reads.
-- Whether the generic join readers of [deferred.md](deferred.md) come before MI_P, or MI_P writes
-  its own hook first.
-- Which side store MI_P needs: which rows can arrive before their owner (a line item before its
-  supply or part).
+- Answered by Q14 and Q19: MI_P's one-join views use the generic readers and need no hook; Q9's second
+  join and Q17's average are open. MI_P needs no side store, since each key is made of its own row's
+  columns: a line item that arrives before its part folds under its partkey and joins nothing yet.

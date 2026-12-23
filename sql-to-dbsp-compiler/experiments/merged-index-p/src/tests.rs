@@ -36,6 +36,7 @@ fn line_key(partkey: i64, suppkey: i64, orderkey: i64, linenumber: i32) -> Key {
 fn part_payload(part_type: &str) -> Payload {
     Payload::PartByPartkey(PartByPartkeyPayload {
         p_type: part_type.into(),
+        ..placeholder::part()
     })
 }
 
@@ -51,6 +52,7 @@ fn lineitem_payload(ship_date: i32, price_mantissa: i128, discount_mantissa: i12
             l_shipdate: Date::from_days(ship_date),
             l_extendedprice: SqlDecimal::<15, 2>::new(price_mantissa, 2).unwrap(),
             l_discount: SqlDecimal::<4, 2>::new(discount_mantissa, 2).unwrap(),
+            ..placeholder::lineitem()
         },
     )
 }
@@ -381,19 +383,34 @@ proptest! {
 
 #[test]
 fn packed_payloads_have_golden_bytes() {
+    // One recognizable value per field, in schema order: a string is its
+    // length and its bytes, an integer 4 bytes.
     assert_eq!(
-        encode_payload(&part_payload("PROMO BRUSHED")),
-        b"\x0dPROMO BRUSHED"
+        encode_payload(&Payload::PartByPartkey(PartByPartkeyPayload {
+            p_brand: "Brand#13".into(),
+            p_type: "PROMO BRUSHED".into(),
+            p_size: 7,
+            p_container: "SM BOX".into(),
+        })),
+        b"\x08Brand#13\x0dPROMO BRUSHED\x07\0\0\0\x06SM BOX"
     );
     assert_eq!(
         encode_payload(&partsupp_payload(-2)),
         [0xfe, 0xff, 0xff, 0xff]
     );
-    // A date takes 4 bytes, the price 8 (precision 15), the discount 2
-    // (precision 4); nothing is padded and nothing is tagged.
+    // The quantity and the price take 8 bytes (precision 15), the discount 2
+    // (precision 4), a date 4; nothing is padded and nothing is tagged.
+    let line = LineitemByPartkeySuppkeyOrderkeyLinenumberPayload {
+        l_quantity: SqlDecimal::<15, 2>::new(300, 2).unwrap(),
+        l_extendedprice: SqlDecimal::<15, 2>::new(100, 2).unwrap(),
+        l_discount: SqlDecimal::<4, 2>::new(5, 2).unwrap(),
+        l_shipdate: Date::from_days(2),
+        l_shipinstruct: "NONE".into(),
+        l_shipmode: "AIR".into(),
+    };
     assert_eq!(
-        encode_payload(&lineitem_payload(2, 100, 5)),
-        [2, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 5, 0]
+        encode_payload(&Payload::LineitemByPartkeySuppkeyOrderkeyLinenumber(line)),
+        b"\x2c\x01\0\0\0\0\0\0\x64\0\0\0\0\0\0\0\x05\0\x02\0\0\0\x04NONE\x03AIR"
     );
 }
 
@@ -447,12 +464,14 @@ fn packed_payloads_reject_truncated_trailing_and_out_of_range_bytes() {
         assert!(decode_payload(&key, &trailing).is_err(), "{key:?}");
     }
 
-    // Strings: a padded length, invalid UTF-8, and a length past the input.
+    // Strings: a padded length, invalid UTF-8, and a length past the input, in
+    // the last field, `p_container`.
     let part = part_key(1);
-    assert!(decode_payload(&part, b"\x01A").is_ok());
-    assert!(decode_payload(&part, b"\x81\x00A").is_err());
-    assert!(decode_payload(&part, b"\x01\xff").is_err());
-    assert!(decode_payload(&part, b"\x02A").is_err());
+    let with_container = |container: &[u8]| [&b"\0\0\0\0\0\0"[..], container].concat();
+    assert!(decode_payload(&part, &with_container(b"\x01A")).is_ok());
+    assert!(decode_payload(&part, &with_container(b"\x81\x00A")).is_err());
+    assert!(decode_payload(&part, &with_container(b"\x01\xff")).is_err());
+    assert!(decode_payload(&part, &with_container(b"\x02A")).is_err());
 }
 
 proptest! {
@@ -477,7 +496,7 @@ proptest! {
     /// decode to, so a payload has one stored form.
     #[test]
     fn packed_payload_decoding_is_canonical(
-        bytes in proptest::collection::vec(any::<u8>(), 0..24),
+        bytes in proptest::collection::vec(prop_oneof![Just(0_u8), any::<u8>()], 0..32),
     ) {
         for key in [part_key(1), partsupp_key(1, 2), line_key(1, 2, 3, 4)] {
             if let Ok(payload) = decode_payload(&key, &bytes) {
