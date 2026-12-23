@@ -80,7 +80,7 @@ Nothing here infers an unmeasured quantity.
 
 ## Version 36: the clustered pilots, ten views (2026-12-23, in progress)
 
-**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) and the four K = 10 `--diagnostics` reruns are not yet recorded here; the first dbgen stock rerun failed when the disk filled ([below](#the-diagnostics-reruns-at-version-36)) ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
+**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) are not yet recorded here. Of the four K = 10 `--diagnostics` reruns, dbgen budgets-m64 completed, dbgen stock failed when the disk filled ([below](#the-diagnostics-reruns-at-version-36)), and the two uuid ones have not run ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
 
 **Settings.**
 - **The views.** `V3 V12 V4 V10 V5 V18 V7 V8 V22 V13`, timed together in `ivm_ms`. `V21` (version 37) is not in these runs.
@@ -147,6 +147,17 @@ All pilots below completed, qualified in both modes, and recorded no errors. A c
 | dbgen | 1,000 | budgets-m64 | merged-index | critical × 5 | 8 (34 s) | 700 / 649 |
 
 ### The diagnostics reruns at version 36
+
+**Writes by kind** (`spill_kinds.py` on the `--diagnostics` reruns, which run in an 8 GiB cgroup, so their timings are not the timed pilots' and are not reported). KiB per transaction in the window, which has 36,170 transactions. "—" means no file of that kind.
+
+| Keys, layout | Arm | Mode | view compaction | view memtable flush | base compaction | base memtable flush | files in the window |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| dbgen, clustered | budgets-m64 | native | 23.6 | 14.1 | 1.2 | 2.2 | 258 |
+| dbgen, clustered | budgets-m64 | merged-index | 13.5 | 5.2 | — | 1.9 | 63 |
+
+- **The view circuit writes 18.7 KiB per transaction with the merged index and 37.7 KiB natively,** 50% less. The base tables write 1.9 and 3.4 KiB.
+- **No insert spilled and no file was built during a step** in either mode under budgets: every file is a memtable flush or a compaction output.
+- **The process RSS peak** of the rerun was 6.4 GB native and 3.9 GB merged-index.
 
 **The dbgen stock rerun failed** (2026-12-23, 8 GiB cgroup): native filled the 368 GB partition after it had reported two of its six refreshes. The files it had written, 673,000 of them and 58.4 GB, were all still in its storage directory, beside the 110.7 GB image copy, whereas the timed native run of the same arm wrote 75.5 GB in its window and grew by 9 GB. Why a `--diagnostics` run keeps them is not known. Its process RSS after the first refresh was 1.94 GB, against 0.93 GB in the timed run.
 
