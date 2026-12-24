@@ -125,7 +125,7 @@ MI_P, all seven views, about 100 rows per transaction, the first three RF1/RF2 p
 | 64 | 6.9 / 5.4 (0.78) | 6.0 / 5.2 (0.86) | 0.86 | 0.92 |
 
 - **A window of one block serves the index scan and hardly serves native.** At window 1 the index already has most of its gain; native gets its own at 4 to 16. So MI_P's lead at the default does not show that the index is faster: at 4 and 16 the modes are level in RF1 or native leads.
-- **Native does read ahead at window 1:** in the first repetition its joins asked for 37,939 blocks in RF1, against 45,179 device reads of partner traces. Why that saves so little time was not measured.
+- **Native does read ahead at window 1:** in the first repetition its joins asked for 37,939 blocks in RF1, against 45,179 device reads of partner traces. [Most of those requests came too late](#why-one-block-is-too-few-for-native).
 - **`stock` agrees** (one repetition): 0.98 and 1.11 at window 0, 0.59 and 0.66 at 1, 0.96 and 1.19 at 16.
 - **Ten pairs agree at windows 0 and 1** (three repetitions, `budgets`): 1.02 and 1.11 become 0.62 and 0.67 at about 100 rows. With transactions of about 10 rows, 0.86 and 0.93 become 0.67 and 0.74 (three pairs).
 - **DBSP's aggregates do not read ahead,** but that is not the cause: a trial build whose aggregates do asked for about 1,600 more blocks, and native's time did not change by more than 3% (one repetition).
@@ -140,6 +140,29 @@ COL, eleven views, about 1,000 rows, clustered, ten pairs, `budgets`, one repeti
 
 **COL's lead does not depend on the window; MI_P's does.** Report MI_P at more than one window.
 
+### Why one block is too few for native
+
+A trial build with extra counters (2026-12-24; not in the repository) recorded how each block that a cursor missed in the cache arrived. Same updates and settings as the MI_P table above, one repetition per window. Seconds that the thread was blocked on partner blocks, that is, native's partner traces against the index: its own device reads plus its waits for reads in progress.
+
+| Window | Native RF1 | Index RF1 | Native RF2 | Index RF2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 7.5 | 7.7 | 5.1 | 6.4 |
+| 1 | 5.0 | 1.0 | 3.6 | 0.9 |
+| 4 | 0.9 | 1.0 | 0.3 | 1.0 |
+| 16 | 0.6 | 0.9 | 0.1 | 0.7 |
+
+- **Native's requests come too late.** At window 1, native's cursor overtook 43% (RF1) and 48% (RF2) of the blocks it had asked for: it needed the block about 20 µs after the request, before any thread had started the read, and read the block itself. One device read takes about 170 µs. It waited for a further 20% and 26%. The index scan overtook 0.3% and 0.1%, and waited for 4% and 1%.
+- **What differs at window 1** (a second run, counted by column):
+
+  | | Native RF1 / RF2 | Index RF1 / RF2 |
+  | --- | ---: | ---: |
+  | Requests for value blocks | 93% / 99.6% | 49% / 49% |
+  | Requests made while another run's read was in flight | 33% / 26% | 66% / 59% |
+  | Cursor moves per request | 4.2 / 6.5 | 14.7 / 18.8 |
+
+  The window counts per run and column. Native's requests are nearly all in the value column, so it has about one read in flight per run where the index can have two. The index also overlaps reads across runs more often and moves further between blocks, which gives a read time to finish. How much each of the three contributes was not separated.
+- **So a window of one is not the same read-ahead in both modes.** From 4 on, neither mode is blocked on partner blocks for more than about 1 s, and the view circuits differ by what is left.
+
 ## What could narrow the gap
 
 None of these is measured or decided:
@@ -149,4 +172,4 @@ None of these is measured or decided:
 
 ## Artifacts
 
-On the measuring machine only, under `out/reports/`: `x-col-*` (COL), `x-mip-*` (MI_P), `x-mip-cache-*` (the eviction policies), `pw-*` and `x-col-pwin*` (the prefetch window), `v9-all-ol-*`, `v9-noV9-ol-*` and `p10-no-V17-*` (whole refreshes), `space-v9` and `space-col` (image inventories). Every run qualified. The scripts that cut the lists, gave each order one part and counted the groups are not in the repository.
+On the measuring machine only, under `out/reports/`: `x-col-*` (COL), `x-mip-*` (MI_P), `x-mip-cache-*` (the eviction policies), `pw-*` and `x-col-pwin*` (the prefetch window), `mk-*` and `mkc-*` (how blocks arrived), `v9-all-ol-*`, `v9-noV9-ol-*` and `p10-no-V17-*` (whole refreshes), `space-v9` and `space-col` (image inventories). Every run qualified. The scripts that cut the lists, gave each order one part and counted the groups are not in the repository.
