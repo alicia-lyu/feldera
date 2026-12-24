@@ -29,7 +29,7 @@ This file says what is measured, which dimensions are decided and which are stil
 
 ## Pending: Linux campaign
 
-1. **The rest of version 36** ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)): the uuid timed pilots, and three K = 10 `--diagnostics` reruns (dbgen stock again, uuid stock and uuid budgets-m64).
+1. **The rest of version 36** ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)): the uuid timed pilots, and two K = 10 `--diagnostics` reruns (uuid stock and uuid budgets-m64).
 2. **Version 37,** eleven views.
 3. **Isolating one view's cost** (method decided 2026-12-14, not run): the full view set against the set without it ([how](#measuring-one-views-cost)). Which sets to run is the user's.
 4. **A COL narrowed to the measured views' columns** (not decided). COL's payloads carry the columns of all eleven COL queries ([decided 2026-12-03](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)). It would be a new measurement version with new images.
@@ -67,14 +67,14 @@ Version 36, ten views, dbgen keys, clustered customers, one repetition per pilot
 | Base, index upkeep included | RF1: level, or native lower by up to 12%. RF2: native lower by 22 to 38% |
 | `budgets-m64` against `stock` | `budgets-m64` has the lower total p50 in both modes at every K: by 37 to 58% at K = 10, 22 to 41% at K = 100, and 6 to 21% at K = 1,000 |
 | Disk space | The state that maintains the views is 76% smaller in the merged-index mode, and the whole image 48% smaller |
-| Writes (`budgets-m64`, K = 10) | The merged index's view circuit writes 50% less per transaction |
+| Writes (K = 10) | The merged index's view circuit writes 37% less per transaction under `stock` and 50% less under `budgets-m64`. Its base, index upkeep included, writes 47% more under `stock` and 44% less under `budgets-m64` |
 | Process memory | The window's peak RSS is lower in the merged-index mode in every pilot |
 
 What a newer run has not covered (uuid keys, scattered customers, smaller view sets) is under [Earlier results](#earlier-results-no-newer-run-replaces). The evidence for each fixed setting is in the [Decided](#decided) table.
 
 ## Version 36: the clustered pilots, ten views (2026-12-23, in progress)
 
-**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) are not yet recorded here. Of the four K = 10 `--diagnostics` reruns, dbgen budgets-m64 completed, dbgen stock failed when the disk filled and is being rerun ([below](#the-diagnostics-reruns-at-version-36)), and the two uuid ones have not run ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
+**Status.** The six dbgen timed pilots are measured. The six uuid timed pilots (K = 10, 100 and 1,000) are not yet recorded here. Of the four K = 10 `--diagnostics` reruns, the two dbgen ones completed, stock on its second attempt ([below](#the-diagnostics-reruns-at-version-36)), and the two uuid ones have not run ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
 
 **Settings.**
 - **The views.** `V3 V12 V4 V10 V5 V18 V7 V8 V22 V13`, timed together as the view circuit. `V21` (version 37) is not in these runs.
@@ -161,16 +161,18 @@ The total leaves out the driver's own work: input checks and preparation, RF2 di
 
 **Writes by kind** (`spill_kinds.py` on the `--diagnostics` reruns, which run in an 8 GiB cgroup, so their timings are not the timed pilots' and are not reported). KiB per transaction in the window, which has 36,170 transactions. "—" means no file of that kind.
 
-| Keys, layout | Arm | Mode | view compaction | view memtable flush | base compaction | base memtable flush | files in the window |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| dbgen, clustered | budgets-m64 | native | 23.6 | 14.1 | 1.2 | 2.2 | 258 |
-| dbgen, clustered | budgets-m64 | merged-index | 13.5 | 5.2 | — | 1.9 | 63 |
+| Keys, layout | Arm | Mode | view compaction | view memtable flush | view step-built | view insert spill | base compaction | base memtable flush | files in the window |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dbgen, clustered | stock | native | 1,603.7 | — | 86.4 | 37.9 | 191.9 | — | 2,178,933 |
+| dbgen, clustered | stock | merged-index | 984.5 | — | 105.5 | 5.5 | 282.5 | — | 1,663,199 |
+| dbgen, clustered | budgets-m64 | native | 23.6 | 14.1 | — | — | 1.2 | 2.2 | 258 |
+| dbgen, clustered | budgets-m64 | merged-index | 13.5 | 5.2 | — | — | — | 1.9 | 63 |
 
-- **The view circuit writes 18.7 KiB per transaction with the merged index and 37.7 KiB natively,** 50% less. The base tables write 1.9 and 3.4 KiB.
-- **No insert spilled and no file was built during a step** in either mode under budgets: every file is a memtable flush or a compaction output.
-- **The process RSS peak** of the rerun was 6.4 GB native and 3.9 GB merged-index.
+- **Stock: the view circuit writes 1,095.5 KiB per transaction with the merged index and 1,728.0 KiB natively,** 37% less. The base tables, index upkeep included, write 282.5 and 191.9 KiB, 47% more. Both modes also have base insert spills, below 0.05 KiB per transaction and left out of the table.
+- **Budgets: the view circuit writes 18.7 KiB per transaction with the merged index and 37.7 KiB natively,** 50% less. The base tables write 1.9 and 3.4 KiB. No insert spilled and no file was built during a step in either mode: every file is a memtable flush or a compaction output.
+- **The process RSS peak** of the reruns was 7.0 GB native and 4.2 GB merged-index under stock, and 6.4 and 3.9 GB under budgets. No run was OOM-killed. Stock's native run reached `memory.max` 863 times in the window; the others never did.
 
-**The dbgen stock rerun failed** (2026-12-23, 8 GiB cgroup): native filled the 368 GB partition after it had reported two of its six refreshes. The files it had written, 673,000 of them and 58.4 GB, were all still in its storage directory, beside the 110.7 GB image copy, whereas the timed native run of the same arm wrote 75.5 GB in its window and grew by 9 GB. Why a `--diagnostics` run keeps them is not known. Its process RSS after the first refresh was 1.94 GB, against 0.93 GB in the timed run.
+**The first dbgen stock attempt failed** (2026-12-23, 8 GiB cgroup): native filled the 368 GB partition, not its memory, after it had reported two of its six refreshes. The files it had written, 673,000 of them and 58.4 GB, were all still in its storage directory, beside the 110.7 GB image copy, whereas the timed native run of the same arm wrote 75.5 GB in its window and grew by 9 GB. Why a `--diagnostics` run keeps them is not known. The second attempt had the same settings and more free disk, and is the one in the table; the free space fell to 27 GB during it.
 
 ### Disk space at version 36 (dbgen keys)
 
@@ -220,8 +222,6 @@ Each row keeps information that version 36 does not give yet. The full sections 
 | 2: + `V12` (27) | native 34% / native 56% | native 7% / merged-index 12% | merged-index 29% / merged-index 58% | level / merged-index 61% |
 | 3: + `V4` (28) | native 62% / native 58% | native 19% / level | merged-index 26% / merged-index 55% | level / merged-index 65% |
 | 10: + `V10` to `V13` (36) | merged-index 49% / merged-index 58% | merged-index 49% / merged-index 57% | not measured yet | not measured yet |
-
-**Writes by kind under stock** exist only for [version 27 with dbgen keys](MEASUREMENT_ARCHIVE.md#details-of-the-version-27-cross), until a version 36 stock diagnostics rerun completes.
 
 ## Dimensions
 
