@@ -11,7 +11,7 @@ import measure
 
 def arguments(**changed) -> Namespace:
     values = {"memory_model": "budgets", "memtable_mib": None, "compaction_jobs": None,
-              "cache_bytes": None, "memory_target_bytes": 512 * measure.MIB}
+              "prefetch_window": 1, "cache_bytes": None, "memory_target_bytes": 512 * measure.MIB}
     return Namespace(**{**values, **changed})
 
 
@@ -33,7 +33,8 @@ class MemoryTest(unittest.TestCase):
     def test_impossible_memory_options_are_refused(self) -> None:
         for changed in [{"memory_model": "rss", "memtable_mib": 64},
                         {"memory_model": "rss", "compaction_jobs": 2},
-                        {"compaction_jobs": 0}, {"memtable_mib": 0}, {"memtable_mib": 256}]:
+                        {"prefetch_window": -1}, {"compaction_jobs": 0}, {"memtable_mib": 0},
+                        {"memtable_mib": 256}]:
             with self.subTest(changed), self.assertRaises(SystemExit):
                 measure.resolve_memory(arguments(**changed))
 
@@ -58,8 +59,8 @@ class ReportTest(unittest.TestCase):
         self.report = {"mode": "native", "configuration": {
             "views": ["V2"], "cache_bytes": 448 * measure.MIB,
             "memory_target_bytes": 512 * measure.MIB, "memory_model": "budgets",
-            "memtable_mib": 64, "compaction_jobs": 2, "front_code_byte_keys": True,
-            "elide_value_headers": True, "index_prefix_filter": None, "verified": False}}
+            "memtable_mib": 64, "compaction_jobs": 2, "prefetch_window": 1,
+            "front_code_byte_keys": True, "elide_value_headers": True, "index_prefix_filter": None, "verified": False}}
 
     def problems(self, report: dict) -> list:
         return measure.report_problems(report, self.args, "native", ["V2"])

@@ -536,6 +536,13 @@ impl MipViews {
         self.transaction.enable_contract_check();
     }
 
+    /// Sets the window of the scan's read-ahead, in blocks per run and column,
+    /// for every clone of this state; 0, the default, turns it off (see
+    /// `ScanSession::with_readahead`).
+    pub fn set_readahead_window(&self, window: usize) {
+        self.transaction.set_readahead_window(window);
+    }
+
     /// Publishes a transaction's `Old` and `Dlt`.
     pub fn publish(&self, old: SourceSnapshot, dlt: Arc<MergedIndexBatch>) -> Result<(), String> {
         self.transaction.publish(old, dlt)
@@ -556,11 +563,12 @@ impl MipViews {
             let captured = capture::<Definition>(&published.dlt, &mut readers.capture_readers())?;
             let mut delta_preparation = capture_started.elapsed();
 
-            let mut session = ScanSession::<Definition>::new(
+            let mut session = ScanSession::<Definition>::with_readahead(
                 &published.old,
                 &captured.decoded,
                 &captured.touched,
                 pass,
+                self.transaction.readahead_window(),
             );
             readers.scan(&mut session)?;
             let counts = SessionCounts {

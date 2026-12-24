@@ -49,6 +49,9 @@ MIB = 1 << 20
 DEFAULT_MEMTABLE_MIB = 64
 # DBSP's own limit of open merges under budgets (DEFAULT_COMPACTION_JOBS in crates/dbsp).
 DEFAULT_COMPACTION_JOBS = 2
+# The read-ahead of both modes' partner reads, in blocks per run and column, as Q3's default
+# (decided 2026-12-23); 0 is off.
+DEFAULT_PREFETCH_WINDOW = 1
 # The load programs' caches, as Q3's (2026-11-17): a share of the host's available memory, split
 # between the two loads that run at once, since a small cache makes a large load read back what it
 # wrote. The rest is the loads' working memory. A host without /proc/meminfo takes the fallback.
@@ -93,6 +96,8 @@ def resolve_memory(args) -> None:
     """Checks the memory options and fills in their defaults. The cache and the memtables share
     one budget, the memory target (Q3 decision of 2026-11-18), so ``budgets`` takes the memtables'
     part out of the cache."""
+    if args.prefetch_window < 0:
+        sys.exit("--prefetch-window must not be negative; 0 turns the read-ahead off")
     if args.memory_model == "budgets":
         args.memtable_mib = DEFAULT_MEMTABLE_MIB if args.memtable_mib is None else args.memtable_mib
         if args.memtable_mib < 1 or args.memtable_mib * MIB * 2 >= args.memory_target_bytes:
@@ -113,6 +118,7 @@ def report_problems(report: dict, args, mode: str, views: list) -> list:
     asked = {"views": views, "cache_bytes": args.cache_bytes,
              "memory_target_bytes": args.memory_target_bytes, "memory_model": args.memory_model,
              "memtable_mib": args.memtable_mib, "compaction_jobs": args.compaction_jobs,
+             "prefetch_window": args.prefetch_window,
              "front_code_byte_keys": True, "elide_value_headers": True,
              "index_prefix_filter": True if mode == "reconstructed" else None,
              "verified": False}
@@ -259,6 +265,7 @@ def run_one(args, images: dict, mode: str, name: str, out: Path) -> dict:
     driver = [images["drivers"][mode], "--from-image", str(copy),
               "--refresh-list", str(args.refresh_list), "--report", str(run_dir / "report.json"),
               "--memory-target-bytes", str(args.memory_target_bytes), "--no-verify",
+              "--prefetch-window", str(args.prefetch_window),
               *memory_flags(args), *storage_flags(args)]
     record = {"name": name, "mode": mode, "image_bytes": images["images"][mode]["size_bytes"],
               "driver_sha256": images["driver_sha256"][mode]}
@@ -390,6 +397,10 @@ def main() -> None:
     run_command.add_argument("--compaction-jobs", type=int,
                              help="the most merges open at once under budgets "
                                   f"(default {DEFAULT_COMPACTION_JOBS}, DBSP's own)")
+    run_command.add_argument("--prefetch-window", type=int, default=DEFAULT_PREFETCH_WINDOW,
+                             help="the most blocks a cursor over partner state asks the device for "
+                                  "ahead of itself, per run and column, in both modes "
+                                  f"(default {DEFAULT_PREFETCH_WINDOW}; 0 is off)")
     run_command.add_argument("--drivers", type=Path,
                              help="the directory of drivers built by the command drivers, in place "
                                   "of the images' own, for a driver change that leaves images valid")

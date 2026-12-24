@@ -18,6 +18,7 @@
 //! buffer cache after each base transaction (`Pipeline::set_evict_base`).
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,8 @@ use dbsp::circuit::{
     CircuitConfig, CircuitStorageConfig, StorageCacheConfig, StorageConfig, StorageOptions,
 };
 use dbsp::storage::attribution::{read_snapshot, Component, ReadSnapshot, ReadThread};
-use dbsp::trace::merged_index::SessionReads;
+use dbsp::trace::merged_index::{OwnerReads, SessionReads};
+use dbsp::trace::RunReads;
 use feldera_types::checkpoint::CheckpointMetadata;
 use feldera_types::config::MemoryModel;
 use serde::{Deserialize, Serialize};
@@ -45,7 +47,12 @@ const USAGE: &str = "usage: q14-ivm-baseline \
     [--refresh-list FILE | --write-image DIR] [--batch ROWS] [--storage-path DIR] \
     [--cache-bytes BYTES] [--memory-target-bytes BYTES] \
     [--memory-model rss|budgets] [--memtable-mib MIB] [--compaction-jobs JOBS] \
+    [--prefetch-window BLOCKS] \
     [--front-code-byte-keys] [--elide-value-headers] [--report FILE] [--no-verify]";
+
+/// The prefetch window without `--prefetch-window`, as the Q3 driver's: one
+/// block outstanding per run and column (decided 2026-12-23).
+const DEFAULT_PREFETCH_WINDOW: usize = 1;
 
 /// The flags that name the base files, which go together.
 const BASE_FLAGS: [&str; 7] = [
@@ -81,6 +88,11 @@ pub struct Config {
     /// The most merges open at once under `Budgets`, which alone has the pool;
     /// `None` for DBSP's default.
     pub compaction_jobs: Option<usize>,
+    /// The most blocks that a cursor over partner state asks the device for
+    /// ahead of itself, per run and column, into the shared buffer cache; 0
+    /// is off. Both modes use it: native's joins and the index scan. No stored
+    /// byte depends on it, so it is not an image setting.
+    pub prefetch_window: usize,
     /// Prefix truncation of the storage files' byte keys.
     pub front_code_byte_keys: bool,
     /// Elision of the storage files' value headers.
@@ -111,6 +123,7 @@ impl Config {
             memory_model: MemoryModel::Rss,
             memtable_mib: None,
             compaction_jobs: None,
+            prefetch_window: DEFAULT_PREFETCH_WINDOW,
             front_code_byte_keys: false,
             elide_value_headers: false,
             write_image: None,
@@ -177,6 +190,9 @@ impl Config {
             "--memtable-mib" => self.memtable_mib = Some(value.parse().context("--memtable-mib")?),
             "--compaction-jobs" => {
                 self.compaction_jobs = Some(value.parse().context("--compaction-jobs")?)
+            }
+            "--prefetch-window" => {
+                self.prefetch_window = value.parse().context("--prefetch-window")?
             }
             _ => bail!("unknown flag {flag}\n{USAGE}"),
         }
@@ -274,6 +290,9 @@ impl Config {
         // Native joins probe their traces through run cursors, as the
         // reconstructed readers do (Q3 decision of 2026-11-04).
         circuit_config.dev_tweaks.fetch_join = Some(false);
+        // Both modes read partner state ahead of their cursors, into the shared
+        // buffer cache (decided 2026-12-23, `batched-partner-reads.md`).
+        circuit_config.dev_tweaks.prefetch_window = Some(self.prefetch_window);
         circuit_config.dev_tweaks.front_code_byte_keys = Some(self.front_code_byte_keys);
         circuit_config.dev_tweaks.elide_value_headers = Some(self.elide_value_headers);
         if let Some(path) = storage {
@@ -428,6 +447,10 @@ pub struct RefreshReport {
     /// The process's storage reads during the refresh, per reading thread and
     /// read owner (`device_reads_json`).
     pub device_reads: Value,
+    /// The worker's run reads during the refresh, per read owner, over both
+    /// circuits (`Pipeline::worker_run_reads`). The joins' partner reads and
+    /// their read-ahead are `partner_trace`'s.
+    pub worker_run_reads: OwnerReads,
     /// What the scan session read from the index (reconstructed mode).
     pub session_reads: Option<SessionReads>,
     /// What each partner reader did, with each view's own requests
@@ -470,6 +493,12 @@ impl RefreshReport {
             "memtable_bytes": self.memtable_bytes,
             "compaction_jobs": self.compaction_jobs,
             "device_reads": self.device_reads,
+            "worker_run_reads": Component::ALL
+                .iter()
+                .zip(&self.worker_run_reads)
+                .filter(|(_, reads)| **reads != RunReads::default())
+                .map(|(owner, reads)| (owner.name().to_owned(), json!(reads)))
+                .collect::<serde_json::Map<_, _>>(),
             "session": self.session_reads.map(|reads| json!({
                 "counts": reads.counts,
                 "index_run_reads": reads.run_reads,
@@ -545,12 +574,18 @@ fn wait_for_merges(pipeline: &mut Pipeline) -> Result<Duration> {
 
 /// The bytes and the files under `root`. DBSP removes its uncheckpointed
 /// files when the runtime exits, so the driver observes them before.
+///
+/// Background merges may delete a file between its listing and its `stat`;
+/// such a file is gone, so it is not counted.
 fn storage_size(root: &Path) -> Result<Value> {
     let (mut bytes, mut files) = (0u64, 0usize);
     let mut pending = vec![root.to_path_buf()];
     while let Some(path) = pending.pop() {
-        let metadata =
-            std::fs::symlink_metadata(&path).with_context(|| format!("stat {}", path.display()))?;
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound && path != root => continue,
+            Err(error) => return Err(error).with_context(|| format!("stat {}", path.display())),
+        };
         if metadata.is_dir() {
             for entry in std::fs::read_dir(&path)? {
                 pending.push(entry?.path());
@@ -690,6 +725,7 @@ pub fn run(config: &Config) -> Result<Vec<RefreshReport>> {
                 "memtable_mib": config.memtable_mib,
                 "compaction_jobs": (config.memory_model == MemoryModel::Budgets)
                     .then(|| config.compaction_jobs.unwrap_or(DEFAULT_COMPACTION_JOBS)),
+                "prefetch_window": config.prefetch_window,
                 "front_code_byte_keys": config.front_code_byte_keys,
                 "elide_value_headers": config.elide_value_headers,
                 "index_prefix_filter": cfg!(feature = "merged-index").then_some(true),
@@ -838,9 +874,14 @@ fn run_refreshes(
         let verifying = reference
             .as_deref()
             .map(|reference| (reference.evaluate(), change.clone()));
+        let run_reads_before = pipeline.worker_run_reads()?;
         let started = Instant::now();
         let committed = pipeline.transact(change, false)?;
         let total = discovery + started.elapsed();
+        let mut worker_run_reads = pipeline.worker_run_reads()?;
+        for (reads, before) in worker_run_reads.iter_mut().zip(run_reads_before) {
+            *reads = reads.since(before);
+        }
         let reads = read_snapshot().since(&reads_before);
         let timings = committed.timings;
 
@@ -873,6 +914,7 @@ fn run_refreshes(
             total,
             base_evicted_bytes: committed.base_evicted_bytes,
             device_reads: device_reads_json(&reads),
+            worker_run_reads,
             session_reads: committed.session_reads,
             reader_counts: committed.reader_counts,
             memory_pressure: json!({
@@ -998,6 +1040,25 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_prefetch_window_reaches_the_runtime_and_defaults_to_one() -> Result<()> {
+        for (flag, window) in [
+            ("", 1),
+            (" --prefetch-window 0", 0),
+            (" --prefetch-window 4", 4),
+        ] {
+            let config = Config::from_args(arguments(&format!("{REQUIRED}{flag}")))?;
+            assert_eq!(config.prefetch_window, window);
+            let runtime = config.circuit_config(None)?;
+            assert_eq!(runtime.dev_tweaks.prefetch_window(), window);
+        }
+        for bad in ["-1", "many", ""] {
+            let bad = format!("{REQUIRED} --prefetch-window {bad}");
+            assert!(Config::from_args(arguments(&bad)).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
     /// The load program takes the base files only; the refresh program takes
     /// the refreshes only, unverified; neither takes a storage path.
     #[test]
@@ -1103,6 +1164,7 @@ mod tests {
             memory_model: MemoryModel::Rss,
             memtable_mib: None,
             compaction_jobs: None,
+            prefetch_window: DEFAULT_PREFETCH_WINDOW,
             front_code_byte_keys: true,
             elide_value_headers: true,
             write_image: None,
@@ -1412,6 +1474,58 @@ mod tests {
             ..budgets
         })?;
         assert_eq!(summaries(&reopened), expected);
+        Ok(())
+    }
+
+    /// The refreshes of a reopened image are the same at every prefetch window,
+    /// neither mode reads ahead at window 0, and the index scan does at the
+    /// others.
+    #[test]
+    fn the_refreshes_do_not_depend_on_the_prefetch_window() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        let single = small_run(path);
+        let expected = summaries(&run(&single)?);
+        for window in [0, 1, 4] {
+            // A refresh program changes its image, so each window has its own.
+            let image = path.join(format!("image-{window}"));
+            run(&Config {
+                refresh_list: None,
+                storage_path: None,
+                write_image: Some(image.clone()),
+                report: None,
+                ..single.clone()
+            })?;
+            let report = path.join(format!("window-{window}.json"));
+            let reports = run(&Config {
+                base: None,
+                storage_path: None,
+                from_image: Some(image),
+                verify: false,
+                prefetch_window: window,
+                report: Some(report.clone()),
+                ..single.clone()
+            })?;
+            assert_eq!(summaries(&reports), expected, "window {window}");
+            let written: Value = serde_json::from_slice(&std::fs::read(report)?)?;
+            assert_eq!(written["configuration"]["prefetch_window"], window);
+            // The index scan's reads are the session's, native's joins' the worker's.
+            let partner = Component::PartnerTrace as usize;
+            let blocks: u64 = reports
+                .iter()
+                .map(|report| match report.session_reads {
+                    Some(reads) => reads.run_reads.prefetch_blocks,
+                    None => report.worker_run_reads[partner].prefetch_blocks,
+                })
+                .sum();
+            // Native's joins ask for no block over files this small, so only
+            // the scan must read ahead here.
+            if window == 0 {
+                assert_eq!(blocks, 0);
+            } else if cfg!(feature = "merged-index") {
+                assert!(blocks > 0, "window {window}");
+            }
+        }
         Ok(())
     }
 

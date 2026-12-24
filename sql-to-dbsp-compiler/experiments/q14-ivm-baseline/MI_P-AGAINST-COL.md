@@ -12,7 +12,7 @@ Measured 2026-12-23. COL's version 36 pilots show the merged index's view circui
 
 ## Settings
 
-- **Shared by all runs:** one host (Xeon, 40 threads, Intel SSDSC2BB48 SSD), SF 1, 10 RF1/RF2 pairs, one worker, 1 GiB cgroup without swap, 512 MiB memory target, inputs evicted, no read-ahead. The tables show `budgets` (448 MiB cache, 64 MiB memtable, 2 compaction jobs).
+- **Shared by all runs:** one host (Xeon, 40 threads, Intel SSDSC2BB48 SSD), SF 1, 10 RF1/RF2 pairs, one worker, 1 GiB cgroup without swap, 512 MiB memory target, inputs evicted, no read-ahead (except in [its own section](#read-ahead-mi_ps-ratio-depends-on-the-window)). The tables show `budgets` (448 MiB cache, 64 MiB memtable, 2 compaction jobs).
 - **Same updates.** Both experiments read files that `col-ivm/prepare_inputs.py` wrote from the same update sets, 149,726 changed rows in all. For MI_P, whose driver takes one transaction per list item, a script cut the lists at the same places.
 - **Programs.** COL: revision `abeb0201a`, all eleven views, `--prefetch-window 0`. MI_P: the drivers of its images (pull request #17), all seven views unless stated.
 - **Repetitions.** One per mode, on one image per index. MI_P's rows with one transaction per refresh have three, and the medians are shown. Loading the same data again moves MI_P's native by up to 38% (pull request #17): over its three images, 34.7 to 47.8 s for the whole refreshes, and this image, at 43.5 s, is the middle one. So MI_P's ratios of 0.95 to 1.11 do not say which mode is faster.
@@ -110,14 +110,43 @@ The state that dominates has one row for (almost) every line item. In the SF 1 i
 
 When RF2 deletes the orders that RF1 has just inserted, native reads almost nothing from the device, but the index reads 72,568 blocks again (without `V9`). DBSP's default policy, S3-FIFO, is designed to drop blocks read only once early. With LRU those reads are 0. But on the normal refreshes LRU is worse in both modes: the index's RF1 reads rise from 123,079 to 179,676, and `ivm_ms` from 13.9 to 23.4 s native and from 27.4 to 36.7 s reconstructed. DBSP gives LRU a separate cache per thread, so this compares two configurations, not the policies alone. It gives no reason to leave the default.
 
+## Read-ahead: MI_P's ratio depends on the window
+
+Measured 2026-12-24. The sections above are without read-ahead. The [prefetch](../../../docs/design/merged-index/batched-partner-reads.md) lets both modes ask the device for blocks ahead of their cursors; `--prefetch-window` bounds the blocks outstanding per run and column, and its default is 1.
+
+MI_P, all seven views, about 100 rows per transaction, the first three RF1/RF2 pairs, `budgets`, one image; medians of three repetitions, seconds, native / reconstructed:
+
+| Window | View circuit RF1 | View circuit RF2 | Total RF1 | Total RF2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 (off) | 13.2 / 12.4 (0.95) | 10.2 / 11.3 (1.10) | 0.98 | 1.08 |
+| 1 (default) | 11.9 / 6.5 (0.55) | 9.7 / 6.5 (0.66) | 0.69 | 0.78 |
+| 4 | 7.1 / 6.3 (0.89) | 5.8 / 6.4 (1.10) | 0.98 | 1.12 |
+| 16 | 6.5 / 6.5 (0.99) | 5.3 / 6.4 (1.20) | 1.03 | 1.18 |
+| 64 | 6.9 / 5.4 (0.78) | 6.0 / 5.2 (0.86) | 0.86 | 0.92 |
+
+- **A window of one block serves the index scan and hardly serves native.** At window 1 the index already has most of its gain; native gets its own at 4 to 16. So MI_P's lead at the default does not show that the index is faster: at 4 and 16 the modes are level in RF1 or native leads.
+- **Native does read ahead at window 1:** in the first repetition its joins asked for 37,939 blocks in RF1, against 45,179 device reads of partner traces. Why that saves so little time was not measured.
+- **`stock` agrees** (one repetition): 0.98 and 1.11 at window 0, 0.59 and 0.66 at 1, 0.96 and 1.19 at 16.
+- **Ten pairs agree at windows 0 and 1** (three repetitions, `budgets`): 1.02 and 1.11 become 0.62 and 0.67 at about 100 rows. With transactions of about 10 rows, 0.86 and 0.93 become 0.67 and 0.74 (three pairs).
+- **DBSP's aggregates do not read ahead,** but that is not the cause: a trial build whose aggregates do asked for about 1,600 more blocks, and native's time did not change by more than 3% (one repetition).
+
+COL, eleven views, about 1,000 rows, clustered, ten pairs, `budgets`, one repetition:
+
+| Window | View circuit RF1 | View circuit RF2 | Total RF1 | Total RF2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 (off) | 8.2 / 5.9 (0.72) | 16.9 / 11.0 (0.65) | 0.86 | 0.84 |
+| 1 (default) | 8.7 / 4.4 (0.50) | 15.8 / 7.1 (0.45) | 0.73 | 0.71 |
+| 16 | 8.3 / 4.1 (0.49) | 15.0 / 6.3 (0.42) | 0.77 | 0.72 |
+
+**COL's lead does not depend on the window; MI_P's does.** Report MI_P at more than one window.
+
 ## What could narrow the gap
 
 None of these is measured or decided:
 
-- **Read-ahead** ([batched-partner-reads.md](../../../docs/design/merged-index/batched-partner-reads.md)) shortens the wait for scattered blocks in both modes. MI_P has not been measured with it.
 - **A narrower or shared `W` for `V9`,** for example one that leaves Part's and Partsupp's columns to a later join. It would save space and add a join.
 - **Reporting updates that reach every view.** Refreshes of Orders and Lineitem alone leave three of the seven views idle.
 
 ## Artifacts
 
-On the measuring machine only, under `out/reports/`: `x-col-*` (COL), `x-mip-*` (MI_P), `x-mip-cache-*` (the eviction policies), `v9-all-ol-*`, `v9-noV9-ol-*` and `p10-no-V17-*` (whole refreshes), `space-v9` and `space-col` (image inventories). Every run qualified. The scripts that cut the lists, gave each order one part and counted the groups are not in the repository.
+On the measuring machine only, under `out/reports/`: `x-col-*` (COL), `x-mip-*` (MI_P), `x-mip-cache-*` (the eviction policies), `pw-*` and `x-col-pwin*` (the prefetch window), `v9-all-ol-*`, `v9-noV9-ol-*` and `p10-no-V17-*` (whole refreshes), `space-v9` and `space-col` (image inventories). Every run qualified. The scripts that cut the lists, gave each order one part and counted the groups are not in the repository.

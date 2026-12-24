@@ -28,7 +28,7 @@ use anyhow::{bail, Context, Result};
 use dbsp::circuit::checkpointer::Checkpointer;
 #[cfg(feature = "merged-index")]
 use dbsp::trace::merged_index::Pass;
-use dbsp::trace::merged_index::SessionReads;
+use dbsp::trace::merged_index::{OwnerReads, SessionReads};
 #[cfg(feature = "merged-index")]
 use dbsp::utils::Tup6;
 use dbsp::{
@@ -276,6 +276,9 @@ impl Pipeline {
         // its input handles to the driver.
         #[cfg(feature = "merged-index")]
         let index_views = MipViews::new(q14_trie_view_circuit::VIEWS);
+        // The index scan reads ahead with the window of the joins' tweak.
+        #[cfg(feature = "merged-index")]
+        index_views.set_readahead_window(config.dev_tweaks.prefetch_window());
         #[cfg(feature = "merged-index")]
         let view_input_slot = Arc::new(OnceLock::new());
         #[cfg(feature = "merged-index")]
@@ -391,6 +394,13 @@ impl Pipeline {
     /// DBSP's memory pressure level now.
     pub fn memory_pressure(&self) -> MemoryPressure {
         self.base.runtime().current_memory_pressure()
+    }
+
+    /// The worker's run reads so far, per read owner, over both circuits: one
+    /// worker runs them, so either handle gives the same totals. The index
+    /// scan runs on the driver's thread and is not among them.
+    pub fn worker_run_reads(&mut self) -> Result<OwnerReads> {
+        Ok(self.view.run_reads()?)
     }
 
     /// Whether every background merge is idle: both circuits', and the
