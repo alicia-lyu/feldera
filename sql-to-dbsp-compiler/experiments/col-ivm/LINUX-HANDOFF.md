@@ -366,7 +366,7 @@ python3 measure.py --build-images "$R5_OUT/images-v37" \
 
 ### Disk space of an image
 
-To break an image set's size down by trace, as [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-36-dbgen-keys) does, build the `layer_blocks` binary once and run `image_space.py` on both images (at version 29, run `native-A` alone with `--excluded ID` for the native trace that size comparisons leave out; the merged-index image has no such id, [MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)). `--runs` takes any pilot's `runs/` directory from the same checkout, to label each trace with the operators that write and read it:
+To break an image set's size down by trace, as [MEASUREMENT.md](MEASUREMENT.md#disk-space-at-version-36) does, build the `layer_blocks` binary once and run `image_space.py` on both images (at version 29, run `native-A` alone with `--excluded ID` for the native trace that size comparisons leave out; the merged-index image has no such id, [MEASUREMENT.md](MEASUREMENT.md#the-size-comparisons-exclusion)). `--runs` takes any pilot's `runs/` directory from the same checkout, to label each trace with the operators that write and read it:
 
 ```bash
 cargo +1.96.1 build --release --offline --locked --bin layer_blocks
