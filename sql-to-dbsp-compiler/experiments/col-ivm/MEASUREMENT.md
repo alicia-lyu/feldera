@@ -15,7 +15,7 @@ This file says what is measured, which dimensions are decided and which are stil
 **Contents:**
 1. [Current state](#current-state) and [pending work](#pending-linux-campaign).
 2. [Synopsis](#synopsis): what the results say.
-3. [Version 36: the clustered pilots, ten views](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress).
+3. [Version 36: the clustered pilots, ten views](#version-36-the-clustered-pilots-ten-views-2026-12-24).
 4. [Earlier results no newer run replaces](#earlier-results-no-newer-run-replaces).
 5. [Dimensions](#dimensions): active and decided.
 6. [The views](#the-views), [the size comparison's exclusion](#the-size-comparisons-exclusion) and [the Mac view check](#the-mac-view-check).
@@ -24,18 +24,17 @@ This file says what is measured, which dimensions are decided and which are stil
 ## Current state
 
 - **Version 38 adds the prefetch window** (`--prefetch-window`, default 1; [batched-partner-reads.md](../../../docs/design/merged-index/batched-partner-reads.md)). Only local smoke runs have been made; no campaign has run at version 38, and no result here is of it. `MEASUREMENT_ARCHIVE.md`'s appendix lists what it changes.
-- **Version 36 (ten views, `V3` to `V13`) is being measured** ([results so far](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress)): the twelve timed pilots are done, and the two uuid `--diagnostics` reruns are left.
+- **Version 36 (ten views, `V3` to `V13`) is measured** ([results](#version-36-the-clustered-pilots-ten-views-2026-12-24)): twelve timed pilots and four `--diagnostics` reruns.
 - **Version 37 (all eleven views, with `V21`) is built and verified, not measured.** Only [the Mac view check](#the-mac-view-check) ran. It needs new images in both modes ([handoff](LINUX-HANDOFF.md#version-37-rebuild-the-images)). Its timed pilots follow version 36 on the current host, as many as fit before it expires (decided 2026-12-23), dbgen keys first.
 
 ## Pending: Linux campaign
 
-1. **The rest of version 36** ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)): two K = 10 `--diagnostics` reruns (uuid stock and uuid budgets-m64).
-2. **Version 37,** eleven views.
-3. **Isolating one view's cost** (method decided 2026-12-14, not run): the full view set against the set without it ([how](#measuring-one-views-cost)). Which sets to run is the user's.
-4. **A COL narrowed to the measured views' columns** (not decided). COL's payloads carry the columns of all eleven COL queries ([decided 2026-12-03](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)). It would be a new measurement version with new images.
-5. **The campaign** (not decided): `--runs 3` per chosen arm. `summarize.py` pools the manifests.
-6. **The hard-disk probe** (not decided): the pilots repeated with `--storage-path` on the hard disk, as evidence only.
-7. **Pressure evidence** ([below](#pending-pressure-evidence)).
+1. **Version 37,** eleven views.
+2. **Isolating one view's cost** (method decided 2026-12-14, not run): the full view set against the set without it ([how](#measuring-one-views-cost)). Which sets to run is the user's.
+3. **A COL narrowed to the measured views' columns** (not decided). COL's payloads carry the columns of all eleven COL queries ([decided 2026-12-03](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)). It would be a new measurement version with new images.
+4. **The campaign** (not decided): `--runs 3` per chosen arm. `summarize.py` pools the manifests.
+5. **The hard-disk probe** (not decided): the pilots repeated with `--storage-path` on the hard disk, as evidence only.
+6. **Pressure evidence** ([below](#pending-pressure-evidence)).
 
 **Settings of every run.** These are the [decided settings](#decided), on the SSD:
 - arm A-seek, with prefix truncation, value-header elision and the index prefix filter on, and the seek pass;
@@ -58,7 +57,7 @@ This file says what is measured, which dimensions are decided and which are stil
 
 ## Synopsis
 
-Version 36, ten views, clustered customers, one repetition per pilot; K = 10, 100 and 1,000, both arms ([details](#version-36-the-clustered-pilots-ten-views-2026-12-23-in-progress)):
+Version 36, ten views, clustered customers, one repetition per pilot; K = 10, 100 and 1,000, both arms ([details](#version-36-the-clustered-pilots-ten-views-2026-12-24)):
 
 | Question | Result |
 | --- | --- |
@@ -68,14 +67,14 @@ Version 36, ten views, clustered customers, one repetition per pilot; K = 10, 10
 | `budgets-m64` against `stock` | `budgets-m64` has the lower total p50 in both modes, at every K and with both keys: by 37 to 58% at K = 10, 6 to 41% at K = 100, and 4 to 21% at K = 1,000 |
 | uuid against dbgen keys | uuid keys raise native's total p50 by 26 to 278% and the merged index's by 5 to 64% |
 | Disk space | The state that maintains the views is 76% smaller in the merged-index mode, and the whole image 48% smaller, with either keys |
-| Writes (K = 10, dbgen keys) | The merged index's view circuit writes 37% less per transaction under `stock` and 50% less under `budgets-m64`. Its base, index upkeep included, writes 47% more under `stock` and 44% less under `budgets-m64` |
+| Writes (K = 10) | The merged index's view circuit writes less per transaction: under `stock` 37% (dbgen keys) and 47% (uuid), under `budgets-m64` 50% and 35%. Its base, index upkeep included, writes 47% and 21% more under `stock`, and 44% and 46% less under `budgets-m64` |
 | Process memory | The window's peak RSS is lower in the merged-index mode in 11 of the 12 pilots; in uuid, K = 100, `stock`, it is 758 MiB against native's 741 |
 
 What a newer run has not covered (scattered customers, smaller view sets) is under [Earlier results](#earlier-results-no-newer-run-replaces). The evidence for each fixed setting is in the [Decided](#decided) table.
 
-## Version 36: the clustered pilots, ten views (2026-12-23, in progress)
+## Version 36: the clustered pilots, ten views (2026-12-24)
 
-**Status.** The twelve timed pilots are measured. Of the four K = 10 `--diagnostics` reruns, the two dbgen ones completed, stock on its second attempt ([below](#the-diagnostics-reruns-at-version-36)), and the two uuid ones are not yet recorded here ([the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)).
+**Status: complete.** The twelve timed pilots and the four K = 10 `--diagnostics` reruns of [the matrix](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000) are measured. One rerun, dbgen stock, needed a second attempt ([below](#the-diagnostics-reruns-at-version-36)).
 
 **Settings.**
 - **The views.** `V3 V12 V4 V10 V5 V18 V7 V8 V22 V13`, timed together as the view circuit. `V21` (version 37) is not in these runs.
@@ -207,10 +206,24 @@ The total leaves out the driver's own work: input checks and preparation, RF2 di
 | dbgen, clustered | stock | merged-index | 984.5 | — | 105.5 | 5.5 | 282.5 | — | 1,663,199 |
 | dbgen, clustered | budgets-m64 | native | 23.6 | 14.1 | — | — | 1.2 | 2.2 | 258 |
 | dbgen, clustered | budgets-m64 | merged-index | 13.5 | 5.2 | — | — | — | 1.9 | 63 |
+| uuid, clustered | stock | native | 2,180.9 | — | 86.3 | 37.9 | 264.3 | — | 2,208,378 |
+| uuid, clustered | stock | merged-index | 1,099.8 | — | 106.2 | 5.5 | 320.2 | — | 1,680,964 |
+| uuid, clustered | budgets-m64 | native | 33.3 | 14.2 | — | — | 1.2 | 2.3 | 250 |
+| uuid, clustered | budgets-m64 | merged-index | 25.6 | 5.2 | — | — | — | 1.9 | 63 |
 
-- **Stock: the view circuit writes 1,095.5 KiB per transaction with the merged index and 1,728.0 KiB natively,** 37% less. The base tables, index upkeep included, write 282.5 and 191.9 KiB, 47% more. Both modes also have base insert spills, below 0.05 KiB per transaction and left out of the table.
-- **Budgets: the view circuit writes 18.7 KiB per transaction with the merged index and 37.7 KiB natively,** 50% less. The base tables write 1.9 and 3.4 KiB. No insert spilled and no file was built during a step in either mode: every file is a memtable flush or a compaction output.
-- **The process RSS peak** of the reruns was 7.0 GB native and 4.2 GB merged-index under stock, and 6.4 and 3.9 GB under budgets. No run was OOM-killed. Stock's native run reached `memory.max` 863 times in the window; the others never did.
+**The sums, KiB per transaction** (the base includes the index upkeep):
+
+| Keys | Arm | View, native | View, merged-index | Base, native | Base, merged-index |
+| --- | --- | ---: | ---: | ---: | ---: |
+| dbgen | stock | 1,728.0 | 1,095.5 (37% less) | 191.9 | 282.5 (47% more) |
+| dbgen | budgets-m64 | 37.7 | 18.7 (50% less) | 3.4 | 1.9 (44% less) |
+| uuid | stock | 2,305.1 | 1,211.5 (47% less) | 264.3 | 320.2 (21% more) |
+| uuid | budgets-m64 | 47.5 | 30.8 (35% less) | 3.5 | 1.9 (46% less) |
+
+- **Under stock** both modes also have base insert spills, below 0.05 KiB per transaction and left out of the tables.
+- **Under budgets** no insert spilled and no file was built during a step in either mode: every file is a memtable flush or a compaction output.
+- **The process RSS peak** of the reruns, native and merged-index: 7.0 and 4.2 GB under stock with dbgen keys, 6.9 and 4.2 GB with uuid keys; 6.4 and 3.9 GB under budgets with dbgen keys, 6.3 and 3.9 GB with uuid keys. No run was OOM-killed. Native under stock reached `memory.max` 863 times (dbgen) and 813 times (uuid) in the window; the others never did.
+- **Disk headroom.** The uuid stock rerun completed, but the 368 GB partition's free space fell to 0.4 GB during it.
 
 **The first dbgen stock attempt failed** (2026-12-23, 8 GiB cgroup): native filled the 368 GB partition, not its memory, after it had reported two of its six refreshes. The files it had written, 673,000 of them and 58.4 GB, were all still in its storage directory, beside the 110.7 GB image copy, whereas the timed native run of the same arm wrote 75.5 GB in its window and grew by 9 GB. Why a `--diagnostics` run keeps them is not known. The second attempt had the same settings and more free disk, and is the one in the table; the free space fell to 27 GB during it.
 
