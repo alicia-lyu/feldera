@@ -51,6 +51,8 @@ The tables are Part, Partsupp, Lineitem, Orders, Supplier, Nation, and Region. T
 
 ## Measuring from images
 
+[MI_P-AGAINST-COL.md](MI_P-AGAINST-COL.md) explains, from runs of both experiments under the same updates, why MI_P gains less than COL.
+
 As in Q3 ([LINUX-HANDOFF.md](../col-ivm/LINUX-HANDOFF.md)), loading is not measured; the user asked on 2026-11-22 for Q3's method:
 
 - **Images.** The load program (`--write-image DIR`) loads, waits for the background merges, and checkpoints both circuits and the index (`Pipeline::write_checkpoint`) into `DIR/storage`, with `DIR/image.json` (`ImageManifest`: format, storage settings, checkpoint, inputs, `LoadRecord`). The refresh program (`--from-image DIR --refresh-list F --no-verify`) checks the settings, reopens the image in place (`Pipeline::reopen`), runs one empty transaction so the outputs are published, checks that this left the views unchanged, and runs the refreshes. `DIR` must be the run's own copy.
