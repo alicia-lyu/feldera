@@ -23,13 +23,13 @@ This file says what is measured, which dimensions are decided and which are stil
 
 ## Current state
 
-- **All eleven views, prefetch off, are being measured** ([results so far](#version-38-prefetch-off-the-clustered-pilots-eleven-views-2026-12-25-in-progress)): the six dbgen timed pilots and the uuid ones at K = 100 and 1,000 are done; the uuid ones at K = 10 follow if they fit before the host expires. The code is version 38 with `--prefetch-window 0`; its images are named `images-v37`, because version 38 changes no stored byte.
+- **All eleven views, prefetch off, are being measured** ([results so far](#version-38-prefetch-off-the-clustered-pilots-eleven-views-2026-12-25-in-progress)): the six dbgen timed pilots and five of the six uuid ones are done; the last, K = 10 under `stock`, follows if it fits before the host expires. The code is version 38 with `--prefetch-window 0`; its images are named `images-v37`, because version 38 changes no stored byte.
 - **The prefetch window** (version 38, `--prefetch-window`, default 1; [batched-partner-reads.md](../../../docs/design/merged-index/batched-partner-reads.md)) is not measured with COL at SF 10. `MEASUREMENT_ARCHIVE.md`'s appendix lists what it changes.
 - **Version 36 (ten views, `V3` to `V13`) is measured** ([results](#version-36-the-clustered-pilots-ten-views-2026-12-24)): twelve timed pilots and four `--diagnostics` reruns.
 
 ## Pending: Linux campaign
 
-1. **Eleven views:** the uuid timed pilots at K = 10 and window 0, and the prefetch windows above 0 (which to run is the user's).
+1. **Eleven views:** the uuid timed pilot at K = 10 under `stock`, window 0, and the prefetch windows above 0 (which to run is the user's).
 2. **Isolating one view's cost** (method decided 2026-12-14, not run): the full view set against the set without it ([how](#measuring-one-views-cost)). Which sets to run is the user's.
 3. **A COL narrowed to the measured views' columns** (not decided). COL's payloads carry the columns of all eleven COL queries ([decided 2026-12-03](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)). It would be a new measurement version with new images.
 4. **The campaign** (not decided): `--runs 3` per chosen arm. `summarize.py` pools the manifests.
@@ -57,15 +57,15 @@ This file says what is measured, which dimensions are decided and which are stil
 
 ## Synopsis
 
-**Eleven views,** prefetch off, clustered customers, one repetition per pilot, both arms; dbgen keys at K = 10, 100 and 1,000, uuid keys at K = 100 and 1,000 ([details](#version-38-prefetch-off-the-clustered-pilots-eleven-views-2026-12-25-in-progress)):
+**Eleven views,** prefetch off, clustered customers, one repetition per pilot, both arms; K = 10, 100 and 1,000 with both keys, except uuid keys at K = 10 under `stock` ([details](#version-38-prefetch-off-the-clustered-pilots-eleven-views-2026-12-25-in-progress)):
 
 | Question | Result |
 | --- | --- |
-| **Total latency** | The merged index's p50 is lower in all 20 cells. dbgen keys: by 45 to 63% in RF1 and 27 to 57% in RF2. uuid keys: by 60 to 74% in RF1 and 67 to 76% in RF2 |
-| View circuit | The merged index's p50 is lower by 63 to 72% with dbgen keys and 74 to 92% with uuid keys |
-| Base, index upkeep included | dbgen keys: native lower by 5 to 54%, except in RF1 at K = 10 under `stock`, where the merged index is 32% lower. uuid keys: RF1 native lower by 19 and 31% under `stock` and level under `budgets-m64`; RF2 native lower by 32 to 54% |
-| `budgets-m64` against `stock` | dbgen keys: `budgets-m64` has the lower total p50 in both modes at every K, by 20 to 68%. uuid keys: lower by 9 to 30% in RF1; in RF2 native's is 0 to 3% lower, and the merged index's 17% lower at K = 100 and 2% higher at K = 1,000 |
-| Disk space (dbgen keys) | The state that maintains the views is 80% smaller in the merged-index mode, and the whole image 53% smaller |
+| **Total latency** | The merged index's p50 is lower in all 22 cells. dbgen keys: by 45 to 63% in RF1 and 27 to 57% in RF2. uuid keys: by 55 to 74% in RF1 and 53 to 76% in RF2 |
+| View circuit | The merged index's p50 is lower by 63 to 72% with dbgen keys and 73 to 92% with uuid keys |
+| Base, index upkeep included | dbgen keys: native lower by 5 to 54%, except in RF1 at K = 10 under `stock`, where the merged index is 32% lower. uuid keys: in RF1 native lower by 19 and 31% under `stock` (K = 100 and 1,000), and under `budgets-m64` the merged index 17% lower at K = 10 and level above; in RF2 native lower by 32 to 54% |
+| `budgets-m64` against `stock` | dbgen keys: `budgets-m64` has the lower total p50 in both modes at every K, by 20 to 68%. uuid keys (K = 100 and 1,000): lower by 9 to 30% in RF1; in RF2 native's is 0 to 3% lower, and the merged index's 17% lower at K = 100 and 2% higher at K = 1,000 |
+| Disk space | The state that maintains the views is 80% (dbgen keys) and 79% (uuid) smaller in the merged-index mode, and the whole image 53% smaller with either keys |
 | Memory at 1 GiB | No run was killed. Native at K = 10 under `stock` (dbgen keys) reached the limit 6.9 million times and slowed from pair to pair |
 
 **Ten views,** version 36, clustered customers, one repetition per pilot; K = 10, 100 and 1,000, both arms ([details](#version-36-the-clustered-pilots-ten-views-2026-12-24)):
@@ -85,13 +85,13 @@ What a newer run has not covered (scattered customers, smaller view sets) is und
 
 ## Version 38, prefetch off: the clustered pilots, eleven views (2026-12-25, in progress)
 
-**Status.** The six dbgen timed pilots and the four uuid ones at K = 100 and 1,000 are measured. The two uuid ones at K = 10 follow, if they fit before the host expires. No `--diagnostics` rerun was run.
+**Status.** The six dbgen timed pilots and five of the six uuid ones are measured. The last, uuid keys at K = 10 under stock, follows if it fits before the host expires. No `--diagnostics` rerun was run.
 
 **Settings.** Those of [version 36](#version-36-the-clustered-pilots-ten-views-2026-12-24) (host, arms, cgroup of 1 GiB, 3 refresh pairs, one repetition), except:
 - **The views.** All eleven: `V21` joins the ten of version 36.
 - **Code.** Revision `9bfd2e24f`, a clean checkout, image sources digest `abf46c06ce8e…`. `verify.sh` passed at this revision on this host, with the transcripts of version 37.
 - **The prefetch window is 0,** so neither mode reads ahead, as at versions 36 and 37. It is not the default, which is 1. No window above 0 has been measured with COL here.
-- **Names.** Tags `v38-pw0-t512-c512` and `v38-pw0-t512-c448-m64-budgets`; images `images-v37` (dbgen keys), native-A 121.5 GB and merged-index-A 55.3 GB, loaded in 6.4 h. The uuid pilots' tags start `v38-pw0-uuid-`, and their images are `images-v37-uuid`, loaded in 6.1 h.
+- **Names.** Tags `v38-pw0-t512-c512` and `v38-pw0-t512-c448-m64-budgets`; images `images-v37` (dbgen keys), native-A 121.5 GB and merged-index-A 55.3 GB, loaded in 6.4 h. The uuid pilots' tags start `v38-pw0-uuid-`, and their images are `images-v37-uuid`, native-A 121.8 GB and merged-index-A 55.5 GB, loaded in 6.1 h.
 
 ### Which mode wins each combination (eleven views)
 
@@ -105,16 +105,17 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 | dbgen | 100 | budgets-m64 | merged-index, 53% | merged-index, 49% | **merged-index** | merged-index 68% / merged-index 70% | native 11% / native 35% |
 | dbgen | 1,000 | stock | merged-index, 45% | merged-index, 48% | **merged-index** | merged-index 66% / merged-index 70% | native 42% / native 54% |
 | dbgen | 1,000 | budgets-m64 | merged-index, 57% | merged-index, 57% | **merged-index** | merged-index 71% / merged-index 72% | native 6% / native 30% |
+| uuid | 10 | budgets-m64 | merged-index, 55% | merged-index, 53% | **merged-index** | merged-index 73% / merged-index 84% | merged-index 17% / native 33% |
 | uuid | 100 | stock | merged-index, 60% | merged-index, 67% | **merged-index** | merged-index 74% / merged-index 85% | native 19% / native 54% |
 | uuid | 100 | budgets-m64 | merged-index, 68% | merged-index, 73% | **merged-index** | merged-index 84% / merged-index 90% | level / native 43% |
 | uuid | 1,000 | stock | merged-index, 69% | merged-index, 76% | **merged-index** | merged-index 83% / merged-index 91% | native 31% / native 32% |
 | uuid | 1,000 | budgets-m64 | merged-index, 74% | merged-index, 74% | **merged-index** | merged-index 85% / merged-index 92% | level / native 40% |
 
-- **The merged index has the lower total in every combination,** by 45 to 63% in RF1 and 27 to 57% in RF2 with dbgen keys, and by 60 to 74% and 67 to 76% with uuid keys. In each one the lead is larger than with ten views.
-- **View circuit.** The merged index's is 63 to 71% faster in RF1 and 68 to 72% in RF2 with dbgen keys, and 74 to 85% and 85 to 92% with uuid keys.
-- **Base, index upkeep included.** With dbgen keys native's is faster by 5 to 42% in RF1 and 25 to 54% in RF2, except in RF1 at K = 10 under stock, where the merged index's is 32% faster. With uuid keys native's is 19 and 31% faster in RF1 under stock, level under budgets-m64, and 32 to 54% faster in RF2.
-- **Against ten views** (version 36, same host, other code and images, one repetition each): native's total p50 is 32 to 87% higher, and the merged index's between 4% lower and 39% higher, with dbgen keys; with uuid keys at K = 100 and 1,000, 40 to 62% and 2 to 35% higher.
-- **An unexplained shift in the merged index's base.** With dbgen keys, under stock at K = 100 and 1,000 its base p50 is 32 to 73% higher than with ten views, while native's is within 3%. Under budgets-m64 at the same K it is within 7%. With uuid keys the changes from ten views (RF1 / RF2) are: under stock, merged index +11 / +4% and native −2 / −4% at K = 100, and +44 / +27% and +11 / +11% at K = 1,000; under budgets-m64, −4 / −3% and +16 / +17% at K = 100, and +4 / +39% and +4 / +1% at K = 1,000. The cause has not been looked into.
+- **The merged index has the lower total in every combination,** by 45 to 63% in RF1 and 27 to 57% in RF2 with dbgen keys, and by 55 to 74% and 53 to 76% with uuid keys. In each one the lead is larger than with ten views.
+- **View circuit.** The merged index's is 63 to 71% faster in RF1 and 68 to 72% in RF2 with dbgen keys, and 73 to 85% and 84 to 92% with uuid keys.
+- **Base, index upkeep included.** With dbgen keys native's is faster by 5 to 42% in RF1 and 25 to 54% in RF2, except in RF1 at K = 10 under stock, where the merged index's is 32% faster. With uuid keys, in RF1 native's is 19 and 31% faster under stock (K = 100 and 1,000), and under budgets-m64 the merged index's is 17% faster at K = 10 and level above; in RF2 native's is 32 to 54% faster.
+- **Against ten views** (version 36, same host, other code and images, one repetition each): native's total p50 is 32 to 87% higher, and the merged index's between 4% lower and 39% higher, with dbgen keys; with uuid keys, 31 to 62% and 2 to 35% higher.
+- **An unexplained shift in the merged index's base.** With dbgen keys, under stock at K = 100 and 1,000 its base p50 is 32 to 73% higher than with ten views, while native's is within 3%. Under budgets-m64 at the same K it is within 7%. With uuid keys the changes from ten views (RF1 / RF2) are: under stock, merged index +11 / +4% and native −2 / −4% at K = 100, and +44 / +27% and +11 / +11% at K = 1,000; under budgets-m64, −4 / −3% and +16 / +17% at K = 100, and +4 / +39% and +4 / +1% at K = 1,000; at K = 10, +1 / +17% and +22 / +15%. The cause has not been looked into.
 - **Native ran short of memory at K = 10 under stock** (dbgen keys). It reached `memory.max` 6.9 million times in the window, against 119,365 times with ten views, and was not killed. Its RF1 view p50 was 67, 83 and 130 ms in the three pairs, and its RF2 view p99 rose from 0.1 to 7.9 s. The merged index reached the limit 876 times in the window; the windows of all the other runs, the uuid ones included, record none. A rerun of this pilot at a larger limit has not been made.
 
 ### Total latency with eleven views
@@ -129,6 +130,7 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 | dbgen | 100 | budgets-m64 | 117.42 / 136.64 / 144.33 | 55.36 / 62.63 / 66.20 | 179.38 / 202.16 / 212.04 | 91.33 / 101.84 / 106.44 |
 | dbgen | 1,000 | stock | 1169.93 / 1296.53 / 1405.90 | 649.25 / 688.23 / 694.55 | 1809.35 / 2087.48 / 2323.05 | 943.37 / 1125.85 / 1164.91 |
 | dbgen | 1,000 | budgets-m64 | 919.72 / 990.61 / 1011.43 | 397.50 / 415.19 / 421.37 | 1442.85 / 1544.75 / 1574.98 | 621.45 / 659.28 / 669.90 |
+| uuid | 10 | budgets-m64 | 54.25 / 67.10 / 72.76 | 24.33 / 31.29 / 34.61 | 86.94 / 113.04 / 125.18 | 41.24 / 51.59 / 55.77 |
 | uuid | 100 | stock | 286.28 / 325.97 / 342.42 | 113.38 / 130.80 / 136.99 | 527.35 / 604.17 / 662.89 | 172.83 / 199.87 / 214.16 |
 | uuid | 100 | budgets-m64 | 251.66 / 293.22 / 312.06 | 79.62 / 92.96 / 99.37 | 525.14 / 599.55 / 642.26 | 142.66 / 169.66 / 177.20 |
 | uuid | 1,000 | stock | 2058.68 / 2323.35 / 2475.77 | 638.03 / 747.09 / 776.96 | 5792.66 / 6176.75 / 6588.90 | 1406.23 / 1782.95 / 1835.85 |
@@ -144,6 +146,7 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 | dbgen | 100 | budgets-m64 | 95.36 / 112.63 / 118.82 | 30.15 / 36.03 / 38.79 | 146.27 / 169.15 / 178.83 | 43.52 / 51.11 / 54.41 | 21.82 / 30.90 | 24.56 / 47.41 |
 | dbgen | 1,000 | stock | 977.77 / 1100.45 / 1183.61 | 328.78 / 352.09 / 355.78 | 1607.96 / 1879.80 / 2074.68 | 486.25 / 526.45 / 538.97 | 188.67 / 205.26 | 324.79 / 444.21 |
 | dbgen | 1,000 | budgets-m64 | 753.77 / 825.36 / 842.43 | 219.74 / 237.68 / 243.01 | 1258.65 / 1359.04 / 1400.15 | 357.69 / 383.68 / 392.29 | 165.97 / 184.87 | 176.54 / 263.33 |
+| uuid | 10 | budgets-m64 | 36.73 / 48.28 / 53.91 | 9.84 / 12.70 / 14.19 | 65.76 / 90.44 / 101.36 | 10.78 / 14.23 / 15.82 | 17.37 / 20.38 | 14.39 / 30.45 |
 | uuid | 100 | stock | 243.50 / 278.15 / 293.50 | 62.71 / 74.13 / 78.62 | 481.55 / 555.75 / 615.89 | 72.29 / 83.97 / 90.53 | 40.97 / 46.29 | 50.32 / 100.42 |
 | uuid | 100 | budgets-m64 | 198.72 / 241.22 / 256.67 | 32.56 / 38.38 / 41.43 | 472.51 / 545.57 / 588.12 | 47.78 / 56.14 / 60.11 | 49.94 / 53.80 | 47.48 / 94.80 |
 | uuid | 1,000 | stock | 1816.30 / 2086.43 / 2237.56 | 307.69 / 338.47 / 349.13 | 5126.48 / 5522.63 / 5883.18 | 462.45 / 562.66 / 574.56 | 240.78 / 652.45 | 348.02 / 955.78 |
@@ -161,6 +164,7 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 | dbgen | 100 | budgets-m64 | 375.2 / 614.0 | 117.1 / 194.2 | 16.3 / 59.4 | 13.8 / 52.2 | 31.92 / 47.37 |
 | dbgen | 1,000 | stock | 4024.5 / 6423.3 | 1463.6 / 1583.3 | 99.2 / 382.7 | 453.8 / 1670.3 | 330.89 / 945.53 |
 | dbgen | 1,000 | budgets-m64 | 3375.3 / 5417.5 | 949.1 / 1042.7 | 146.0 / 563.7 | 161.5 / 651.6 | 290.97 / 591.68 |
+| uuid | 10 | budgets-m64 | 158.2 / 296.8 | 53.4 / 109.6 | 3.4 / 8.2 | 4.0 / 10.1 | 6.43 / 6.28 |
 | uuid | 100 | stock | 1072.1 / 2188.1 | 249.8 / 431.4 | 12.6 / 46.4 | 49.2 / 190.8 | 48.50 / 68.99 |
 | uuid | 100 | budgets-m64 | 923.4 / 1999.9 | 207.8 / 369.9 | 18.3 / 67.3 | 22.7 / 85.0 | 35.26 / 52.58 |
 | uuid | 1,000 | stock | 8231.1 / 22742.7 | 1559.6 / 3068.8 | 114.6 / 452.4 | 392.7 / 1903.3 | 363.84 / 1374.12 |
@@ -182,6 +186,8 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 | dbgen | 1,000 | stock | merged-index | critical × 5 | 869 (280 s) | 722 / 699 |
 | dbgen | 1,000 | budgets-m64 | native | critical × 5 | 41 (194 s) | 862 / 842 |
 | dbgen | 1,000 | budgets-m64 | merged-index | critical × 5 | 5 (16 s) | 707 / 640 |
+| uuid | 10 | budgets-m64 | native | critical × 5 | 23 (44 s) | 805 / 772 |
+| uuid | 10 | budgets-m64 | merged-index | critical × 5 | 8 (91 s) | 758 / 742 |
 | uuid | 100 | stock | native | critical × 5 | 29,154 (1124 s) | 740 / 720 |
 | uuid | 100 | stock | merged-index | critical × 5 | 7,944 (719 s) | 775 / 752 |
 | uuid | 100 | budgets-m64 | native | critical × 5 | 28 (64 s) | 755 / 733 |
@@ -193,21 +199,21 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 
 ### Disk space with eleven views
 
-Measured on `images-v37` with `image_space.py`, before any refresh. GB, the sum of run files.
+Measured on `images-v37` and `images-v37-uuid` with `image_space.py`, before any refresh. GB, the sum of run files.
 
-| Part | native | merged-index |
-| --- | ---: | ---: |
-| View operators' state (native: the operators' traces; merged-index: the traces above the trie pipeline) | 77.77 | 9.09 |
-| Merged index | — | 6.78 |
-| **State that maintains the views** | **77.77** | **15.87** |
-| Materialized views (eleven) | 24.01 | 23.99 |
-| Base tables | 15.40 | 15.40 |
-| **Total compared** | **117.18** | **55.27** |
-| Left out of the comparison ([the exclusion](#the-size-comparisons-exclusion)) | 4.30 | — |
-| Total on disk | 121.49 | 55.27 |
+| Part | native, dbgen | merged-index, dbgen | native, uuid | merged-index, uuid |
+| --- | ---: | ---: | ---: | ---: |
+| View operators' state (native: the operators' traces; merged-index: the traces above the trie pipeline) | 77.77 | 9.09 | 78.08 | 9.09 |
+| Merged index | — | 6.78 | — | 6.96 |
+| **State that maintains the views** | **77.77** | **15.87** | **78.08** | **16.05** |
+| Materialized views (eleven) | 24.01 | 23.99 | 24.00 | 24.00 |
+| Base tables | 15.40 | 15.40 | 15.43 | 15.43 |
+| **Total compared** | **117.18** | **55.27** | **117.51** | **55.47** |
+| Left out of the comparison ([the exclusion](#the-size-comparisons-exclusion)) | 4.30 | — | 4.30 | — |
+| Total on disk | 121.49 | 55.27 | 121.81 | 55.47 |
 
-- **The state that maintains the views is 80% smaller in the merged-index mode,** and the whole image 53% smaller.
-- **Against ten views,** native's state is 10.67 GB larger and the merged-index mode's 0.05 GB larger.
+- **The state that maintains the views is 80% smaller in the merged-index mode** with dbgen keys and 79% with uuid keys, and the whole image 53% smaller with either.
+- **Against ten views,** native's state is 10.67 GB larger and the merged-index mode's 0.05 GB larger with dbgen keys, and 10.70 and 0.05 GB with uuid keys.
 - **Columns.** COL's payloads carry the columns of all eleven COL queries, and native now holds those of the same eleven views.
 
 ## Version 36: the clustered pilots, ten views (2026-12-24)
@@ -406,7 +412,7 @@ Each row keeps information that version 36 does not give yet. The full sections 
 | 2: + `V12` (27) | native 34% / native 56% | native 7% / merged-index 12% | merged-index 29% / merged-index 58% | level / merged-index 61% |
 | 3: + `V4` (28) | native 62% / native 58% | native 19% / level | merged-index 26% / merged-index 55% | level / merged-index 65% |
 | 10: + `V10` to `V13` (36) | merged-index 49% / merged-index 58% | merged-index 49% / merged-index 57% | merged-index 57% / merged-index 71% | merged-index 68% / merged-index 81% |
-| 11: + `V21` (38, prefetch off) | merged-index 70% / merged-index 71% | merged-index 63% / merged-index 68% | K = 10 not measured yet | K = 10 not measured yet |
+| 11: + `V21` (38, prefetch off) | merged-index 70% / merged-index 71% | merged-index 63% / merged-index 68% | not measured yet | merged-index 73% / merged-index 84% |
 
 ## Dimensions
 
@@ -414,9 +420,9 @@ Each row keeps information that version 36 does not give yet. The full sections 
 
 | Dimension | Arms | Selected by | Own images? | Measured | Next | Decision |
 | --- | --- | --- | --- | --- | --- | --- |
-| Memory model | `stock` (`rss`, 512 MiB cache, memtable off); `budgets-m64` (448 MiB cache, 64 MiB memtable, a pool of 2 compaction jobs). Both are kept for the paper | `--memory-model rss\|budgets`, `--memtable-mib`, `--compaction-jobs` | no | both arms: ten views, both keys; eleven views, dbgen keys and uuid keys at K = 100 and 1,000 | eleven views, uuid keys at K = 10 | [arms](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first), [64 MiB](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
-| Order keys | `dbgen` (default), `uuid` | `prepare_inputs.py --order-keys`; images from `<out>/base` | yes | ten views, both; eleven views, dbgen, and uuid at K = 100 and 1,000 | eleven views, uuid at K = 10 | [decision](DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid) |
-| Transaction size | K = 10, 100, 1,000; the TPC-H batch later | `prepare_inputs.py --transaction-rows`, one `--out` per K | no | all three K: ten views, both keys; eleven views, dbgen keys (uuid: K = 100 and 1,000) | eleven views, uuid keys at K = 10 | [decision](DECISIONS.md#2026-11-17-transaction-size-is-a-dimension-small-transactions-first) |
+| Memory model | `stock` (`rss`, 512 MiB cache, memtable off); `budgets-m64` (448 MiB cache, 64 MiB memtable, a pool of 2 compaction jobs). Both are kept for the paper | `--memory-model rss\|budgets`, `--memtable-mib`, `--compaction-jobs` | no | both arms: ten views, both keys; eleven views, both keys (uuid keys at K = 10: `budgets-m64` only) | eleven views, uuid keys at K = 10 under `stock` | [arms](DECISIONS.md#2026-12-03-the-memory-arms-are-stock-and-budgets-the-memtables-steady-state-is-measured-first), [64 MiB](DECISIONS.md#2026-12-04-the-memtable-is-64-mib-the-matrix-runs-the-full-k--10-cross-first), [memory model](../../../docs/design/merged-index/decisions.md#2026-11-23-the-memtable-dimension-becomes-the-memory-model-rss-pressure-against-budgets) |
+| Order keys | `dbgen` (default), `uuid` | `prepare_inputs.py --order-keys`; images from `<out>/base` | yes | ten views, both; eleven views, both (uuid at K = 10: `budgets-m64` only) | eleven views, uuid at K = 10 under `stock` | [decision](DECISIONS.md#2026-11-19-order-keys-are-a-dimension-dbgen-sequence-uuid) |
+| Transaction size | K = 10, 100, 1,000; the TPC-H batch later | `prepare_inputs.py --transaction-rows`, one `--out` per K | no | all three K: ten views, both keys; eleven views, both keys (uuid at K = 10: `budgets-m64` only) | eleven views, uuid keys at K = 10 under `stock` | [decision](DECISIONS.md#2026-11-17-transaction-size-is-a-dimension-small-transactions-first) |
 | Workload | clustered, scattered | the refresh list (`clustered/`, `scattered/`) | no | clustered, version 36; scattered, [version 27](#earlier-results-no-newer-run-replaces) | scattered is left out of version 36 ([2026-12-22](DECISIONS.md#2026-12-22-the-version-36-pilots-clustered-customers-k--10-100-and-1000)) | [decision](DECISIONS.md#2026-11-17-clustered-rf1-draws-tpc-cs-nurand-in-sessions-only-eligible-customers-order) |
 | Device | SSD; hard disk as a probe | `--storage-path`, `--device-label` | no | SSD | the hard-disk probe, not decided | [decision](DECISIONS.md#2026-11-16-the-ssd-runs-the-campaign-the-hard-disk-only-a-pilot-probe) |
 | Repetitions | 1 (pilot), 3 (campaign) | `--runs` | no | 1 | `--runs 3`, not decided | — |
