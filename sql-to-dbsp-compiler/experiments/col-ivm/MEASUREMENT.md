@@ -24,12 +24,12 @@ This file says what is measured, which dimensions are decided and which are stil
 ## Current state
 
 - **All eleven views, prefetch off, are measured** ([results](#version-38-prefetch-off-the-clustered-pilots-eleven-views-2026-12-26)): twelve timed pilots, one repetition each. The code is version 38 with `--prefetch-window 0`; its images are named `images-v37`, because version 38 changes no stored byte.
-- **The prefetch window** (version 38, `--prefetch-window`, default 1; [batched-partner-reads.md](../../../docs/design/merged-index/batched-partner-reads.md)) is not measured with COL at SF 10. `MEASUREMENT_ARCHIVE.md`'s appendix lists what it changes.
+- **The prefetch window** (version 38, `--prefetch-window`, default 1; [batched-partner-reads.md](../../../docs/design/merged-index/batched-partner-reads.md)) is measured with COL at SF 10 for windows 0 and 4 only, window 4 with uuid keys at K = 1,000 ([results](#prefetch-window-4-uuid-keys-2026-12-27-in-progress)); K = 100 follows. `MEASUREMENT_ARCHIVE.md`'s appendix lists what it changes.
 - **Version 36 (ten views, `V3` to `V13`) is measured** ([results](#version-36-the-clustered-pilots-ten-views-2026-12-24)): twelve timed pilots and four `--diagnostics` reruns.
 
 ## Pending: Linux campaign
 
-1. **Eleven views:** the prefetch windows above 0 (which to run is the user's). They need the `images-v37` sets, which are built on the host that runs them.
+1. **Eleven views:** the prefetch windows not yet run (window 4: uuid keys at K = 100 is running; which others to run is the user's). They need the `images-v37` sets, which are built on the host that runs them.
 2. **Isolating one view's cost** (method decided 2026-12-14, not run): the full view set against the set without it ([how](#measuring-one-views-cost)). Which sets to run is the user's.
 3. **A COL narrowed to the measured views' columns** (not decided). COL's payloads carry the columns of all eleven COL queries ([decided 2026-12-03](../../../docs/design/merged-index/decisions.md#2026-12-03-col-owns-its-schema-the-union-of-its-eleven-queries-columns)). It would be a new measurement version with new images.
 4. **The campaign** (not decided): `--runs 3` per chosen arm. `summarize.py` pools the manifests.
@@ -90,7 +90,7 @@ What a newer run has not covered (scattered customers, smaller view sets) is und
 **Settings.** Those of [version 36](#version-36-the-clustered-pilots-ten-views-2026-12-24) (host, arms, cgroup of 1 GiB, 3 refresh pairs, one repetition), except:
 - **The views.** All eleven: `V21` joins the ten of version 36.
 - **Code.** Revision `9bfd2e24f`, a clean checkout, image sources digest `abf46c06ce8e…`. `verify.sh` passed at this revision on this host, with the transcripts of version 37.
-- **The prefetch window is 0,** so neither mode reads ahead, as at versions 36 and 37. It is not the default, which is 1. No window above 0 has been measured with COL here.
+- **The prefetch window is 0,** so neither mode reads ahead, as at versions 36 and 37. It is not the default, which is 1. [Window 4](#prefetch-window-4-uuid-keys-2026-12-27-in-progress) is reported separately.
 - **Names.** Tags `v38-pw0-t512-c512` and `v38-pw0-t512-c448-m64-budgets`; images `images-v37` (dbgen keys), native-A 121.5 GB and merged-index-A 55.3 GB, loaded in 6.4 h. The uuid pilots' tags start `v38-pw0-uuid-`, and their images are `images-v37-uuid`, native-A 121.8 GB and merged-index-A 55.5 GB, loaded in 6.1 h.
 
 ### Which mode wins each combination (eleven views)
@@ -202,6 +202,42 @@ All pilots below completed, qualified in both modes, and recorded no errors. Cel
 | uuid | 1,000 | stock | merged-index | critical × 5 | 873 (371 s) | 715 / 677 |
 | uuid | 1,000 | budgets-m64 | native | critical × 5 | 37 (68 s) | 727 / 697 |
 | uuid | 1,000 | budgets-m64 | merged-index | critical × 5 | 10 (81 s) | 687 / 662 |
+
+### Prefetch window 4, uuid keys (2026-12-27, in progress)
+
+The pilots above repeated with `--prefetch-window 4` on the same host, images and code (`9bfd2e24f`), tags `v38-pw4-uuid-…`; one repetition each. K = 1,000 is measured; K = 100 follows. In both modes a run's cursor then has up to 4 blocks per column outstanding while it visits keys known ahead of time ([batched-partner-reads.md](../../../docs/design/merged-index/batched-partner-reads.md)). All of them completed and qualified in both modes, and none reached `memory.max` in its window. dbgen keys, K = 10 and the default window of 1 are not measured.
+
+**Which mode wins at window 4:**
+
+| Keys | K | Arm | Total RF1 | Total RF2 | Verdict on the total | View RF1 / RF2 | Base RF1 / RF2 |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| uuid | 1,000 | stock | merged-index, 66% | merged-index, 64% | **merged-index** | merged-index 85% / merged-index 91% | native 40% / native 56% |
+| uuid | 1,000 | budgets-m64 | merged-index, 78% | merged-index, 76% | **merged-index** | merged-index 89% / merged-index 93% | merged-index 6% / native 23% |
+
+**Total latency at window 4** (ms, p50 / p95 / p99, refreshes 2 and later):
+
+| Keys | K | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index |
+| --- | ---: | --- | --- | --- | --- | --- |
+| uuid | 1,000 | stock | 1612.21 / 1931.83 / 2036.13 | 540.94 / 623.25 / 642.78 | 3796.41 / 4026.12 / 4138.75 | 1369.99 / 1508.84 / 1541.62 |
+| uuid | 1,000 | budgets-m64 | 1567.40 / 1949.63 / 2055.51 | 351.08 / 368.89 / 380.46 | 3925.63 / 4142.41 / 4247.36 | 958.64 / 1016.65 / 1035.18 |
+
+**The breakdown at window 4:**
+
+| Keys | K | Arm | RF1 native | RF1 merged-index | RF2 native | RF2 merged-index | base RF1 / RF2, native | base RF1 / RF2, merged-index |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- |
+| uuid | 1,000 | stock | 1408.86 / 1731.68 / 1836.52 | 204.53 / 219.55 / 230.61 | 3325.11 / 3514.88 / 3603.36 | 303.53 / 354.74 / 374.20 | 208.80 / 474.47 | 345.44 / 1070.62 |
+| uuid | 1,000 | budgets-m64 | 1339.24 / 1747.73 / 1821.38 | 142.25 / 153.45 / 158.79 | 3371.63 / 3595.29 / 3666.34 | 236.06 / 252.77 / 256.24 | 225.30 / 554.19 | 211.82 / 724.35 |
+
+**Change of the p50 from window 0 to window 4** (RF1 / RF2; negative is faster):
+
+| K | Arm | Total, native | Total, merged-index | View, native | View, merged-index | Base, native | Base, merged-index |
+| ---: | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | stock | −22% / −34% | −15% / −3% | −22% / −35% | −34% / −34% | −13% / −27% | −1% / +12% |
+| 1,000 | budgets-m64 | −16% / −30% | −27% / −33% | −18% / −32% | −41% / −42% | −5% / −10% | −13% / −29% |
+
+- **The merged index still has the lower total,** by 66 and 78% in RF1 and 64 and 76% in RF2 (stock and budgets-m64), against 69 and 74% and 76 and 74% at window 0. The lead is larger under budgets-m64 and smaller under stock.
+- **Window 4 lowers the total p50 in both modes:** native's by 16 to 34%, the merged index's by 3 to 33%. The view p50 falls more in the merged index (34 to 42%) than in native (18 to 35%) in every cell except RF2 under stock, where the two are within 1 point.
+- **The merged index's RF2 base under stock is the one part that got slower,** by 12%, which leaves its RF2 total only 3% lower than at window 0. The cause has not been looked into.
 
 ### Disk space with eleven views
 
