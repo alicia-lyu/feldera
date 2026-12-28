@@ -12,9 +12,11 @@
 \begin{tikzpicture}
   \begin{axis}[deck axis, width=0.86\linewidth, height=0.6\textheight,
       xmin=0, xmax=4500, ymin=0, ymax=1.02, restrict x to domain=0:4500,
-      xlabel={total per transaction (ms)}, ylabel={fraction of transactions},
+      xlabel={$x$: total per transaction (ms)},
+      ylabel={percentile\\{\scriptsize(\% of transactions finished within $x$ ms)}},
+      ylabel style={align=center},
       scaled x ticks=false, xticklabel style={/pgf/number format/1000 sep={\,}},
-      ytick={0,0.5,0.9,1}, yticklabels={0, 0.5, 0.9, 1}, clip=false,
+      ytick={0,0.5,0.9,1}, yticklabels={p0, p50, p90, p100}, clip=false,
       ymajorgrids, grid style={quiet!25}]
     \addplot[teal, line width=1.3pt] table[x=merged-index, y=fraction] {\stockcdf};
     \addplot[integrator, line width=1.3pt] table[x=native, y=fraction] {\stockcdf};
@@ -23,7 +25,7 @@
         {(\nativepfifty,0.5) (\nativepninety,0.9) (\nativepninetynine,0.99)};}%
     \cdfmarks
     \node[integrator, font=\scriptsize, anchor=west] at (axis cs:\nativepfifty,0.5)
-      {\,p50 \ms{\nativepfifty}};
+      {\,median \ms{\nativepfifty}};
     \node[integrator, font=\scriptsize, anchor=north west] at (axis cs:\nativepninety,0.9)
       {p90 \ms{\nativepninety}};
     \node[integrator, font=\scriptsize, anchor=south east] at (axis cs:\nativepninetynine,0.99)
