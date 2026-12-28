@@ -1,7 +1,7 @@
 % Part 1: disk space at version 37, dbgen keys (MEASUREMENT.md "Disk space with eleven views";
 % the merged-index split above the pipeline from the tarball's space-v37-mi.md). data/space.csv.
-% The state above other than W_s is plum, as native's operator traces are: both are DBSP
-% operator state.
+% Amber: the three stored pipeline outputs (V5/V7/V8's by l_suppkey, V8's by l_partkey, V21's).
+% Plum: the Part and Supplier traces above the boundary, DBSP operator state like native's traces.
 \pgfplotstableread[col sep=comma]{data/space.csv}\spacetable
 \begin{tikzpicture}
   \begin{axis}[
@@ -18,11 +18,12 @@
     \addplot[fill=quiet!15, draw=none] table[y expr=\coordindex, x=base]{\spacetable};
     \addplot[fill=quiet!35, draw=none] table[y expr=\coordindex, x=views]{\spacetable};
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex,
-      x expr=\thisrow{w_p}+\thisrow{w_21}+\thisrow{part_trace}+\thisrow{supplier_trace}]{\spacetable};
-    \addplot[fill=amber, draw=none] table[y expr=\coordindex, x=w_s]{\spacetable};
+      x expr=\thisrow{part_trace}+\thisrow{supplier_trace}]{\spacetable};
+    \addplot[fill=amber, draw=none] table[y expr=\coordindex,
+      x expr=\thisrow{w_s}+\thisrow{w_p}+\thisrow{w_21}]{\spacetable};
     \addplot[fill=teal, draw=none] table[y expr=\coordindex, x=merged_index]{\spacetable};
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex, x=operator_traces]{\spacetable};
-    \legend{base tables, materialized views, other state above, stored pipeline output by suppkey, MI\_C,
+    \legend{base tables, materialized views, other state above pipeline, stored pipeline outputs, MI\_C,
       native operator traces}
   \end{axis}
 \end{tikzpicture}
