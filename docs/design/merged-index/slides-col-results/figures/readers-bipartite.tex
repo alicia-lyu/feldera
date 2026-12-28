@@ -26,7 +26,7 @@
   \node[small label] at (0, -0.55) {shared};
   % The chain.
   \node[diagram stage, text width=24mm, font=\small] (chain) at (3.6, -2.5)
-    {chain\\$J = O \join C$, $W = L \join J$};
+    {chain\\$J = O \join C$, pipeline output $= L \join J$};
   \foreach \r in {cp, om, jp, lm} \draw[rjoin] (\r.east) -- (chain.west);
   \foreach \v in {v3, v10, v5, v7, v8, v18} \draw[rfeed] (chain.east) -- (\v.west);
   % Own readers, beside their views.
@@ -49,5 +49,5 @@
   \node[anchor=west, font=\scriptsize] (l1) at (-0.6, -6.6) {\tikz\draw[rjoin] (0,0) -- (5mm,0); join};
   \node[anchor=west, font=\scriptsize] (l2) at (1.4, -6.6) {\tikz\draw[rleft] (0,0) -- (5mm,0); left join};
   \node[anchor=west, font=\scriptsize] (l3) at (3.6, -6.6) {\tikz\draw[ragg] (0,0) -- (5mm,0); aggregate, distinct, join};
-  \node[anchor=west, font=\scriptsize] (l4) at (8.2, -6.6) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta W$, $\Delta J$};
+  \node[anchor=west, font=\scriptsize] (l4) at (8.2, -6.6) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta$pipeline output, $\Delta J$};
 \end{tikzpicture}

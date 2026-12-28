@@ -8,7 +8,7 @@
       minimum height=6mm, inner sep=2pt, font=\small}]
   % The trie pipeline.
   \node[op] (j) at (0, 0) {$J = O \join C$};
-  \node[op] (w) at (0, 1.25) {$W = L \join J$};
+  \node[op] (w) at (0, 1.25) {pipeline output $= L \join J$};
   \draw[circuit flow] (j) -- node[right, font=\small] {$\Delta J$} (w);
   \node[reader] (rj) at (-3.4, 0) {$C^{+}$, $O^{-}$};
   \node[reader] (rw) at (-3.4, 1.25) {$J^{+}$, $L^{-}$};
@@ -23,7 +23,7 @@
   \node[text=amber, font=\small, anchor=south west] at (-5.0, 2.07) {sort boundary};
 
   % Above the boundary: stock DBSP.
-  \node[op] (ws) at (0, 2.95) {$\Delta W$ re-indexed by \texttt{l\_suppkey}};
+  \node[op] (ws) at (0, 2.95) {$\Delta$ re-indexed by \texttt{l\_suppkey}};
   \draw[circuit flow] (w) -- (ws);
   \node[op] (js) at (0, 4.15) {$\join$ Supplier};
   \node[op] (jn) at (0, 5.25) {$\join$ Nation, Region};
@@ -32,7 +32,7 @@
   \node (out) at (0, 6.25) {$\Delta V_5$};
   \draw[circuit flow] (jn) -- (out);
 
-  \node[state] (sw) at (4.6, 2.95) {stored $W_s$};
+  \node[state] (sw) at (4.6, 2.95) {stored pipeline output};
   \node[state] (ss) at (4.6, 4.15) {Supplier trace};
   \node[state] (sn) at (4.6, 5.25) {integrals (25, 5 rows)};
   \draw[link, draw=integrator] (ws) -- (sw);

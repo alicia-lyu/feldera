@@ -11,7 +11,7 @@
       yticklabel style={font=\small},
       xmin=0, xmax=125, xlabel={GB on disk}, xlabel style={font=\small},
       ticklabel style={font=\small}, axis x line*=bottom, axis y line*=left,
-      legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=4,
+      legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=3,
         draw=none, column sep=4pt},
       reverse legend=false]
     % From the axis outward: what both modes keep, then what each mode adds.
@@ -22,7 +22,7 @@
     \addplot[fill=amber, draw=none] table[y expr=\coordindex, x=w_s]{\spacetable};
     \addplot[fill=teal, draw=none] table[y expr=\coordindex, x=merged_index]{\spacetable};
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex, x=operator_traces]{\spacetable};
-    \legend{base tables, materialized views, other state above, stored $W_s$, MI\_C,
+    \legend{base tables, materialized views, other state above, stored pipeline output by suppkey, MI\_C,
       native operator traces}
   \end{axis}
 \end{tikzpicture}

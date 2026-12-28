@@ -3,7 +3,7 @@
 \pgfplotstableread[col sep=comma]{data/heatmap.csv}\heatmap
 \pgfplotsset{
   colormap={reduction}{color(0)=(white) color(1)=(teal!60)},
-  heat/.style={deck axis, axis lines=box, width=56mm, height=56mm, enlargelimits=false,
+  heat/.style={deck axis, axis lines=box, width=52mm, height=48mm, enlargelimits=false,
     point meta min=0, point meta max=100, colormap name=reduction,
     xtick={0,1,2}, xticklabels={10,100,1\,000}, xlabel={$K$},
     ytick={0,1,2,3}, tick style={draw=none},

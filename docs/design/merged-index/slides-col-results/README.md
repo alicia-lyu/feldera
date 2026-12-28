@@ -44,6 +44,8 @@ Every plot reads a CSV in `data/`; no plotted number is typed into a figure.
 - The user's own edits to the deck are authoritative.
 - Keep slide text minimal: a title, one figure or table, and at most three short lines. Sources and qualifications go in `\source{...}`, which shows only in the notes PDF.
 - No overlays. A new slide changes the page count in `build.sh`.
+- **Visible term notes.** A slide that shows dbgen, uuid, K, MI, stock or budgets defines them under its caption with `\termnotes{...}` and the `\nkeys`, `\ndbgen`, `\nuuid`, `\nK`, `\nMI`, `\nstock` and `\nbudgets` macros in `main.tex`'s preamble (user, 2026-12-28). These notes are on the slide, not in the speaker notes. K counts changed rows (an order and its line items), not orders.
+- **Words, not symbols.** Say "pipeline output", not `W`, and "TXN latency" for the per-transaction total.
 - A "built" tag (`\built{...}`) marks a piece the user implemented.
 - Terms follow the root `CLAUDE.md`. Report totals first; every figure must come from a measured artifact or a test.
 

@@ -11,9 +11,9 @@
   \grouplabel{0.5}{dbgen}\grouplabel{3}{uuid}}
 \begin{tikzpicture}
   \begin{groupplot}[group style={group size=3 by 1, horizontal sep=12mm},
-      pct panel, width=46mm, height=0.6\textheight, xmin=-0.6, xmax=4.1,
+      pct panel, width=46mm, height=0.5\textheight, xmin=-0.6, xmax=4.1,
       xtick={0,1,2.5,3.5}, xticklabels={native, MI, native, MI}]
-    \nextgroupplot[title={$K = 10$}, ylabel={total per transaction (ms)}]
+    \nextgroupplot[title={$K = 10$}, ylabel={TXN latency (ms)}]
       \headlinepanel{0}
     \nextgroupplot[title={$K = 100$}]
       \headlinepanel{1}

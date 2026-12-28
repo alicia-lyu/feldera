@@ -53,6 +53,15 @@
 }
 \input{figures/plots.tex}
 % Sources appear only in the notes rendering; the \vfill keeps slide layout.
+% Visible notes under a slide's caption, for the terms it shows (user, 2026-12-28).
+\newcommand{\termnotes}[1]{\par\smallskip{\scriptsize\color{quiet}\raggedright #1\par}}
+\newcommand{\nkeys}{Order keys: dbgen = TPC-H generator orderkeys (clustered); uuid = random orderkeys (scattered).}
+\newcommand{\ndbgen}{dbgen: TPC-H generator orderkeys (clustered).}
+\newcommand{\nuuid}{uuid: random orderkeys (scattered).}
+\newcommand{\nK}{$K$: changed rows (orders and line items) per TXN.}
+\newcommand{\nstock}{stock: Feldera as shipped; a 512 MiB cache, and memory pressure decides what stays in RAM.}
+\newcommand{\nbudgets}{budgets: a 448 MiB read cache + a 64 MiB write buffer; everything else is on disk.}
+\newcommand{\nMI}{MI: merged index (MI\_C: Customer > Orders > Lineitem).}
 \newcommand{\source}[1]{\par\vfill\note{\par\raggedright\textbf{Source:} #1\par}}
 \newcommand{\srcpaper}[1]{\textcolor{srcpaper}{#1}}
 \newcommand{\srccode}[1]{\textcolor{srccode}{#1}}
@@ -93,7 +102,7 @@
   \built{trie pipeline, 2026-12-09}
   \vfill\centering\resizebox{!}{0.72\textheight}{\input{figures/v5-boundary.tex}}\par\vfill
   \source{\srcproject{pipeline-boundary.md; decisions.md, 2026-12-09: views beyond the trie split at a sort boundary; col-ivm/CIRCUIT.md, V5, reconstructed.}
-    \srccode{TRIE\_PIPELINE\_REGION, STORED\_W\_REGION, Stream::shared\_pipeline\_output.} The stored $W$ is needed because Supplier can change; Nation and Region are assumed unchanging, so they keep only their integrals. Native runs the optimizer's bushy plan, with both inputs of every join traced.}
+    \srccode{TRIE\_PIPELINE\_REGION, STORED\_W\_REGION, Stream::shared\_pipeline\_output.} The stored pipeline output is needed because Supplier can change; Nation and Region are assumed unchanging, so they keep only their integrals. Native runs the optimizer's bushy plan, with both inputs of every join traced.}
 \end{frame}
 
 % 3
@@ -102,15 +111,15 @@
   \begin{tabular}{@{}llll@{}}
     \toprule Structure & Where & Views & GB\\\midrule
     \textcolor{teal}{MI\_C} & trie & all eleven & 6.78\\
-    stored $W_s$ (by \texttt{l\_suppkey}) & above & $V_5$, $V_7$, $V_8$ & 7.04\\
-    stored $W_p$ (by \texttt{l\_partkey}) & above & $V_8$ & 1.87\\
-    stored $W_{21}$ (by \texttt{l\_suppkey}) & above & $V_{21}$ & 0.04\\
+    stored pipeline output by \texttt{l\_suppkey} & above & $V_5$, $V_7$, $V_8$ & 7.04\\
+    stored pipeline output by \texttt{l\_partkey} & above & $V_8$ & 1.87\\
+    $V_{21}$'s stored pipeline output & above & $V_{21}$ & 0.04\\
     Supplier, Part traces & above & $V_5$ $V_7$ $V_8$ $V_{21}$; $V_8$ & 0.14\\
     Nation, Region integrals & above & $V_{10}$ $V_5$ $V_7$ $V_8$ $V_{21}$ & 25, 5 rows\\\bottomrule
   \end{tabular}\par\vfill
   \raggedright\normalsize $V_3$, $V_{12}$, $V_4$, $V_{18}$, $V_{22}$, $V_{13}$: nothing beyond MI\_C. The readers supply their state.
   \source{\srcproject{col-ivm/expected\_traces.json, reconstructed state\_above\_region; CIRCUIT.md (V4, V18, V22: the aggregate's state is the readers).}
-    GB: version 37 images, dbgen keys, image\_space.py (r5-raw-2026-12-26, logs/analysis/space-v37-mi.md). Traces matched to roles by row count: $W_p$ has $V_8$'s 18,227,506 rows, $W_{21}$ $V_{21}$'s 990,572; Supplier 100,000, Part 2,000,000. The integrals are delay-operator files, not run files.}
+    GB: version 37 images, dbgen keys, image\_space.py (r5-raw-2026-12-26, logs/analysis/space-v37-mi.md). Traces matched to roles by row count: the output by l\_partkey has $V_8$'s 18,227,506 rows, $V_{21}$'s output $V_{21}$'s 990,572; Supplier 100,000, Part 2,000,000. The integrals are delay-operator files, not run files.}
 \end{frame}
 
 % 4
@@ -120,10 +129,10 @@
     \toprule \srcpaper{Paper} & Implementation\\\midrule
     Index entries: a key and a pointer, 0.20 per base row, with MI\_C as the tables' storage &
       MI\_C beside the base tables, payloads of eleven queries' columns: 6.78 GB\\[4pt]
-    ``Stores no derived data'' & three stored $W$ above the boundary: 8.95 GB\\[4pt]
+    ``Stores no derived data'' & three stored pipeline outputs above the boundary: 8.95 GB\\[4pt]
     No table outside the trie & Supplier and Part traces, Nation and Region integrals\\\bottomrule
   \end{tabular}\par\vfill
-  \raggedright\normalsize The paper needs a sentence on the stored $W$.
+  \raggedright\normalsize The paper needs a sentence on the stored pipeline output.
   \source{\srcpaper{merged-indexes-ivm, sections/maintenance.tex (``M-IVM stores 0.20 index entries per base row beyond the base tables \ldots\ each holds a key and a pointer''); scope\_def.tex (``stores no derived data''); introduction.tex (``space comparable to indexes over base tables'').}
     \srcproject{decisions.md, 2026-12-03: COL's payloads are the union of its eleven queries' columns; 2026-12-15: the stored W is an explicit named trace.}}
 \end{frame}
@@ -218,20 +227,23 @@ collect(views):
 \begin{frame}{Total latency: the gap widens with $K$}
   \vfill\centering\input{figures/headline.tex}\par\vfill
   \raggedright\small Budgets; RF1 and RF2 pooled. Merged index lower by 27--57\% (dbgen), 52--74\% (uuid).
+  \termnotes{\nkeys{} \nK{} \nbudgets{} \nMI}
   \source{data/headline.csv from data/extract\_latency.py over r5-raw-2026-12-26 (version 38, prefetch window 0). Each bar: solid to p50, lighter to p90, lightest to p99, of one distribution (the segments are differences of percentiles, not added costs); MI = merged index. Total = base\_ms + ivm\_ms per transaction, index upkeep included. Pooled: all transactions of refreshes 2--6, 30,145 at $K = 10$ and 377 at $K = 1\,000$; RF2's longer transactions set the tail. Per-RF figures equal MEASUREMENT.md's (test\_extract\_latency.py). One repetition per cell; clustered customers.}
 \end{frame}
 
 % 12
 \begin{frame}{Under budgets, both modes' tails stay short}
-  \vfill\centering\cdfplot{data/budgets_cdf.csv}{110}{25,0.75}{east}\par\vfill
+  \vfill\centering\cdfplot{data/budgets_cdf.csv}{110}{25,0.72}{east}\par\vfill
   \raggedright\small Budgets, dbgen, $K = 10$. p99 within 1.5$\times$ the median in both modes.
+  \termnotes{\ndbgen{} \nK{} \nbudgets}
   \source{data/budgets\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). The next slide is the same cell under stock, on its own x axis. Under budgets every cell's p99 is within 1.7$\times$ its p50 in both modes.}
 \end{frame}
 
 % 13
 \begin{frame}{Short of memory, native's p99 is 34$\times$ its p50}
-  \vfill\centering\cdfplot{data/stock_cdf.csv}{4500}{80,0.2}{west}\par\vfill
+  \vfill\centering\cdfplot{data/stock_cdf.csv}{4500}{250,0.2}{west}\par\vfill
   \raggedright\small Stock, dbgen, $K = 10$. Native reached \texttt{memory.max} 6.9 million times; no run was killed.
+  \termnotes{\ndbgen{} \nK{} \nstock}
   \source{data/stock\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). The previous slide is the same cell under budgets. \srcproject{MEASUREMENT.md, Version 38: native ran short of memory at K = 10 under stock; a rerun at a larger limit has not been made.}}
 \end{frame}
 
@@ -239,6 +251,7 @@ collect(views):
 \begin{frame}{Reduction of the total, every cell}
   \vfill\centering\input{figures/heatmap.tex}\par\vfill
   \raggedright\small Merged index's reduction of native's pooled total: 27--77\% at p50, 29--98\% at p99.
+  \termnotes{\nkeys{} \nK{} \nstock{} \nbudgets}
   \source{data/heatmap.csv: (native $-$ merged) / native, pooled RF1 and RF2, version 38, prefetch window 0. dbgen stock $K = 10$: native ran short of memory (slide 13).}
 \end{frame}
 
@@ -246,6 +259,7 @@ collect(views):
 \begin{frame}{Fewer device reads: 733 against 333 per transaction}
   \vfill\centering\input{figures/mechanism.tex}\par\vfill
   \raggedright\small dbgen, $K = 100$, budgets. Compactions in the window: 35 against 9.
+  \termnotes{\ndbgen{} \nK{} \nbudgets}
   \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads (ReadThread in crates/dbsp/src/storage/attribution.rs): worker (foreground), merger (background), and other, any further thread: here the Q3 driver's, where the scan session runs, so its merged\_index reads are the MI\_C scan; native's driver reads are the base side's. The merged index's partner-trace reads are the traces above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
 \end{frame}
 
@@ -253,6 +267,7 @@ collect(views):
 \begin{frame}{Prefetch window 4: both modes gain}
   \vfill\centering\input{figures/prefetch.tex}\par\vfill
   \raggedright\small uuid keys. Native 12--34\% faster, merged index 3--33\%; its lead stays 62--78\%.
+  \termnotes{\nuuid{} \nK{} \nstock{} \nbudgets}
   \source{data/prefetch.csv from MEASUREMENT.md, Prefetch window 4, uuid keys (per RF: the window 4 runs are not in the tarball). Read-ahead: a cursor has up to $N$ blocks per run and column outstanding for keys known ahead of time (batched-partner-reads.md). Bars: solid to p50, lighter to p95, lightest to p99 (the tables give no p90); the window is under each bar. \srcproject{q14-ivm-baseline/MI\_P-AGAINST-COL.md: COL's lead does not depend on the window, MI\_P's does; at window 1, native's requests come too late (its cursor overtook 43\% of them).}}
 \end{frame}
 
@@ -260,6 +275,7 @@ collect(views):
 \begin{frame}{The eleventh view: native pays more}
   \vfill\centering\input{figures/views-10-11.tex}\par\vfill
   \raggedright\small Adding $V_{21}$: native's p50 +26 to +46\%, the merged index's $-$3 to +37\%.
+  \termnotes{\nkeys{} \nK}
   \source{data/views\_10\_11.csv: version 36 (ten views) against version 38 (eleven), budgets, pooled; bars to p50, p90 and p99. Different code and images; one repetition each. MEASUREMENT.md records an unexplained shift of the merged index's base under stock between the two.}
 \end{frame}
 
@@ -267,7 +283,7 @@ collect(views):
 \begin{frame}{Summary}
   \vfill
   \begin{itemize}
-    \item State that maintains the views: 80\% smaller; the stored $W$ is most of what is left.
+    \item State that maintains the views: 80\% smaller; the stored pipeline output is most of what is left.
     \item One scan per transaction serves eleven views; four readers are shared.
     \item Total latency lower in all 12 cells, at p50 and p99.
     \item Next: one view's cost, the default window, \texttt{--runs 3}.

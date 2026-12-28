@@ -15,9 +15,9 @@
   \grouplabel{1.5}{budgets}\grouplabel{6.5}{stock}}
 \begin{tikzpicture}
   \begin{groupplot}[group style={group size=4 by 1, horizontal sep=9mm},
-      pct panel, width=40mm, height=0.56\textheight, xmin=-0.6, xmax=8.6,
+      pct panel, width=40mm, height=0.5\textheight, xmin=-0.6, xmax=8.6,
       xtick={0,1,2,3,5,6,7,8}, xticklabels={0,4,0,4,0,4,0,4}]
-    \nextgroupplot[title={$K=100$, RF1}, ylabel={total per transaction (ms)}]
+    \nextgroupplot[title={$K=100$, RF1}, ylabel={TXN latency (ms)}]
       \prefetchpanel{0}{0}
     \nextgroupplot[title={$K=100$, RF2}]
       \prefetchpanel{0}{1}
