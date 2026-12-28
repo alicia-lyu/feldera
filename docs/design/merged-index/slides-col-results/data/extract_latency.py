@@ -15,8 +15,8 @@ Written to --out (default: this file's directory):
 - `latency.csv`: one row per cell, mode, scope (`rf1`, `rf2`, `pooled` = RF1 and RF2 together)
   and part (`total`, `ivm`, `base`), with n, p50, p90, p95, p99 and max.
 - `headline.csv`: version 38, `budgets`, pooled total p50, p90 and p99; one row per K.
-- `stock_cdf.csv`: the distribution of STOCK_TAIL_CELL's pooled totals, one row per
-  permille (0.001 to 1.000, the last being the max), one column per mode.
+- `stock_cdf.csv`, `budgets_cdf.csv`: the distribution of each CDF_CELLS cell's pooled totals,
+  one row per permille (0.001 to 1.000, the last being the max), one column per mode.
 - `heatmap.csv`: version 38, the merged index's reduction of the pooled total p50 and p99, all
   twelve cells.
 - `reads.csv`: version 38, device read operations per transaction by thread and read owner,
@@ -156,8 +156,10 @@ def headline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return headline
 
 
-# Slide 12's cell: short of memory, where native's tail is long.
-STOCK_TAIL_CELL = Cell(version=38, keys="dbgen", k=10, arm="stock")
+# The CDF slides' cells, by output file: dbgen keys at K = 10 under each memory arm. Under stock
+# native runs short of memory and its tail is long; under budgets neither mode's is.
+CDF_CELLS = {"stock_cdf.csv": Cell(version=38, keys="dbgen", k=10, arm="stock"),
+             "budgets_cdf.csv": Cell(version=38, keys="dbgen", k=10, arm="budgets")}
 PERMILLE = 1000
 
 
@@ -166,9 +168,9 @@ def nearest_rank_permille(sorted_values: list[float], permille: int) -> float:
     return sorted_values[max(-(-len(sorted_values) * permille // PERMILLE) - 1, 0)]
 
 
-def stock_cdf_rows(runs: dict[tuple[Cell, str], dict[str, Any]]) -> list[dict[str, Any]]:
-    """STOCK_TAIL_CELL's pooled totals as a CDF: each mode's value at every permille."""
-    ordered = {mode: sorted(transaction_values(counted_refreshes(runs[STOCK_TAIL_CELL, mode]))["total"])
+def cdf_rows(runs: dict[tuple[Cell, str], dict[str, Any]], cell: Cell) -> list[dict[str, Any]]:
+    """A cell's pooled totals as a CDF: each mode's value at every permille."""
+    ordered = {mode: sorted(transaction_values(counted_refreshes(runs[cell, mode]))["total"])
                for mode in MODES}
     return [{"fraction": permille / PERMILLE,
              **{mode: nearest_rank_permille(values, permille) for mode, values in ordered.items()}}
@@ -328,7 +330,8 @@ def main(argv: list[str]) -> int:
     rows = latency_rows(runs)
     write_csv(args.out / "latency.csv", rows)
     write_csv(args.out / "headline.csv", headline_rows(rows))
-    write_csv(args.out / "stock_cdf.csv", stock_cdf_rows(runs))
+    for name, cell in CDF_CELLS.items():
+        write_csv(args.out / name, cdf_rows(runs, cell))
     write_csv(args.out / "heatmap.csv", heatmap_rows(rows))
     reads = read_rows(runs)
     write_csv(args.out / "reads.csv", reads)

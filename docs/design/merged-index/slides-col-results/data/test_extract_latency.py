@@ -47,16 +47,20 @@ class LatencyMatchesMeasurement(unittest.TestCase):
                 rf2 = index[version, keys, k, arm, mode, "rf2", part]
                 self.assertEqual(n, rf1 + rf2)
 
-    def test_the_stock_cdf_passes_through_the_cells_percentiles(self) -> None:
-        """stock_cdf.csv at 0.50, 0.90 and 0.99 is latency.csv's pooled row for the cell, its last
+    def test_each_cdf_passes_through_its_cells_percentiles(self) -> None:
+        """Each CDF file at 0.50, 0.90 and 0.99 is latency.csv's pooled row for its cell, its last
         row is the max, and each mode's curve never falls."""
-        cell = extract_latency.STOCK_TAIL_CELL
+        for name, cell in extract_latency.CDF_CELLS.items():
+            with self.subTest(name):
+                self.check_cdf(name, cell)
+
+    def check_cdf(self, name: str, cell: extract_latency.Cell) -> None:
         with (HERE / "latency.csv").open() as handle:
             pooled = {r["mode"]: r for r in csv.DictReader(handle)
                       if (int(r["version"]), r["keys"], int(r["k"]), r["arm"]) ==
                       (cell.version, cell.keys, cell.k, cell.arm)
                       and r["scope"] == "pooled" and r["part"] == "total"}
-        with (HERE / "stock_cdf.csv").open() as handle:
+        with (HERE / name).open() as handle:
             curve = list(csv.DictReader(handle))
         self.assertEqual(len(curve), extract_latency.PERMILLE)
         by_fraction = {r["fraction"]: r for r in curve}

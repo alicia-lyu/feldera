@@ -18,7 +18,7 @@ for name in ("col-results", "col-results-notes"):
     if "Overfull" in log:
         raise SystemExit(f"Overflow in build/{name}.log")
     pages = re.search(r"Output written on .*?\((\d+) pages", log, re.DOTALL)
-    if pages is None or int(pages.group(1)) != 19:
-        raise SystemExit(f"Expected 19 rendered pages in {name}")
-print("Both PDFs: 19 rendered pages, no TeX overflow")
+    if pages is None or int(pages.group(1)) != 20:
+        raise SystemExit(f"Expected 20 rendered pages in {name}")
+print("Both PDFs: 20 rendered pages, no TeX overflow")
 PYTHON
