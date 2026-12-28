@@ -1,5 +1,7 @@
 % Part 1: disk space at version 37, dbgen keys (MEASUREMENT.md "Disk space with eleven views";
 % the merged-index split above the pipeline from the tarball's space-v37-mi.md). data/space.csv.
+% The state above other than W_s is plum, as native's operator traces are: both are DBSP
+% operator state; a white edge separates it from its neighbors.
 \pgfplotstableread[col sep=comma]{data/space.csv}\spacetable
 \begin{tikzpicture}
   \begin{axis}[
@@ -15,7 +17,7 @@
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex, x=operator_traces]{\spacetable};
     \addplot[fill=teal, draw=none] table[y expr=\coordindex, x=merged_index]{\spacetable};
     \addplot[fill=amber, draw=none] table[y expr=\coordindex, x=w_s]{\spacetable};
-    \addplot[fill=amber!55, draw=none] table[y expr=\coordindex,
+    \addplot[fill=integrator, draw=white, line width=0.8pt] table[y expr=\coordindex,
       x expr=\thisrow{w_p}+\thisrow{w_21}+\thisrow{part_trace}+\thisrow{supplier_trace}]{\spacetable};
     \addplot[fill=quiet!35, draw=none] table[y expr=\coordindex, x=views]{\spacetable};
     \addplot[fill=quiet!15, draw=none] table[y expr=\coordindex, x=base]{\spacetable};

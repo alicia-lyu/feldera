@@ -1,0 +1,36 @@
+% Part 4: the distribution of the pooled total, stock, dbgen keys, K = 10 (version 38): the
+% fraction of transactions at or below each total. data/stock_cdf.csv, one row per permille
+% (rows 499, 899, 989 and 999, counted from 0, are p50, p90, p99 and the max). The x axis stops
+% short of native's max, which is printed instead.
+\pgfplotstableread[col sep=comma]{data/stock_cdf.csv}\stockcdf
+\newcommand{\cdfvalue}[3]{% #1: row; #2: column; #3: macro to define
+  \pgfplotstablegetelem{#1}{#2}\of{\stockcdf}\let#3\pgfplotsretval}
+\cdfvalue{499}{native}\nativepfifty \cdfvalue{899}{native}\nativepninety
+\cdfvalue{989}{native}\nativepninetynine \cdfvalue{999}{native}\nativemax
+\cdfvalue{989}{merged-index}\mipninetynine \cdfvalue{999}{merged-index}\mimax
+\newcommand{\ms}[1]{\pgfmathprintnumber[fixed, precision=0, 1000 sep={\,}]{#1}\,ms}
+\begin{tikzpicture}
+  \begin{axis}[deck axis, width=0.86\linewidth, height=0.6\textheight,
+      xmin=0, xmax=4500, ymin=0, ymax=1.02, restrict x to domain=0:4500,
+      xlabel={total per transaction (ms)}, ylabel={fraction of transactions},
+      scaled x ticks=false, xticklabel style={/pgf/number format/1000 sep={\,}},
+      ytick={0,0.5,0.9,1}, yticklabels={0, 0.5, 0.9, 1}, clip=false,
+      ymajorgrids, grid style={quiet!25}]
+    \addplot[teal, line width=1.3pt] table[x=merged-index, y=fraction] {\stockcdf};
+    \addplot[integrator, line width=1.3pt] table[x=native, y=fraction] {\stockcdf};
+    \edef\cdfmarks{%
+      \noexpand\addplot[only marks, mark=*, mark size=1.8pt, integrator] coordinates
+        {(\nativepfifty,0.5) (\nativepninety,0.9) (\nativepninetynine,0.99)};}%
+    \cdfmarks
+    \node[integrator, font=\scriptsize, anchor=west] at (axis cs:\nativepfifty,0.5)
+      {\,p50 \ms{\nativepfifty}};
+    \node[integrator, font=\scriptsize, anchor=north west] at (axis cs:\nativepninety,0.9)
+      {p90 \ms{\nativepninety}};
+    \node[integrator, font=\scriptsize, anchor=south east] at (axis cs:\nativepninetynine,0.99)
+      {native p99 \ms{\nativepninetynine}};
+    \node[teal, font=\scriptsize, anchor=west, align=left] at (axis cs:\mipninetynine,0.2)
+      {merged index\\p99 \ms{\mipninetynine}};
+    \node[font=\scriptsize, anchor=north east, align=right, text=ink] at (axis cs:4500,0.86)
+      {max: native \ms{\nativemax},\\merged index \ms{\mimax}};
+  \end{axis}
+\end{tikzpicture}

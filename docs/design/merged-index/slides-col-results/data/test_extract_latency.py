@@ -47,6 +47,33 @@ class LatencyMatchesMeasurement(unittest.TestCase):
                 rf2 = index[version, keys, k, arm, mode, "rf2", part]
                 self.assertEqual(n, rf1 + rf2)
 
+    def test_the_stock_cdf_passes_through_the_cells_percentiles(self) -> None:
+        """stock_cdf.csv at 0.50, 0.90 and 0.99 is latency.csv's pooled row for the cell, its last
+        row is the max, and each mode's curve never falls."""
+        cell = extract_latency.STOCK_TAIL_CELL
+        with (HERE / "latency.csv").open() as handle:
+            pooled = {r["mode"]: r for r in csv.DictReader(handle)
+                      if (int(r["version"]), r["keys"], int(r["k"]), r["arm"]) ==
+                      (cell.version, cell.keys, cell.k, cell.arm)
+                      and r["scope"] == "pooled" and r["part"] == "total"}
+        with (HERE / "stock_cdf.csv").open() as handle:
+            curve = list(csv.DictReader(handle))
+        self.assertEqual(len(curve), extract_latency.PERMILLE)
+        by_fraction = {r["fraction"]: r for r in curve}
+        for mode in extract_latency.MODES:
+            for fraction, name in (("0.5000", "p50"), ("0.9000", "p90"), ("0.9900", "p99"),
+                                   ("1.0000", "max")):
+                self.assertEqual(by_fraction[fraction][mode], pooled[mode][name],
+                                 msg=f"{mode} {name}")
+            values = [float(r[mode]) for r in curve]
+            self.assertEqual(values, sorted(values), msg=mode)
+
+    def test_the_permille_rank_agrees_with_the_percent_rank(self) -> None:
+        values = sorted([5.0, 1.0, 9.0, 3.0, 7.0, 2.0, 8.0])
+        for percent in (1, 50, 90, 99, 100):
+            self.assertEqual(extract_latency.nearest_rank_permille(values, percent * 10),
+                             extract_latency.nearest_rank(values, percent))
+
     def test_space_csv_agrees_with_the_disk_table(self) -> None:
         """space.csv's merged-index traces above the pipeline sum to MEASUREMENT.md's 9.09 GB
         (version 37, dbgen keys); the other parts are that table's own figures."""

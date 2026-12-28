@@ -1,24 +1,27 @@
-% Part 4: pooled total p50 at ten views (version 36) and eleven (version 38), budgets.
-% data/views_10_11.csv rows: keys (dbgen, uuid), K (10, 100, 1000), mode (native, merged-index).
+% Part 4: pooled total at ten views (version 36) and eleven (version 38), budgets, one panel per
+% K. data/views_10_11.csv rows: keys (dbgen, uuid), K (10, 100, 1000), mode (native,
+% merged-index).
 \pgfplotstableread[col sep=comma]{data/views_10_11.csv}\viewsgrowth
-\newcommand{\viewspanel}[1]{% #1: first row of the key kind
-  \foreach \k/\kstyle [count=\i from 0] in {10/densely dotted, 100/densely dashed, 1000/solid} {
-    \foreach \modestyle [count=\m from 0] in {native, mi} {
-      \pgfmathtruncatemacro{\row}{#1 + 2*\i + \m}
-      \slopeline{\viewsgrowth}{\row}{10}{11}{ten_p50}{eleven_p50}{\modestyle, \kstyle, mark options={solid}}
+\newcommand{\viewspanel}[1]{% #1: the K's index, 0 to 2
+  \foreach \keys [count=\g from 0] in {dbgen, uuid} {
+    \foreach \color/\m/\slot in {integrator/0/0, teal/1/2} {
+      \pgfmathtruncatemacro{\row}{6*\g + 2*#1 + \m}
+      \pgfmathsetmacro{\xten}{5*\g + \slot}
+      \pgfmathsetmacro{\xeleven}{5*\g + \slot + 1}
+      \pctbarrow{\viewsgrowth}{\row}{\xten}{ten_p50}{ten_p90}{ten_p99}{\color}
+      \pctbarrow{\viewsgrowth}{\row}{\xeleven}{eleven_p50}{eleven_p90}{eleven_p99}{\color}
     }
-  }}
+  }
+  \grouplabel{1.5}{dbgen}\grouplabel{6.5}{uuid}}
 \begin{tikzpicture}
-  \begin{groupplot}[group style={group size=2 by 1, horizontal sep=14mm},
-      deck axis, width=50mm, height=0.62\textheight, ymode=log, ymin=20, ymax=8000,
-      xmin=9.6, xmax=11.4, xtick={10,11}, xticklabels={ten, eleven}, xlabel={views},
-      title style={font=\small}]
-    \nextgroupplot[title={dbgen}, ylabel={total latency p50 (ms)}]
+  \begin{groupplot}[group style={group size=3 by 1, horizontal sep=11mm},
+      pct panel, width=48mm, height=0.58\textheight, xmin=-0.6, xmax=8.6,
+      xtick={0,1,2,3,5,6,7,8}, xticklabels={10,11,10,11,10,11,10,11}]
+    \nextgroupplot[title={$K = 10$}, ylabel={total per transaction (ms)}]
       \viewspanel{0}
-    \nextgroupplot[title={uuid}, legend style={at={(1.05,0.5)}, anchor=west},
-        legend cell align=left]
-      \viewspanel{6}
-      \legend{native $K=10$, merged index $K=10$, native $K=100$, merged index $K=100$,
-        native $K=1\,000$, merged index $K=1\,000$}
+    \nextgroupplot[title={$K = 100$}]
+      \viewspanel{1}
+    \nextgroupplot[title={$K = 1\,000$}]
+      \viewspanel{2}
   \end{groupplot}
-\end{tikzpicture}
+\end{tikzpicture}\par\smallskip{\scriptsize Views under each bar.}\quad\pctkey{p90}

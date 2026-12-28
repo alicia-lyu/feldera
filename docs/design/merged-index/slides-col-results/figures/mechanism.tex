@@ -1,19 +1,44 @@
 % Part 4: device read operations per transaction by thread and read owner, dbgen keys,
-% K = 100, budgets, refreshes 2-6 pooled. data/mechanism.csv (run_counts.device_reads).
+% K = 100, budgets, refreshes 2-6 pooled. data/mechanism.csv (run_counts.device_reads). The
+% "other" thread (ReadThread::Other) is any thread that is neither the worker nor a merger: here
+% the Q3 driver's, where the merged index's scan session runs. Segments are named beside the
+% bars, so there is no legend: native's four on its left, MI_C's (zero in native) on the right.
 \pgfplotstableread[col sep=comma]{data/mechanism.csv}\mechanism
-\begin{tikzpicture}
-  \begin{axis}[deck axis, ybar stacked, bar width=16mm, height=0.66\textheight,
-      width=0.62\linewidth, ymin=0, ymax=800, enlarge x limits=0.5,
-      xtick=data, xticklabels={native, merged index},
-      ylabel={device reads per transaction},
-      legend style={at={(1.03,0.5)}, anchor=west}, legend cell align=left,
-      reverse legend]
-    \addplot[fill=integrator, draw=none] table[x expr=\coordindex, y=worker_partner] {\mechanism};
-    \addplot[fill=integrator!45, draw=none] table[x expr=\coordindex, y=worker_state] {\mechanism};
-    \addplot[fill=quiet!55, draw=none] table[x expr=\coordindex, y=merger] {\mechanism};
-    \addplot[fill=teal, draw=none] table[x expr=\coordindex, y=index] {\mechanism};
-    \addplot[fill=quiet!20, draw=none] table[x expr=\coordindex, y=other_state] {\mechanism};
-    \legend{worker: join partner traces, worker: other operator state,
-      merger: compaction, driver and upkeep: MI\_C, driver and upkeep: other}
+\pgfplotstablegetelem{0}{worker_partner}\of{\mechanism}\let\nwp\pgfplotsretval
+\pgfplotstablegetelem{0}{worker_state}\of{\mechanism}\let\nws\pgfplotsretval
+\pgfplotstablegetelem{0}{merger}\of{\mechanism}\let\nmg\pgfplotsretval
+\pgfplotstablegetelem{0}{other_state}\of{\mechanism}\let\nos\pgfplotsretval
+\pgfplotstablegetelem{1}{worker_partner}\of{\mechanism}\let\mwp\pgfplotsretval
+\pgfplotstablegetelem{1}{worker_state}\of{\mechanism}\let\mws\pgfplotsretval
+\pgfplotstablegetelem{1}{merger}\of{\mechanism}\let\mmg\pgfplotsretval
+\pgfplotstablegetelem{1}{index}\of{\mechanism}\let\mix\pgfplotsretval
+\pgfplotstablegetelem{1}{other_state}\of{\mechanism}\let\mos\pgfplotsretval
+% The bars' totals, printed above them.
+\pgfmathsetmacro{\ntotal}{\nwp+\nws+\nmg+\nos}
+\pgfmathsetmacro{\mtotal}{\mwp+\mws+\mmg+\mix+\mos}
+% Label heights: each segment's middle (set outside the axis, which replays its nodes later).
+\pgfmathsetmacro{\yA}{\nwp/2}
+\pgfmathsetmacro{\yB}{\nwp+\nws/2}
+\pgfmathsetmacro{\yC}{\nwp+\nws+\nmg/2}
+\pgfmathsetmacro{\yD}{\nwp+\nws+\nmg+\nos/2}
+\pgfmathsetmacro{\yE}{\mwp+\mws+\mmg+\mix/2}
+\begin{tikzpicture}[seglabel/.style={font=\scriptsize, text=ink}]
+  \begin{axis}[ybar stacked, bar width=16mm, height=0.68\textheight, width=0.5\linewidth,
+      ymin=0, ymax=800, enlarge x limits=0.5, axis x line*=bottom, axis y line=none,
+      xtick=data, xticklabels={native, merged index}, xtick style={draw=none},
+      ticklabel style={font=\small}, clip=false,
+            ]
+    \addplot[fill=integrator, draw=white] table[x expr=\coordindex, y=worker_partner] {\mechanism};
+    \addplot[fill=integrator!45, draw=white] table[x expr=\coordindex, y=worker_state] {\mechanism};
+    \addplot[fill=quiet!55, draw=white] table[x expr=\coordindex, y=merger] {\mechanism};
+    \addplot[fill=teal, draw=white] table[x expr=\coordindex, y=index] {\mechanism};
+    \addplot[fill=quiet!20, draw=white] table[x expr=\coordindex, y=other_state] {\mechanism};
+    \node[font=\small, anchor=south] at (axis cs:0,\ntotal) {\pgfmathprintnumber[fixed, precision=0]{\ntotal}};
+    \node[font=\small, anchor=south] at (axis cs:1,\mtotal) {\pgfmathprintnumber[fixed, precision=0]{\mtotal}};
+      \node[seglabel, anchor=east] at (axis cs:-0.62,\yA) {worker: join partner traces};
+      \node[seglabel, anchor=east] at (axis cs:-0.62,\yB) {worker: other operator state};
+      \node[seglabel, anchor=east] at (axis cs:-0.62,\yC) {merger threads: compaction};
+      \node[seglabel, anchor=east] at (axis cs:-0.62,\yD) {driver thread: other state};
+      \node[seglabel, anchor=west, text=teal] at (axis cs:1.62,\yE) {driver thread: MI\_C scan};
   \end{axis}
 \end{tikzpicture}

@@ -14,16 +14,18 @@ Written to --out (default: this file's directory):
 
 - `latency.csv`: one row per cell, mode, scope (`rf1`, `rf2`, `pooled` = RF1 and RF2 together)
   and part (`total`, `ivm`, `base`), with n, p50, p90, p95, p99 and max.
-- `headline.csv`, `tail_ratio.csv`: version 38, `budgets`, pooled total; one row per K.
+- `headline.csv`: version 38, `budgets`, pooled total p50, p90 and p99; one row per K.
+- `stock_cdf.csv`: the distribution of STOCK_TAIL_CELL's pooled totals, one row per
+  permille (0.001 to 1.000, the last being the max), one column per mode.
 - `heatmap.csv`: version 38, the merged index's reduction of the pooled total p50 and p99, all
   twelve cells.
 - `reads.csv`: version 38, device read operations per transaction by thread and read owner,
   pooled, for every cell.
 - `mechanism.csv`: the same reads for MECHANISM_CELL, one row per mode, one column per bar
   segment.
-- `views_10_11.csv`: `budgets`, pooled total p50 and p99 at ten views (version 36) and eleven
+- `views_10_11.csv`: `budgets`, pooled total p50, p90 and p99 at ten views (version 36) and eleven
   (version 38).
-- `prefetch.csv`: per-RF total p50 and p99 at prefetch windows 0 and 4, uuid keys, from
+- `prefetch.csv`: per-RF total p50, p95 and p99 at prefetch windows 0 and 4, uuid keys, from
   MEASUREMENT.md's tables (the window 4 runs are not in the tarball).
 """
 
@@ -138,12 +140,11 @@ def reduction(native: float, merged: float) -> float:
     return 100.0 * (native - merged) / native
 
 
-def headline_rows(rows: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
-    """Version 38, budgets, pooled total: the headline's points and the tail ratios."""
-    headline, ratios = [], []
+def headline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Version 38, budgets, pooled total: p50, p90 and p99 per key kind and mode, by K."""
+    headline = []
     for k in sorted({r["k"] for r in rows}):
         point: dict[str, Any] = {"k": k}
-        ratio: dict[str, Any] = {"k": k}
         for keys in ("dbgen", "uuid"):
             for mode in MODES:
                 row = lookup(rows, version=38, keys=keys, k=k, arm="budgets", mode=mode,
@@ -151,10 +152,27 @@ def headline_rows(rows: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
                 name = f"{keys}_{'mi' if mode == 'merged-index' else 'native'}"
                 point.update({f"{name}_p50": row["p50"], f"{name}_p90": row["p90"],
                               f"{name}_p99": row["p99"]})
-                ratio[name] = row["p99"] / row["p50"]
         headline.append(point)
-        ratios.append(ratio)
-    return headline, ratios
+    return headline
+
+
+# Slide 12's cell: short of memory, where native's tail is long.
+STOCK_TAIL_CELL = Cell(version=38, keys="dbgen", k=10, arm="stock")
+PERMILLE = 1000
+
+
+def nearest_rank_permille(sorted_values: list[float], permille: int) -> float:
+    """`nearest_rank` at a permille instead of a percent: the same rule, finer steps."""
+    return sorted_values[max(-(-len(sorted_values) * permille // PERMILLE) - 1, 0)]
+
+
+def stock_cdf_rows(runs: dict[tuple[Cell, str], dict[str, Any]]) -> list[dict[str, Any]]:
+    """STOCK_TAIL_CELL's pooled totals as a CDF: each mode's value at every permille."""
+    ordered = {mode: sorted(transaction_values(counted_refreshes(runs[STOCK_TAIL_CELL, mode]))["total"])
+               for mode in MODES}
+    return [{"fraction": permille / PERMILLE,
+             **{mode: nearest_rank_permille(values, permille) for mode, values in ordered.items()}}
+            for permille in range(1, PERMILLE + 1)]
 
 
 def heatmap_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -238,15 +256,18 @@ WINDOW_4 = "**Total latency at window 4** (ms, p50 / p95 / p99, refreshes 2 and 
 
 
 def prefetch_rows() -> list[dict[str, Any]]:
-    """Per-RF total p50 and p99 at windows 0 and 4, uuid keys: MEASUREMENT.md's tables (the
+    """Per-RF total p50, p95 and p99 at windows 0 and 4, uuid keys: MEASUREMENT.md's tables (the
     window 4 runs are not in the raw tarball, so the slide is per RF, not pooled)."""
     window0 = total_table(measurement_table(TOTAL_HEADING, after=ELEVEN_VIEWS))
     window4 = total_table(measurement_table(WINDOW_4))
     out = []
-    for (keys, k, arm, mode, scope), (p50, _, p99) in sorted(window4.items()):
+    for (keys, k, arm, mode, scope), after in sorted(window4.items()):
         before = window0[keys, k, arm, mode, scope]
-        out.append({"keys": keys, "k": k, "arm": arm, "mode": mode, "rf": scope,
-                    "w0_p50": before[0], "w0_p99": before[2], "w4_p50": p50, "w4_p99": p99})
+        entry: dict[str, Any] = {"keys": keys, "k": k, "arm": arm, "mode": mode, "rf": scope}
+        for window, values in (("w0", before), ("w4", after)):
+            entry.update({f"{window}_p50": values[0], f"{window}_p95": values[1],
+                          f"{window}_p99": values[2]})
+        out.append(entry)
     return out
 
 
@@ -282,8 +303,8 @@ def views_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for version, label in ((36, "ten"), (38, "eleven")):
                     row = lookup(rows, version=version, keys=keys, k=k, arm="budgets",
                                  mode=mode, scope="pooled", part="total")
-                    entry[f"{label}_p50"] = row["p50"]
-                    entry[f"{label}_p99"] = row["p99"]
+                    for percent in ("p50", "p90", "p99"):
+                        entry[f"{label}_{percent}"] = row[percent]
                 out.append(entry)
     return out
 
@@ -305,10 +326,9 @@ def main(argv: list[str]) -> int:
 
     runs = load_runs(args.raw_dir)
     rows = latency_rows(runs)
-    headline, ratios = headline_rows(rows)
     write_csv(args.out / "latency.csv", rows)
-    write_csv(args.out / "headline.csv", headline)
-    write_csv(args.out / "tail_ratio.csv", ratios)
+    write_csv(args.out / "headline.csv", headline_rows(rows))
+    write_csv(args.out / "stock_cdf.csv", stock_cdf_rows(runs))
     write_csv(args.out / "heatmap.csv", heatmap_rows(rows))
     reads = read_rows(runs)
     write_csv(args.out / "reads.csv", reads)

@@ -218,42 +218,42 @@ collect(views):
 \begin{frame}{Total latency: the gap widens with $K$}
   \vfill\centering\input{figures/headline.tex}\par\vfill
   \raggedright\small Budgets; RF1 and RF2 pooled. Merged index lower by 27--57\% (dbgen), 52--74\% (uuid).
-  \source{data/headline.csv from data/extract\_latency.py over r5-raw-2026-12-26 (version 38, prefetch window 0). Mark: p50; whisker: p99; dash: p90. Total = base\_ms + ivm\_ms per transaction, index upkeep included. Pooled: all transactions of refreshes 2--6, 30,145 at $K = 10$ and 377 at $K = 1\,000$; RF2's longer transactions set the tail. Per-RF figures equal MEASUREMENT.md's (test\_extract\_latency.py). One repetition per cell; clustered customers.}
+  \source{data/headline.csv from data/extract\_latency.py over r5-raw-2026-12-26 (version 38, prefetch window 0). Each bar: solid to p50, lighter to p90, lightest to p99, of one distribution (the segments are differences of percentiles, not added costs); MI = merged index. Total = base\_ms + ivm\_ms per transaction, index upkeep included. Pooled: all transactions of refreshes 2--6, 30,145 at $K = 10$ and 377 at $K = 1\,000$; RF2's longer transactions set the tail. Per-RF figures equal MEASUREMENT.md's (test\_extract\_latency.py). One repetition per cell; clustered customers.}
 \end{frame}
 
 % 12
-\begin{frame}{Tails stay in proportion}
-  \vfill\centering\input{figures/tail-ratio.tex}\par\vfill
-  \raggedright\small Budgets: both modes' p99 within 1.7$\times$ their p50.
-  \source{data/tail\_ratio.csv, pooled total. Under stock with dbgen keys at $K = 10$, native's p99 is 34$\times$ its p50 (Appendix B).}
+\begin{frame}{Short of memory, native's p99 is 34$\times$ its p50}
+  \vfill\centering\input{figures/stock-cdf.tex}\par\vfill
+  \raggedright\small Stock, dbgen, $K = 10$. Native reached \texttt{memory.max} 6.9 million times; no run was killed.
+  \source{data/stock\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). Under budgets both modes' p99 stays within 1.7$\times$ their p50. \srcproject{MEASUREMENT.md, Version 38: native ran short of memory at K = 10 under stock; a rerun at a larger limit has not been made.}}
 \end{frame}
 
 % 13
 \begin{frame}{Reduction of the total, every cell}
   \vfill\centering\input{figures/heatmap.tex}\par\vfill
   \raggedright\small Merged index's reduction of native's pooled total: 27--77\% at p50, 29--98\% at p99.
-  \source{data/heatmap.csv: (native $-$ merged) / native, pooled RF1 and RF2, version 38, prefetch window 0. dbgen stock $K = 10$: native ran short of memory (Appendix B).}
+  \source{data/heatmap.csv: (native $-$ merged) / native, pooled RF1 and RF2, version 38, prefetch window 0. dbgen stock $K = 10$: native ran short of memory (slide 12).}
 \end{frame}
 
 % 14
 \begin{frame}{Fewer device reads: 733 against 333 per transaction}
   \vfill\centering\input{figures/mechanism.tex}\par\vfill
   \raggedright\small dbgen, $K = 100$, budgets. Compactions in the window: 35 against 9.
-  \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads: worker (foreground), merger (background), driver and index upkeep (other: the scan runs on the driver's thread). The merged index's partner-trace reads are the traces above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
+  \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads (ReadThread in crates/dbsp/src/storage/attribution.rs): worker (foreground), merger (background), and other, any further thread: here the Q3 driver's, where the scan session runs, so its merged\_index reads are the MI\_C scan; native's driver reads are the base side's. The merged index's partner-trace reads are the traces above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
 \end{frame}
 
 % 15
 \begin{frame}{Prefetch window 4: both modes gain}
   \vfill\centering\input{figures/prefetch.tex}\par\vfill
   \raggedright\small uuid keys. Native 12--34\% faster, merged index 3--33\%; its lead stays 62--78\%.
-  \source{data/prefetch.csv from MEASUREMENT.md, Prefetch window 4, uuid keys (per RF: the window 4 runs are not in the tarball). Read-ahead: a cursor has up to $N$ blocks per run and column outstanding for keys known ahead of time (batched-partner-reads.md). Lines: p50; open marks: p99. \srcproject{q14-ivm-baseline/MI\_P-AGAINST-COL.md: COL's lead does not depend on the window, MI\_P's does; at window 1, native's requests come too late (its cursor overtook 43\% of them).}}
+  \source{data/prefetch.csv from MEASUREMENT.md, Prefetch window 4, uuid keys (per RF: the window 4 runs are not in the tarball). Read-ahead: a cursor has up to $N$ blocks per run and column outstanding for keys known ahead of time (batched-partner-reads.md). Bars: solid to p50, lighter to p95, lightest to p99 (the tables give no p90); the window is under each bar. \srcproject{q14-ivm-baseline/MI\_P-AGAINST-COL.md: COL's lead does not depend on the window, MI\_P's does; at window 1, native's requests come too late (its cursor overtook 43\% of them).}}
 \end{frame}
 
 % 16
 \begin{frame}{The eleventh view: native pays more}
   \vfill\centering\input{figures/views-10-11.tex}\par\vfill
   \raggedright\small Adding $V_{21}$: native's p50 +26 to +46\%, the merged index's $-$3 to +37\%.
-  \source{data/views\_10\_11.csv: version 36 (ten views) against version 38 (eleven), budgets, pooled. Different code and images; one repetition each. MEASUREMENT.md records an unexplained shift of the merged index's base under stock between the two.}
+  \source{data/views\_10\_11.csv: version 36 (ten views) against version 38 (eleven), budgets, pooled; bars to p50, p90 and p99. Different code and images; one repetition each. MEASUREMENT.md records an unexplained shift of the merged index's base under stock between the two.}
 \end{frame}
 
 % 17
@@ -285,19 +285,7 @@ collect(views):
 \end{frame}
 
 % B
-\begin{frame}{Appendix B: native short of memory (dbgen, $K = 10$, stock)}
-  \vfill\centering
-  \begin{tabular}{@{}lrrr@{}}
-    \toprule Pooled total (ms) & p50 & p99 & max\\\midrule
-    native & 112.5 & 3\,773.6 & 23\,891.3\\
-    merged index & 49.9 & 80.3 & 246.2\\\bottomrule
-  \end{tabular}\par\vfill
-  \raggedright Native reached \texttt{memory.max} 6.9 million times; no run was killed.
-  \source{data/latency.csv (version 38, dbgen, $K = 10$, stock, pooled). \srcproject{MEASUREMENT.md, Version 38: native ran short of memory at K = 10 under stock; a rerun at a larger limit has not been made.}}
-\end{frame}
-
-% C
-\begin{frame}{Appendix C: sources and scope}
+\begin{frame}{Appendix B: sources and scope}
   \small\raggedright
   \srcpaper{Paper}: \texttt{merged-indexes-ivm/sections/}.\par\smallskip
   \srccode{Code}: \texttt{crates/dbsp/src/trace/merged\_index/}; \texttt{experiments/merged-index-col/};

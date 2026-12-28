@@ -19,3 +19,44 @@
   \pgfplotstablegetelem{#2}{#6}\of{#1}\let\slopeb\pgfplotsretval
   \edef\slopecmd{\noexpand\addplot[#7] coordinates {(#3,\slopea) (#4,\slopeb)};}%
   \slopecmd}
+
+% Stacked percentile bars. One bar is one distribution: solid up to p50, lighter up to a middle
+% percentile (p90, or p95 where only MEASUREMENT.md's tables exist), lightest up to p99. Each
+% segment's top is a percentile, so the segments are differences, never added costs. The hue is
+% the mode: native plum, the merged index teal. The bars are drawn as rectangles (stacked
+% \addplot stacks by point index, which a panel of mixed hues cannot use); an invisible point at
+% p99 lets the axis find its range.
+\newcommand{\pctbarwidth}{0.38}
+% \pctbar{x}{p50}{middle}{p99}{color}
+\newcommand{\pctbar}[5]{%
+  \pgfmathsetmacro{\pctleft}{#1-\pctbarwidth}%
+  \pgfmathsetmacro{\pctright}{#1+\pctbarwidth}%
+  \edef\pctcmd{%
+    \noexpand\fill[#5] (axis cs:\pctleft,0) rectangle (axis cs:\pctright,#2);
+    \noexpand\fill[#5!50] (axis cs:\pctleft,#2) rectangle (axis cs:\pctright,#3);
+    \noexpand\fill[#5!22] (axis cs:\pctleft,#3) rectangle (axis cs:\pctright,#4);
+    \noexpand\addplot[draw=none, forget plot] coordinates {(#1,#4)};}%
+  \pctcmd}
+% \pctbarrow{table}{row}{x}{p50 column}{middle column}{p99 column}{color}
+\newcommand{\pctbarrow}[7]{%
+  \pgfplotstablegetelem{#2}{#4}\of{#1}\let\pctlow\pgfplotsretval
+  \pgfplotstablegetelem{#2}{#5}\of{#1}\let\pctmid\pgfplotsretval
+  \pgfplotstablegetelem{#2}{#6}\of{#1}\let\pcthigh\pgfplotsretval
+  \pctbar{#3}{\pctlow}{\pctmid}{\pcthigh}{#7}}
+% \grouplabel{x}{text}: a group's name under its bars' tick labels.
+\newcommand{\grouplabel}[2]{%
+  \node[font=\scriptsize, anchor=north, yshift=-3.2ex] at (axis cs:#1,0) {#2};}
+% A panel of bars: linear y from 0, one tick label under each bar, no legend.
+\pgfplotsset{
+  pct panel/.style={deck axis, ymin=0, enlarge y limits={upper, value=0.06},
+    xtick style={draw=none}, xticklabel style={font=\scriptsize}, clip=false,
+    title style={font=\small, yshift=-1ex}, scaled y ticks=false,
+    yticklabel style={/pgf/number format/1000 sep={\,}}},
+}
+% \pctkey{middle}: the shades' meaning, once per slide, in both hues.
+\newcommand{\pctkeyswatch}[1]{%
+  \tikz[baseline=0.1ex]{\fill[integrator#1] (0,0) rectangle (1.6mm,1.6ex);
+    \fill[teal#1] (1.8mm,0) rectangle (3.4mm,1.6ex);}}
+\newcommand{\pctkey}[1]{{\scriptsize
+  \pctkeyswatch{}\,to p50\quad\pctkeyswatch{!50}\,to #1\quad\pctkeyswatch{!22}\,to p99\qquad
+  \textcolor{integrator}{\rule{1.6mm}{1.6ex}}\,native\quad\textcolor{teal}{\rule{1.6mm}{1.6ex}}\,merged index}}
