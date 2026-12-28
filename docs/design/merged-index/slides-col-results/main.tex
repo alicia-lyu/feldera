@@ -226,8 +226,7 @@ collect(views):
 % 11
 \begin{frame}{Total latency: the gap widens with $K$}
   \vfill\centering\input{figures/headline.tex}\par\vfill
-  \raggedright\small Budgets; RF1 and RF2 pooled. Merged index lower by 27--57\% (dbgen), 52--74\% (uuid).
-  \termnotes{\nkeys{} \nK{} \nbudgets{} \nMI}
+  \raggedright\termnotes{Budgets; RF1 and RF2 pooled. \nkeys{} \nK{} \nbudgets{} \nMI}
   \source{data/headline.csv from data/extract\_latency.py over r5-raw-2026-12-26 (version 38, prefetch window 0). Each bar: solid to p50, lighter to p90, lightest to p99, of one distribution (the segments are differences of percentiles, not added costs); MI = merged index. Total = base\_ms + ivm\_ms per transaction, index upkeep included. Pooled: all transactions of refreshes 2--6, 30,145 at $K = 10$ and 377 at $K = 1\,000$; RF2's longer transactions set the tail. Per-RF figures equal MEASUREMENT.md's (test\_extract\_latency.py). One repetition per cell; clustered customers.}
 \end{frame}
 
