@@ -1,7 +1,8 @@
 % Part 4: device read operations per transaction by thread and read owner, dbgen keys,
 % K = 100, budgets, refreshes 2-6 pooled. data/mechanism.csv (run_counts.device_reads). The
 % "other" thread (ReadThread::Other) is any thread that is neither the worker nor a merger: here
-% the Q3 driver's, where the merged index's scan session runs. Segments are named beside the
+% the Q3 driver's: its base-table lookups (RF2 discovery, validating each change) in both modes,
+% and, in the merged-index mode, the scan session and index upkeep's reads of MI_C. Segments are named beside the
 % bars, so there is no legend: native's four on its left, MI_C's (zero in native) on the right.
 \pgfplotstableread[col sep=comma]{data/mechanism.csv}\mechanism
 \pgfplotstablegetelem{0}{worker_partner}\of{\mechanism}\let\nwp\pgfplotsretval
@@ -22,7 +23,7 @@
 \pgfmathsetmacro{\yC}{\nwp+\nws+\nmg/2}
 \pgfmathsetmacro{\yD}{\nwp+\nws+\nmg+\nos/2}
 \pgfmathsetmacro{\yE}{\mwp+\mws+\mmg+\mix/2}
-\begin{tikzpicture}[seglabel/.style={font=\scriptsize, text=ink}]
+\begin{tikzpicture}[seglabel/.style={font=\scriptsize, text=ink, align=right}]
   \begin{axis}[ybar stacked, bar width=16mm, height=0.68\textheight, width=0.5\linewidth,
       ymin=0, ymax=800, enlarge x limits=0.5, axis x line*=bottom, axis y line=none,
       xtick=data, xticklabels={native, merged index}, xtick style={draw=none},
@@ -38,7 +39,7 @@
       \node[seglabel, anchor=east] at (axis cs:-0.62,\yA) {worker: join partner traces};
       \node[seglabel, anchor=east] at (axis cs:-0.62,\yB) {worker: other operator state};
       \node[seglabel, anchor=east] at (axis cs:-0.62,\yC) {merger threads: compaction};
-      \node[seglabel, anchor=east] at (axis cs:-0.62,\yD) {driver thread: other state};
-      \node[seglabel, anchor=west, text=teal] at (axis cs:1.62,\yE) {driver thread: MI\_C scan};
+      \node[seglabel, anchor=east] at (axis cs:-0.62,\yD) {driver thread: base-table lookups\\(RF2 discovery, validation)};
+      \node[seglabel, anchor=west, text=teal, align=left] at (axis cs:1.62,\yE) {driver thread: MI\_C\\(scan and index upkeep)};
   \end{axis}
 \end{tikzpicture}

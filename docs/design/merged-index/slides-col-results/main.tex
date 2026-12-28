@@ -259,7 +259,7 @@ collect(views):
   \vfill\centering\input{figures/mechanism.tex}\par\vfill
   \raggedright\small dbgen, $K = 100$, budgets. Compactions in the window: 35 against 9.
   \termnotes{\ndbgen{} \nK{} \nbudgets}
-  \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads (ReadThread in crates/dbsp/src/storage/attribution.rs): worker (foreground), merger (background), and other, any further thread: here the Q3 driver's, where the scan session runs, so its merged\_index reads are the MI\_C scan; native's driver reads are the base side's. The merged index's partner-trace reads are the traces above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
+  \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads (ReadThread in crates/dbsp/src/storage/attribution.rs): worker (foreground), merger (background), and other, any further thread: here the Q3 driver's. Its query-owned reads are the driver's own lookups in the base tables (RF2 discovery, BaseState::native\_lines or the index's lines; BaseState::validate), in both modes; its merged\_index reads are the scan session and index upkeep's reads of Old (complete\_net\_delta), both on that thread. The merged index's partner-trace reads are the traces above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
 \end{frame}
 
 % 16
