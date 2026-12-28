@@ -1,0 +1,13 @@
+keys,arm,k,p50,p99
+dbgen,stock,10,55.6678,97.8721
+dbgen,stock,100,52.5058,54.1892
+dbgen,stock,1000,58.1796,49.8397
+dbgen,budgets,10,27.0582,29.1908
+dbgen,budgets,100,49.3296,50.0284
+dbgen,budgets,1000,56.5906,57.4087
+uuid,stock,10,50.2768,54.3984
+uuid,stock,100,68.1913,66.9357
+uuid,stock,1000,76.8928,71.2141
+uuid,budgets,10,51.9348,55.2375
+uuid,budgets,100,73.8651,72.1102
+uuid,budgets,1000,74.4920,74.9146
