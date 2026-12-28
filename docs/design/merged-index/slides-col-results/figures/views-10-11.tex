@@ -1,0 +1,24 @@
+% Part 4: pooled total p50 at ten views (version 36) and eleven (version 38), budgets.
+% data/views_10_11.csv rows: keys (dbgen, uuid), K (10, 100, 1000), mode (native, merged-index).
+\pgfplotstableread[col sep=comma]{data/views_10_11.csv}\viewsgrowth
+\newcommand{\viewspanel}[1]{% #1: first row of the key kind
+  \foreach \k/\kstyle [count=\i from 0] in {10/densely dotted, 100/densely dashed, 1000/solid} {
+    \foreach \modestyle [count=\m from 0] in {native, mi} {
+      \pgfmathtruncatemacro{\row}{#1 + 2*\i + \m}
+      \slopeline{\viewsgrowth}{\row}{10}{11}{ten_p50}{eleven_p50}{\modestyle, \kstyle, mark options={solid}}
+    }
+  }}
+\begin{tikzpicture}
+  \begin{groupplot}[group style={group size=2 by 1, horizontal sep=14mm},
+      deck axis, width=50mm, height=0.62\textheight, ymode=log, ymin=20, ymax=8000,
+      xmin=9.6, xmax=11.4, xtick={10,11}, xticklabels={ten, eleven}, xlabel={views},
+      title style={font=\small}]
+    \nextgroupplot[title={dbgen}, ylabel={total latency p50 (ms)}]
+      \viewspanel{0}
+    \nextgroupplot[title={uuid}, legend style={at={(1.05,0.5)}, anchor=west},
+        legend cell align=left]
+      \viewspanel{6}
+      \legend{native $K=10$, merged index $K=10$, native $K=100$, merged index $K=100$,
+        native $K=1\,000$, merged index $K=1\,000$}
+  \end{groupplot}
+\end{tikzpicture}

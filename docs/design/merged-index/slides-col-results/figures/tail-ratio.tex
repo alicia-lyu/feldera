@@ -1,0 +1,15 @@
+% Part 4: p99 / p50 of the pooled total, budgets. data/tail_ratio.csv.
+\pgfplotstableread[col sep=comma]{data/tail_ratio.csv}\tailratio
+\begin{tikzpicture}
+  \begin{axis}[deck axis, height=0.62\textheight, width=0.72\linewidth,
+      xmode=log, xtick={10,100,1000}, xticklabels={10,100,1\,000}, xmin=7, xmax=1500,
+      ymin=1, ymax=1.8, ytick={1,1.2,1.4,1.6,1.8},
+      xlabel={$K$ (rows per transaction)}, ylabel={p99 / p50},
+      legend pos=north east, legend cell align=left]
+    \addplot[native, dbgen] table[x=k, y=dbgen_native] {\tailratio};
+    \addplot[mi, dbgen] table[x=k, y=dbgen_mi] {\tailratio};
+    \addplot[native, uuid] table[x=k, y=uuid_native] {\tailratio};
+    \addplot[mi, uuid] table[x=k, y=uuid_mi] {\tailratio};
+    \legend{native dbgen, merged index dbgen, native uuid, merged index uuid}
+  \end{axis}
+\end{tikzpicture}

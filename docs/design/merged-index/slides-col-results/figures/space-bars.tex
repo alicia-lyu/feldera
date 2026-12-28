@@ -1,0 +1,25 @@
+% Part 1: disk space at version 37, dbgen keys (MEASUREMENT.md "Disk space with eleven views";
+% the merged-index split above the pipeline from the tarball's space-v37-mi.md). data/space.csv.
+\pgfplotstableread[col sep=comma]{data/space.csv}\spacetable
+\begin{tikzpicture}
+  \begin{axis}[
+      xbar stacked, bar width=9mm, width=0.92\linewidth, height=46mm,
+      y=13mm, enlarge y limits=0.45,
+      ytick=data, yticklabels from table={\spacetable}{mode},
+      yticklabel style={font=\small},
+      xmin=0, xmax=125, xlabel={GB on disk}, xlabel style={font=\small},
+      ticklabel style={font=\small}, axis x line*=bottom, axis y line*=left,
+      legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=4,
+        draw=none, column sep=4pt},
+      reverse legend=false]
+    \addplot[fill=integrator, draw=none] table[y expr=\coordindex, x=operator_traces]{\spacetable};
+    \addplot[fill=teal, draw=none] table[y expr=\coordindex, x=merged_index]{\spacetable};
+    \addplot[fill=amber, draw=none] table[y expr=\coordindex, x=w_s]{\spacetable};
+    \addplot[fill=amber!55, draw=none] table[y expr=\coordindex,
+      x expr=\thisrow{w_p}+\thisrow{w_21}+\thisrow{part_trace}+\thisrow{supplier_trace}]{\spacetable};
+    \addplot[fill=quiet!35, draw=none] table[y expr=\coordindex, x=views]{\spacetable};
+    \addplot[fill=quiet!15, draw=none] table[y expr=\coordindex, x=base]{\spacetable};
+    \legend{native operator traces, MI\_C, stored $W_s$, other state above,
+      materialized views, base tables}
+  \end{axis}
+\end{tikzpicture}

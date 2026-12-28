@@ -80,6 +80,7 @@ Each code directory has a short `CLAUDE.md` that Claude loads when it works ther
 | [`.../experiments/col-ivm/`](sql-to-dbsp-compiler/experiments/col-ivm/CLAUDE.md) | The Q3 experiment, which maintains `V3`, Q12's `V12`, Q4's `V4`, Q10's `V10`, the first view above a sort boundary, and Q5's `V5`, the first with a stored `W`, and Q18's `V18`, the second view over an aggregate, and Q7's `V7` and Q8's `V8`, which join the shared stored `W`, and Q22's `V22`, the first `NOT EXISTS`, and Q13's `V13`, the first left join with no aggregate, and Q21's `V21`, the first `EXISTS` with a `NOT EXISTS` (a build-time view set chooses which): circuits, `ManualIndex`, `verify.sh`, `measure.py`; siblings `MEASUREMENT.md`, `NARROW-PAYLOAD-RESULTS.md` (the pilots of versions 14 to 23), `LINUX-HANDOFF.md`, `DECISIONS.md`, `CIRCUIT.md` |
 | [`docs/design/merged-index/slides-oct-8/`](docs/design/merged-index/slides-oct-8/README.md) | The 2026-10-08 advisor deck (DBSP's physical design); its README holds the editing rules |
 | [`docs/design/merged-index/slides-scan-session/`](docs/design/merged-index/slides-scan-session/README.md) | The 2026-12-10 advisor deck on the scan session; its README holds the editing rules |
+| [`docs/design/merged-index/slides-col-results/`](docs/design/merged-index/slides-col-results/README.md) | The 2026-12-28 advisor deck on COL's eleven-view results; its README holds the editing rules and how `data/extract_latency.py` cuts the raw manifests into the plotted CSVs |
 
 ### Research-wide rules
 

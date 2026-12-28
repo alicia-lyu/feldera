@@ -1,0 +1,29 @@
+% Part 4: prefetch window 0 against 4, uuid keys, per RF (MEASUREMENT.md's tables; the
+% window 4 runs are not in the raw tarball). Lines: p50; open marks at the right: p99.
+% data/prefetch.csv rows, sorted: K, arm (budgets, stock), mode (merged-index, native), RF.
+\pgfplotstableread[col sep=comma]{data/prefetch.csv}\prefetch
+\newcommand{\prefetchpanel}[2]{% #1: first row of the panel's K; #2: 0 for RF1, 1 for RF2
+  \foreach \arm/\armstyle [count=\a from 0] in {budgets/solid, stock/densely dotted} {
+    \foreach \mode/\modestyle [count=\m from 0] in {merged-index/mi, native/native} {
+      \pgfmathtruncatemacro{\row}{#1 + 4*\a + 2*\m + #2}
+      \slopeline{\prefetch}{\row}{0}{4}{w0_p50}{w4_p50}{\modestyle, \armstyle, mark options={solid}}
+      \slopeline{\prefetch}{\row}{0}{4}{w0_p99}{w4_p99}{\modestyle, \armstyle, line width=.4pt,
+        mark=o, mark options={solid, fill=white}, forget plot}
+    }
+  }}
+\begin{tikzpicture}
+  \begin{groupplot}[group style={group size=4 by 1, horizontal sep=9mm},
+      deck axis, width=40mm, height=0.56\textheight, ymode=log, ymin=50, ymax=8000,
+      xmin=-0.8, xmax=4.8, xtick={0,4}, xlabel={window}, title style={font=\small}]
+    \nextgroupplot[title={$K=100$, RF1}, ylabel={total latency (ms)}]
+      \prefetchpanel{0}{0}
+    \nextgroupplot[title={$K=100$, RF2}]
+      \prefetchpanel{0}{1}
+    \nextgroupplot[title={$K=1\,000$, RF1}]
+      \prefetchpanel{8}{0}
+    \nextgroupplot[title={$K=1\,000$, RF2}, legend to name=prefetchlegend,
+        legend columns=4, legend style={draw=none, column sep=6pt, font=\scriptsize}]
+      \prefetchpanel{8}{1}
+      \legend{merged index budgets, native budgets, merged index stock, native stock}
+  \end{groupplot}
+\end{tikzpicture}\par\smallskip\ref{prefetchlegend}

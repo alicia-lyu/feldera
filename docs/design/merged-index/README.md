@@ -161,6 +161,7 @@ circuit and its state reads). Human landing pages:
 - [history.md](history.md): dated, non-authoritative records of superseded measurements, gaps, and plans.
 - [slides-oct-8/](slides-oct-8/README.md): the 2026-10-08 advisor deck.
 - [slides-scan-session/](slides-scan-session/README.md): the 2026-12-10 advisor deck on the scan session.
+- [slides-col-results/](slides-col-results/README.md): the 2026-12-28 advisor deck on COL's results with eleven views (stored state, the shared scan and readers, latency with tails).
 
 ## Terms
 

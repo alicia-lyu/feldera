@@ -1,0 +1,25 @@
+% Part 4: the merged index's reduction of the pooled total, in percent of native's, for every
+% version 38 cell; p50 left, p99 right. data/heatmap.csv (row 0 at the bottom).
+\pgfplotstableread[col sep=comma]{data/heatmap.csv}\heatmap
+\pgfplotsset{
+  colormap={reduction}{color(0)=(white) color(1)=(teal!60)},
+  heat/.style={deck axis, axis lines=box, width=56mm, height=56mm, enlargelimits=false,
+    point meta min=0, point meta max=100, colormap name=reduction,
+    xtick={0,1,2}, xticklabels={10,100,1\,000}, xlabel={$K$},
+    ytick={0,1,2,3}, tick style={draw=none},
+    nodes near coords={\pgfmathprintnumber[fixed, precision=0]{\pgfplotspointmeta}\%},
+    nodes near coords style={font=\small, anchor=center, text=ink},
+    xmin=-0.5, xmax=2.5, ymin=-0.5, ymax=3.5},
+}
+\begin{tikzpicture}
+  \begin{axis}[heat, name=p50, title={p50}, title style={font=\small\bfseries},
+      yticklabels={uuid budgets, uuid stock, dbgen budgets, dbgen stock}]
+    \addplot[matrix plot*, mesh/cols=3, point meta=explicit, draw=white]
+      table[x=column, y=row, meta=p50] {\heatmap};
+  \end{axis}
+  \begin{axis}[heat, at={(p50.east)}, anchor=west, xshift=4mm, title={p99},
+      title style={font=\small\bfseries}, yticklabels={}]
+    \addplot[matrix plot*, mesh/cols=3, point meta=explicit, draw=white]
+      table[x=column, y=row, meta=p99] {\heatmap};
+  \end{axis}
+\end{tikzpicture}

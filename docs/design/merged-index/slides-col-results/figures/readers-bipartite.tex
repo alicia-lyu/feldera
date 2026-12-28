@@ -1,0 +1,53 @@
+% Part 3: which reader feeds which view, by the operator that reads it. Shared readers on the
+% left (col_scan.rs SharedReaders, plus the chain's hook-built J+); each view's own readers
+% beside it; the chain's two joins serve its six consumers (q3.rs LINE_CONSUMERS).
+% Edges: add_source calls of q3, q12, q4, q13, q21, q22 (merged-index-col/src).
+\begin{tikzpicture}[
+    reader/.style={draw=teal, text=teal, line width=.9pt, rounded corners=2pt,
+      minimum height=5.5mm, minimum width=10mm, inner sep=2pt, font=\small},
+    own/.style={reader, draw=teal!70, text=teal!80!black, font=\scriptsize},
+    view/.style={draw=ink, rounded corners=2pt, minimum height=5mm, minimum width=11mm,
+      inner sep=2pt, font=\small},
+    rjoin/.style={-{Latex[length=1.8mm]}, line width=.9pt, draw=opjoin},
+    rleft/.style={rjoin, draw=opleft},
+    ragg/.style={rjoin, draw=opagg},
+    rfeed/.style={-{Latex[length=1.8mm]}, line width=.6pt, draw=quiet}]
+  % Views, top to bottom.
+  \foreach \v/\label [count=\i] in {v3/V_3, v10/V_{10}, v5/V_5, v7/V_7, v8/V_8, v18/V_{18},
+      v12/V_{12}, v4/V_4, v21/V_{21}, v22/V_{22}, v13/V_{13}} {
+    \node[view] (\v) at (9.4, -\i*0.56) {$\label$};
+  }
+  % Shared readers.
+  \node[reader] (cp) at (0, -1.3) {$C^{+}$};
+  \node[reader] (om) at (0, -2.1) {$O^{-}$};
+  \node[reader] (jp) at (0, -2.9) {$J^{+}$};
+  \node[reader] (lm) at (0, -3.7) {$L^{-}$};
+  \node[reader] (op) at (0, -4.6) {$O^{+}$};
+  \node[small label] at (0, -0.55) {shared};
+  % The chain.
+  \node[diagram stage, text width=24mm, font=\small] (chain) at (3.6, -2.5)
+    {chain\\$J = O \join C$, $W = L \join J$};
+  \foreach \r in {cp, om, jp, lm} \draw[rjoin] (\r.east) -- (chain.west);
+  \foreach \v in {v3, v10, v5, v7, v8, v18} \draw[rfeed] (chain.east) -- (\v.west);
+  % Own readers, beside their views.
+  \node[own, anchor=west] (o18) at (11.0, -3.36) {$S^{+}$ $Q^{-}$};
+  \node[own, anchor=west] (o4) at (11.0, -4.48) {$N^{+}$ $D^{-}$};
+  \node[own, anchor=west] (o21) at (11.0, -5.04) {$LO^{\pm}$ $P^{+}$ $N^{+}$ $D^{-}$};
+  \node[own, anchor=west] (o22) at (11.0, -5.6) {$N^{+}$ $D^{-}$};
+  \node[small label] at (11.8, -2.8) {own};
+  \foreach \o/\v in {o18/v18, o4/v4, o21/v21, o22/v22} \draw[ragg] (\o.west) -- (\v.east);
+  % Shared readers read directly by a view's operator.
+  \draw[rjoin] (op.east) to[out=0, in=180] (v12.west);
+  \draw[rjoin] (op.east) to[out=0, in=180] (v4.west);
+  \draw[rjoin] (op.east) to[out=0, in=180] (v21.west);
+  \draw[rjoin] (lm.east) to[out=-10, in=180] (v12.west);
+  \draw[rjoin] (lm.east) to[out=-15, in=175] (v21.west);
+  \draw[rleft] (cp.south east) to[out=-40, in=180] (v22.west);
+  \draw[rleft] (cp.south east) to[out=-45, in=180] (v13.west);
+  \draw[rleft] (om.south east) to[out=-45, in=180] (v13.west);
+  % Legend.
+  \node[anchor=west, font=\scriptsize] (l1) at (-0.6, -6.6) {\tikz\draw[rjoin] (0,0) -- (5mm,0); join};
+  \node[anchor=west, font=\scriptsize] (l2) at (1.4, -6.6) {\tikz\draw[rleft] (0,0) -- (5mm,0); left join};
+  \node[anchor=west, font=\scriptsize] (l3) at (3.6, -6.6) {\tikz\draw[ragg] (0,0) -- (5mm,0); aggregate, distinct, join};
+  \node[anchor=west, font=\scriptsize] (l4) at (8.2, -6.6) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta W$, $\Delta J$};
+\end{tikzpicture}

@@ -1,0 +1,71 @@
+% Instance trees of COL as Feldera stores it: Customer > Orders > Lineitem,
+% with no invoices (the write-up's MI_C has them; Feldera's COL does not).
+% Adapted from the write-up's figures/deck/instance_tree.tex,
+% instance_tree_new_order.tex, and requested_slices.tex; drawn with
+% \itreebody and its hooks (vendor/figure-defs.tex).
+
+% \coltree{ranges}: the old index, customer c5's subtree and the next customer c6.
+\newcommand{\coltree}[1]{%
+  \begin{tikzpicture}[>=stealth, thick, x=1.05cm, y=0.95cm]
+    \itreebody{
+      root//root//none/4/4//{root},
+      C5/root/\kval{C_5}/\rec{c_5}/cust/1.5/3/1/{root,C5},
+      O3/C5/\kval{O_3}/\rec{o_3}/ord/2.5/2/2/{root,C5,O3},
+      L7/O3/\kval{L_7}/\rec{l_7}/line/3/1/3/{root,C5,O3,L7},
+      L8/O3/\kval{L_8}/\rec{l_8}/line/4/1/4/{root,C5,O3,L8},
+      O4/C5/\kval{O_4}/\rec{o_4}/ord/5.5/2/5/{root,C5,O4},
+      L9/O4/\kval{L_9}/\rec{l_9}/line/6/1/6/{root,C5,O4,L9},
+      C6/root/\kval{C_6}/\rec{c_6}/cust/7/3/7/{root,C6}
+    }{#1}
+  \end{tikzpicture}}
+
+% \coltxntree{ranges}: the tree of Old plus Dlt for the running transaction:
+% o5, l10, and l11 exist only in Dlt.
+\newcommand{\coltxntree}[1]{%
+  \begin{tikzpicture}[>=stealth, thick, x=1.05cm, y=0.95cm]
+    \itreebody{
+      root//root//none/6/4//{root},
+      C5/root/\kval{C_5}/\rec{c_5}/cust/1.5/3/1/{root,C5},
+      O3/C5/\kval{O_3}/\rec{o_3}/ord/2.5/2/2/{root,C5,O3},
+      L7/O3/\kval{L_7}/\rec{l_7}/line/3/1/3/{root,C5,O3,L7},
+      L8/O3/\kval{L_8}/\rec{l_8}/line/4/1/4/{root,C5,O3,L8},
+      O4/C5/\kval{O_4}/\rec{o_4}/ord/5.5/2/5/{root,C5,O4},
+      L9/O4/\kval{L_9}/\rec{l_9}/line/6/1/6/{root,C5,O4,L9},
+      O5/C5/\kval{O_5}/\rec{o_5}/ord/7.5/2/7/{root,C5,O5},
+      L10/O5/\kval{L_{10}}/\rec{l_{10}}/line/8/1/8/{root,C5,O5,L10},
+      L11/O5/\kval{L_{11}}/\rec{l_{11}}/line/9/1/9/{root,C5,O5,L11},
+      C6/root/\kval{C_6}/\rec{c_6}/cust/10/3/10/{root,C6}
+    }{#1}
+  \end{tikzpicture}}
+
+% The transaction's records only in Dlt, dashed; the reader rows below the
+% records, as the write-up's `q3 reader rows`.
+\tikzset{
+  col delta/.style={q3 delta,
+    itree rec O5/.append style={delta rec}, itree rec L10/.append style={delta rec},
+    itree rec L11/.append style={delta rec}},
+  decoded rec/.style={draw=teal, line width=1.8pt},
+  keyonly rec/.style={opacity=0.45},
+}
+
+% \colstrip{prefix}{y}: the old records of \coltree in record order, nodes
+% <prefix><name>; hooks `strip rec <name>` as in vendor/figure-defs.tex.
+\newcommand{\colstrip}[2]{%
+  \foreach \n/\r/\t [count=\i] in {C5/c_5/cust, O3/o_3/ord, L7/l_7/line, L8/l_8/line,
+      O4/o_4/ord, L9/l_9/line, C6/c_6/cust} {
+    \node[strip rec={#1}{\n}{\t rec}] (#1\n) at (\i*0.95, #2) {\rec{\r}};
+  }%
+}
+
+% The insert case: o5, l10, l11 only in Dlt; c5 decoded; the old orders and
+% lines read key by key, requested by nobody.
+\tikzset{
+  insert delta/.style={
+    itree rec O5/.style={changed, delta rec}, itree rec L10/.style={changed, delta rec},
+    itree rec L11/.style={changed, delta rec},
+    itree rec C5/.style={decoded rec},
+    itree rec O3/.style={keyonly rec}, itree rec L7/.style={keyonly rec},
+    itree rec L8/.style={keyonly rec}, itree rec O4/.style={keyonly rec},
+    itree rec L9/.style={keyonly rec}},
+  show ranges/.style={itree ranges/.style={}},
+}

@@ -1,0 +1,29 @@
+% Part 4: total latency against K, budgets, RF1 and RF2 transactions pooled (refreshes 2-6).
+% Mark: p50; whisker up to p99; dash: p90. data/headline.csv.
+\pgfplotstableread[col sep=comma]{data/headline.csv}\headline
+\begin{tikzpicture}
+  \begin{axis}[deck axis, height=0.66\textheight, width=0.8\linewidth,
+      xmode=log, ymode=log, xtick={10,100,1000}, xticklabels={10,100,1\,000},
+      xmin=7, xmax=1500, ymin=20, ymax=8000,
+      xlabel={$K$ (rows per transaction)}, ylabel={total latency per transaction (ms)},
+      legend pos=north west, legend cell align=left,
+      error bars/y dir=plus, error bars/y explicit,
+      error bars/error bar style={line width=.8pt, solid}, error bars/error mark=-]
+    \foreach \keys in {dbgen, uuid} {
+      \foreach \mode/\style in {native/native, mi/mi} {
+        \edef\plotcmd{\noexpand\addplot[\style, \keys] table[x=k, y=\keys_\mode_p50,
+          y error expr=\noexpand\thisrow{\keys_\mode_p99}-\noexpand\thisrow{\keys_\mode_p50}]
+          {\noexpand\headline};}
+        \plotcmd
+      }
+    }
+    \foreach \keys in {dbgen, uuid} {
+      \foreach \mode/\color in {native/integrator, mi/teal} {
+        \edef\plotcmd{\noexpand\addplot[only marks, mark=-, mark size=3pt, \color,
+          forget plot] table[x=k, y=\keys_\mode_p90] {\noexpand\headline};}
+        \plotcmd
+      }
+    }
+    \legend{native dbgen, merged index dbgen, native uuid, merged index uuid}
+  \end{axis}
+\end{tikzpicture}

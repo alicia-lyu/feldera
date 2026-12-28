@@ -10,32 +10,17 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-import re
 import unittest
 
 import extract_latency
 
 HERE = Path(__file__).resolve().parent
-MEASUREMENT = extract_latency.COL_IVM / "MEASUREMENT.md"
-TOTAL_HEADING = "**The total (`base_ms + ivm_ms`, added per transaction; ms, p50 / p95 / p99), refreshes 2 and later:**"
 
 
-def measurement_totals() -> dict[tuple[str, int, str, str, str], tuple[float, float, float]]:
-    """The first total table after the eleven-view heading, keyed by cell, mode and RF."""
-    text = MEASUREMENT.read_text()
-    section = text[text.index("### Total latency with eleven views"):]
-    table = section[section.index(TOTAL_HEADING):].split("\n\n")[1]
-    totals = {}
-    for line in table.splitlines()[2:]:
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
-        keys, k, arm = cells[0], int(cells[1].replace(",", "")), cells[2]
-        arm = "budgets" if arm.startswith("budgets") else "stock"
-        for column, (scope, mode) in enumerate(
-                [("rf1", "native"), ("rf1", "merged-index"),
-                 ("rf2", "native"), ("rf2", "merged-index")], start=3):
-            p50, p95, p99 = (float(x) for x in re.split(r"\s*/\s*", cells[column]))
-            totals[keys, k, arm, mode, scope] = (p50, p95, p99)
-    return totals
+def measurement_totals() -> dict[tuple[str, int, str, str, str], tuple[float, ...]]:
+    """MEASUREMENT.md's eleven-view total table, keyed by cell, mode and RF."""
+    return extract_latency.total_table(extract_latency.measurement_table(
+        extract_latency.TOTAL_HEADING, after=extract_latency.ELEVEN_VIEWS))
 
 
 class LatencyMatchesMeasurement(unittest.TestCase):
@@ -61,6 +46,28 @@ class LatencyMatchesMeasurement(unittest.TestCase):
                 rf1 = index[version, keys, k, arm, mode, "rf1", part]
                 rf2 = index[version, keys, k, arm, mode, "rf2", part]
                 self.assertEqual(n, rf1 + rf2)
+
+    def test_space_csv_agrees_with_the_disk_table(self) -> None:
+        """space.csv's merged-index traces above the pipeline sum to MEASUREMENT.md's 9.09 GB
+        (version 37, dbgen keys); the other parts are that table's own figures."""
+        table = {cells[0]: cells[1:] for cells in extract_latency.measurement_table(
+            "Measured on `images-v37` and `images-v37-uuid`", after="### Disk space with eleven views")}
+        def gb(part: str, column: int) -> float:
+            row = next(v for k, v in table.items() if k.startswith(part))
+            return float(row[column].strip("*"))
+        with (HERE / "space.csv").open() as handle:
+            space = {r["mode"]: {k: float(v) for k, v in r.items() if k != "mode"}
+                     for r in csv.DictReader(handle)}
+        native, merged = space["native"], space["merged-index"]
+        above = sum(merged[part] for part in ("w_s", "w_p", "w_21", "part_trace",
+                                              "supplier_trace"))
+        self.assertAlmostEqual(above, gb("View operators' state", 1), delta=0.01)
+        self.assertEqual(native["operator_traces"], gb("View operators' state", 0))
+        self.assertEqual(merged["merged_index"], gb("Merged index", 1))
+        self.assertEqual(native["views"], gb("Materialized views", 0))
+        self.assertEqual(merged["views"], gb("Materialized views", 1))
+        self.assertEqual(native["base"], gb("Base tables", 0))
+        self.assertEqual(merged["base"], gb("Base tables", 1))
 
     def test_a_reduction_is_a_percentage_of_native(self) -> None:
         self.assertEqual(extract_latency.reduction(200.0, 50.0), 75.0)

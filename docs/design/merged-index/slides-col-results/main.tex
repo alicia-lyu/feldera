@@ -1,0 +1,311 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage[tt=false,type1=true]{libertine}
+\usepackage[libertine]{newtxmath}
+\usepackage{amsmath,booktabs,array,tikz,pgfpages,pgfplots,pgfplotstable}
+\usefonttheme{serif}
+\usefonttheme{professionalfonts}
+\usetikzlibrary{arrows.meta,calc,decorations.pathreplacing,fit,patterns,positioning}
+\usepgfplotslibrary{groupplots}
+\input{figures/vendor/figure-defs.tex}
+\input{figures/col-trees.tex}
+\ifdefined\PRESENTERNOTES
+  \setbeameroption{show notes on second screen=right}
+  \hypersetup{draft}
+\else
+  \setbeameroption{hide notes}
+\fi
+% The preamble is the scan-session deck's (slides-scan-session/main.tex).
+\definecolor{ink}{HTML}{152B42}
+\definecolor{teal}{HTML}{087E83}
+\definecolor{amber}{HTML}{B46A20}
+\definecolor{plum}{HTML}{6B4788}
+\definecolor{dltc}{HTML}{B03A6E}
+\definecolor{srcpaper}{HTML}{A1392F}
+\definecolor{srccode}{HTML}{2F5FA7}
+\definecolor{srcproject}{HTML}{5B7F2A}
+\definecolor{quiet}{HTML}{526473}
+% Traces kept by DBSP operators; native's mode in the plots.
+\colorlet{integrator}{plum}
+% Operators that read a reader (Part 3).
+\colorlet{opjoin}{teal}
+\definecolor{opleft}{HTML}{2F5FA7}
+\definecolor{opagg}{HTML}{B46A20}
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{frametitle}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=teal}
+\setbeamercolor{alerted text}{fg=teal}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}{\hfill\color{quiet}\insertframenumber\hspace{1em}\vspace{.6em}}
+\setbeamertemplate{frametitle}{\vspace{.65em}\insertframetitle\par\vspace{.3em}\noindent\textcolor{teal}{\rule{\textwidth}{.6pt}}\par}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamercolor{note page}{bg=white}
+\setbeamercolor{note title}{fg=ink,bg=white}
+\setbeamerfont{note page}{size=\small}
+\tikzset{
+  flow/.style={-{Latex[length=2.5mm]},line width=1.2pt,draw=teal},
+  stage/.style={draw=ink,line width=.8pt,rounded corners=2pt,
+    minimum height=11mm,align=center,inner sep=5pt},
+  diagram stage/.style={stage,minimum height=7mm,inner sep=3pt},
+  diagram integrator/.style={diagram stage,draw=integrator,text=integrator},
+  small label/.style={font=\small,align=center,text=quiet},
+  link/.style={-{Latex[length=2mm]},draw=ink,line width=.8pt},
+}
+\input{figures/plots.tex}
+% Sources appear only in the notes rendering; the \vfill keeps slide layout.
+\newcommand{\source}[1]{\par\vfill\note{\par\raggedright\textbf{Source:} #1\par}}
+\newcommand{\srcpaper}[1]{\textcolor{srcpaper}{#1}}
+\newcommand{\srccode}[1]{\textcolor{srccode}{#1}}
+\newcommand{\srcproject}[1]{\textcolor{srcproject}{#1}}
+% A tag in the bottom right corner for a piece the user built.
+\newcommand{\built}[1]{\begin{tikzpicture}[remember picture,overlay]
+  \node[anchor=south east,draw=teal,text=teal,rounded corners=2pt,font=\small,inner sep=3pt]
+    at ([xshift=-8mm,yshift=7mm]current page.south east) {built: #1};
+\end{tikzpicture}}
+\newcommand{\join}{\mathbin{\bowtie}}
+\newcommand{\Dlt}{\textcolor{dltc}{\mathit{Dlt}}}
+% A part's divider line under the title.
+\newcommand{\partline}[1]{{\color{quiet}\small #1}\par}
+
+\title{COL: Results So Far, Eleven Views}
+\date{2026-12-28}
+
+\begin{document}
+
+% 1
+\begin{frame}{COL: results so far, eleven views}
+  \vfill
+  \begin{enumerate}
+    \item What the merged-index mode stores
+    \item One scan, shared across readers and views
+    \item One reader, several IVM operators
+    \item Latency: totals, tails, reads
+  \end{enumerate}
+  \vfill
+  \raggedright\small\color{quiet} SF 10, one worker, 1 GiB cgroup, SSD; eleven views
+  $V_3$, $V_{12}$, $V_4$, $V_{10}$, $V_5$, $V_{18}$, $V_7$, $V_8$, $V_{22}$, $V_{13}$, $V_{21}$.
+  \source{\srcproject{col-ivm/MEASUREMENT.md, Current state and Pending; the measurement versions 37 (images) and 38 (code).}}
+\end{frame}
+
+% ---------------------------------------------------------------- Part 1
+% 2
+\begin{frame}{Review: a view splits at the sort boundary}
+  \built{trie pipeline, 2026-12-09}
+  \vfill\centering\resizebox{!}{0.72\textheight}{\input{figures/v5-boundary.tex}}\par\vfill
+  \source{\srcproject{pipeline-boundary.md; decisions.md, 2026-12-09: views beyond the trie split at a sort boundary; col-ivm/CIRCUIT.md, V5, reconstructed.}
+    \srccode{TRIE\_PIPELINE\_REGION, STORED\_W\_REGION, Stream::shared\_pipeline\_output.} The stored $W$ is needed because Supplier can change; Nation and Region are assumed unchanging, so they keep only their integrals. Native runs the optimizer's bushy plan, with both inputs of every join traced.}
+\end{frame}
+
+% 3
+\begin{frame}{What the merged-index mode stores}
+  \vfill\centering\small
+  \begin{tabular}{@{}llll@{}}
+    \toprule Structure & Where & Views & GB\\\midrule
+    \textcolor{teal}{MI\_C} & trie & all eleven & 6.78\\
+    stored $W_s$ (by \texttt{l\_suppkey}) & above & $V_5$, $V_7$, $V_8$ & 7.04\\
+    stored $W_p$ (by \texttt{l\_partkey}) & above & $V_8$ & 1.87\\
+    stored $W_{21}$ (by \texttt{l\_suppkey}) & above & $V_{21}$ & 0.04\\
+    Supplier, Part traces & above & $V_5$ $V_7$ $V_8$ $V_{21}$; $V_8$ & 0.14\\
+    Nation, Region integrals & above & $V_{10}$ $V_5$ $V_7$ $V_8$ $V_{21}$ & 25, 5 rows\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright\normalsize $V_3$, $V_{12}$, $V_4$, $V_{18}$, $V_{22}$, $V_{13}$: nothing beyond MI\_C. The readers supply their state.
+  \source{\srcproject{col-ivm/expected\_traces.json, reconstructed state\_above\_region; CIRCUIT.md (V4, V18, V22: the aggregate's state is the readers).}
+    GB: version 37 images, dbgen keys, image\_space.py (r5-raw-2026-12-26, logs/analysis/space-v37-mi.md). Traces matched to roles by row count: $W_p$ has $V_8$'s 18,227,506 rows, $W_{21}$ $V_{21}$'s 990,572; Supplier 100,000, Part 2,000,000. The integrals are delay-operator files, not run files.}
+\end{frame}
+
+% 4
+\begin{frame}{The paper counts the index; the implementation keeps more}
+  \vfill\centering\small
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.43\linewidth}>{\raggedright\arraybackslash}p{0.47\linewidth}@{}}
+    \toprule \srcpaper{Paper} & Implementation\\\midrule
+    Index entries: a key and a pointer, 0.20 per base row, with MI\_C as the tables' storage &
+      MI\_C beside the base tables, payloads of eleven queries' columns: 6.78 GB\\[4pt]
+    ``Stores no derived data'' & three stored $W$ above the boundary: 8.95 GB\\[4pt]
+    No table outside the trie & Supplier and Part traces, Nation and Region integrals\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright\normalsize The paper needs a sentence on the stored $W$.
+  \source{\srcpaper{merged-indexes-ivm, sections/maintenance.tex (``M-IVM stores 0.20 index entries per base row beyond the base tables \ldots\ each holds a key and a pointer''); scope\_def.tex (``stores no derived data''); introduction.tex (``space comparable to indexes over base tables'').}
+    \srcproject{decisions.md, 2026-12-03: COL's payloads are the union of its eleven queries' columns; 2026-12-15: the stored W is an explicit named trace.}}
+\end{frame}
+
+% 5
+\begin{frame}{State that maintains the views: 80\% smaller}
+  \vfill\centering\input{figures/space-bars.tex}\par\vfill
+  \raggedright 77.77 GB of native traces against 15.87 GB: MI\_C plus the state above the boundary.
+  \source{\srcproject{col-ivm/MEASUREMENT.md, Disk space with eleven views (images-v37, dbgen keys; uuid keys: 78.08 against 16.05 GB, 79\%).}
+    Native leaves out 4.30 GB of traces that only a Nation or Region change reads (the size comparison's exclusion). Not like-for-like in columns: MI\_C carries all eleven COL queries' columns. Measured before any refresh.}
+\end{frame}
+
+% ---------------------------------------------------------------- Part 2
+% 6
+\begin{frame}{Example circuit: $V_3$'s two joins}
+  \built{supplied-snapshot join}
+  \vfill\centering\resizebox{!}{0.58\textheight}{\input{figures/circuit-feed.tex}}\par\vfill
+  \source{\srccode{q3-trie-view-circuit: join\_index\_with\_snapshot\_readers (crates/dbsp/src/mono.rs) $\to$ dyn\_join\_generic\_with\_snapshot\_readers (operator/dynamic/join.rs).} \srcproject{decisions.md, 2026-11-11: DBSP's operators stay; the partner reads become readers.}}
+\end{frame}
+
+% 7
+\begin{frame}[fragile]{One scan serves a view's readers}
+  \built{prefix filter, lazy values}
+  \vfill
+  \begin{columns}[c]
+    \begin{column}{0.47\textwidth}\footnotesize
+\begin{verbatim}
+capture(Dlt):
+  each source turns Dlt's keys
+  into request prefixes
+for group g in touched groups:
+  seek g; prefix filter skips runs
+  for key in merge(Old runs, Dlt):
+    keepers = readers asking for key
+    if keepers: decode it once
+build driving deltas from Dlt
+\end{verbatim}
+    \end{column}
+    \begin{column}{0.5\textwidth}\centering
+      {\tikzset{col delta, show ranges,
+         itree rec C6/.append style={opacity=0.4}, itree node C6/.append style={opacity=0.4}}%
+       \resizebox{\linewidth}{!}{\coltxntree{C5/L11/{touched: scanned}/1.15, C6/C6/{passed: one seek}/1.15}}}
+    \end{column}
+  \end{columns}
+  \vfill
+  \source{\srccode{reader::capture, reader::route, ScanSession::next\_group and seek\_group (crates/dbsp/src/trace/merged\_index/session.rs), RunMerge::seek\_group (run\_merge.rs).}
+    \srcproject{shared-traversal.md; decisions.md, 2026-11-19: group seeks skip runs by a prefix filter; 2026-12-07: a request filter drops requests, not delta rows.} The scan-session deck (2026-12-10) has the decode counts of this transaction, pinned by q3::tests.}
+\end{frame}
+
+% 8
+\begin{frame}[fragile]{One scan serves every view}
+  \built{one scan for all views}
+  \vfill
+  \begin{columns}[c]
+    \begin{column}{0.34\textwidth}\footnotesize
+\begin{verbatim}
+collect(views):
+  shared = {C+, O-, O+, L-}
+  queries = views' queries
+  each: add_source(shared)
+  scan(own readers + shared)
+  seal every reader
+\end{verbatim}
+    \end{column}
+    \begin{column}{0.64\textwidth}\centering
+      \resizebox{\linewidth}{!}{\input{figures/scan-views.tex}}
+    \end{column}
+  \end{columns}
+  \vfill
+  \raggedright A view outside the build registers nothing.
+  \source{\srccode{ColViews::collect (merged-index-col/src/col\_views.rs), ColTransaction::scan (col\_transaction.rs), SharedReaders (col\_scan.rs), SharedReader::add\_source (crates/dbsp/src/trace/merged\_index/reader/shared.rs).}
+    \srcproject{view-sharing.md; decisions.md, 2026-12-04: one scan, several queries.}}
+\end{frame}
+
+% ---------------------------------------------------------------- Part 3
+% 9
+\begin{frame}{Readers shared across views}
+  \vfill\centering\resizebox{!}{0.74\textheight}{\input{figures/readers-bipartite.tex}}\par\vfill
+  \source{\srccode{SharedReaders (col\_scan.rs); q3::LINE\_CONSUMERS; add\_source calls in q3.rs, q12.rs, q4.rs, q13.rs, q21.rs, q22.rs; per\_node.rs (V4, V18, V22).}
+    $J^{+}$ is hook-built; its line sources: every line ($V_3$, $V_5$, $V_8$, $V_{18}$), returned lines ($V_{10}$), lines shipped 1995--96 ($V_7$). $V_{21}$'s own: $LO^{-}$ (distinct's input), $P^{+}$, $N^{+}$ (aggregate input), $D^{-}$, $LO^{+}$.}
+\end{frame}
+
+% 10
+\begin{frame}{One sealed batch, three operators: $O^{+}$}
+  \vfill\centering\resizebox{\linewidth}{!}{\input{figures/oplus-zoom.tex}}\par\vfill
+  \raggedright Each delta key must be a request of some source: the contract check.
+  \source{\srccode{q12.rs, q4.rs (LateLines), q21.rs (LateLines): add\_source on shared.orders\_after; TransactionViews::partner and require\_requested (crates/dbsp/src/trace/merged\_index/transaction.rs); join\_index\_with\_snapshot\_readers.}}
+\end{frame}
+
+% ---------------------------------------------------------------- Part 4
+% 11
+\begin{frame}{Total latency: the gap widens with $K$}
+  \vfill\centering\input{figures/headline.tex}\par\vfill
+  \raggedright\small Budgets; RF1 and RF2 pooled. Merged index lower by 27--57\% (dbgen), 52--74\% (uuid).
+  \source{data/headline.csv from data/extract\_latency.py over r5-raw-2026-12-26 (version 38, prefetch window 0). Mark: p50; whisker: p99; dash: p90. Total = base\_ms + ivm\_ms per transaction, index upkeep included. Pooled: all transactions of refreshes 2--6, 30,145 at $K = 10$ and 377 at $K = 1\,000$; RF2's longer transactions set the tail. Per-RF figures equal MEASUREMENT.md's (test\_extract\_latency.py). One repetition per cell; clustered customers.}
+\end{frame}
+
+% 12
+\begin{frame}{Tails stay in proportion}
+  \vfill\centering\input{figures/tail-ratio.tex}\par\vfill
+  \raggedright\small Budgets: both modes' p99 within 1.7$\times$ their p50.
+  \source{data/tail\_ratio.csv, pooled total. Under stock with dbgen keys at $K = 10$, native's p99 is 34$\times$ its p50 (Appendix B).}
+\end{frame}
+
+% 13
+\begin{frame}{Reduction of the total, every cell}
+  \vfill\centering\input{figures/heatmap.tex}\par\vfill
+  \raggedright\small Merged index's reduction of native's pooled total: 27--77\% at p50, 29--98\% at p99.
+  \source{data/heatmap.csv: (native $-$ merged) / native, pooled RF1 and RF2, version 38, prefetch window 0. dbgen stock $K = 10$: native ran short of memory (Appendix B).}
+\end{frame}
+
+% 14
+\begin{frame}{Fewer device reads: 733 against 333 per transaction}
+  \vfill\centering\input{figures/mechanism.tex}\par\vfill
+  \raggedright\small dbgen, $K = 100$, budgets. Compactions in the window: 35 against 9.
+  \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads: worker (foreground), merger (background), driver and index upkeep (other: the scan runs on the driver's thread). The merged index's partner-trace reads are the traces above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
+\end{frame}
+
+% 15
+\begin{frame}{Prefetch window 4: both modes gain}
+  \vfill\centering\input{figures/prefetch.tex}\par\vfill
+  \raggedright\small uuid keys. Native 12--34\% faster, merged index 3--33\%; its lead stays 62--78\%.
+  \source{data/prefetch.csv from MEASUREMENT.md, Prefetch window 4, uuid keys (per RF: the window 4 runs are not in the tarball). Read-ahead: a cursor has up to $N$ blocks per run and column outstanding for keys known ahead of time (batched-partner-reads.md). Lines: p50; open marks: p99. \srcproject{q14-ivm-baseline/MI\_P-AGAINST-COL.md: COL's lead does not depend on the window, MI\_P's does; at window 1, native's requests come too late (its cursor overtook 43\% of them).}}
+\end{frame}
+
+% 16
+\begin{frame}{The eleventh view: native pays more}
+  \vfill\centering\input{figures/views-10-11.tex}\par\vfill
+  \raggedright\small Adding $V_{21}$: native's p50 +26 to +46\%, the merged index's $-$3 to +37\%.
+  \source{data/views\_10\_11.csv: version 36 (ten views) against version 38 (eleven), budgets, pooled. Different code and images; one repetition each. MEASUREMENT.md records an unexplained shift of the merged index's base under stock between the two.}
+\end{frame}
+
+% 17
+\begin{frame}{Summary}
+  \vfill
+  \begin{itemize}
+    \item State that maintains the views: 80\% smaller; the stored $W$ is most of what is left.
+    \item One scan per transaction serves eleven views; four readers are shared.
+    \item Total latency lower in all 12 cells, at p50 and p99.
+    \item Next: one view's cost, the default window, \texttt{--runs 3}.
+  \end{itemize}
+  \vfill
+  \source{\srcproject{col-ivm/MEASUREMENT.md, Pending: Linux campaign.}}
+\end{frame}
+
+% ---------------------------------------------------------------- Appendix
+% A
+\begin{frame}{Appendix A: setup}
+  \vfill\small
+  \begin{itemize}
+    \item SF 10: 1.5 M customers, 15 M orders, 60 M lines; three RF1/RF2 pairs of 15,000 orders.
+    \item $K$: rows per transaction, whole orders; clustered customers only.
+    \item Arms: stock (512 MiB cache) and budgets (448 MiB cache, 64 MiB memtable).
+    \item One worker; 1 GiB cgroup, no swap; SSD; O\_DIRECT storage files.
+    \item Refresh 1 left out; one repetition per cell.
+  \end{itemize}
+  \vfill
+  \source{\srcproject{col-ivm/MEASUREMENT.md, Settings of every run, Inputs; DECISIONS.md, 2026-12-03 (the memory arms).}}
+\end{frame}
+
+% B
+\begin{frame}{Appendix B: native short of memory (dbgen, $K = 10$, stock)}
+  \vfill\centering
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule Pooled total (ms) & p50 & p99 & max\\\midrule
+    native & 112.5 & 3\,773.6 & 23\,891.3\\
+    merged index & 49.9 & 80.3 & 246.2\\\bottomrule
+  \end{tabular}\par\vfill
+  \raggedright Native reached \texttt{memory.max} 6.9 million times; no run was killed.
+  \source{data/latency.csv (version 38, dbgen, $K = 10$, stock, pooled). \srcproject{MEASUREMENT.md, Version 38: native ran short of memory at K = 10 under stock; a rerun at a larger limit has not been made.}}
+\end{frame}
+
+% C
+\begin{frame}{Appendix C: sources and scope}
+  \small\raggedright
+  \srcpaper{Paper}: \texttt{merged-indexes-ivm/sections/}.\par\smallskip
+  \srccode{Code}: \texttt{crates/dbsp/src/trace/merged\_index/}; \texttt{experiments/merged-index-col/};
+  \texttt{experiments/col-ivm/}.\par\smallskip
+  \srcproject{Project}: \texttt{col-ivm/MEASUREMENT.md}, \texttt{pipeline-boundary.md}, \texttt{view-sharing.md}, \texttt{decisions.md}.\par\smallskip
+  Data: \texttt{data/*.csv}, from the raw manifests by \texttt{data/extract\_latency.py}.\par\bigskip
+  Scope: one worker; the index is secondary, beside Feldera's base tables; every figure measured,
+  one repetition per cell.
+\end{frame}
+
+\end{document}

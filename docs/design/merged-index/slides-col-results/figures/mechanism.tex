@@ -1,0 +1,19 @@
+% Part 4: device read operations per transaction by thread and read owner, dbgen keys,
+% K = 100, budgets, refreshes 2-6 pooled. data/mechanism.csv (run_counts.device_reads).
+\pgfplotstableread[col sep=comma]{data/mechanism.csv}\mechanism
+\begin{tikzpicture}
+  \begin{axis}[deck axis, ybar stacked, bar width=16mm, height=0.66\textheight,
+      width=0.62\linewidth, ymin=0, ymax=800, enlarge x limits=0.5,
+      xtick=data, xticklabels={native, merged index},
+      ylabel={device reads per transaction},
+      legend style={at={(1.03,0.5)}, anchor=west}, legend cell align=left,
+      reverse legend]
+    \addplot[fill=integrator, draw=none] table[x expr=\coordindex, y=worker_partner] {\mechanism};
+    \addplot[fill=integrator!45, draw=none] table[x expr=\coordindex, y=worker_state] {\mechanism};
+    \addplot[fill=quiet!55, draw=none] table[x expr=\coordindex, y=merger] {\mechanism};
+    \addplot[fill=teal, draw=none] table[x expr=\coordindex, y=index] {\mechanism};
+    \addplot[fill=quiet!20, draw=none] table[x expr=\coordindex, y=other_state] {\mechanism};
+    \legend{worker: join partner traces, worker: other operator state,
+      merger: compaction, driver and upkeep: MI\_C, driver and upkeep: other}
+  \end{axis}
+\end{tikzpicture}

@@ -19,8 +19,12 @@ Written to --out (default: this file's directory):
   twelve cells.
 - `reads.csv`: version 38, device read operations per transaction by thread and read owner,
   pooled, for every cell.
+- `mechanism.csv`: the same reads for MECHANISM_CELL, one row per mode, one column per bar
+  segment.
 - `views_10_11.csv`: `budgets`, pooled total p50 and p99 at ten views (version 36) and eleven
   (version 38).
+- `prefetch.csv`: per-RF total p50 and p99 at prefetch windows 0 and 4, uuid keys, from
+  MEASUREMENT.md's tables (the window 4 runs are not in the tarball).
 """
 
 from __future__ import annotations
@@ -156,15 +160,93 @@ def headline_rows(rows: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
 def heatmap_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The merged index's reduction of the pooled total, every version 38 cell."""
     out = []
-    for keys in ("dbgen", "uuid"):
-        for arm in ("stock", "budgets"):
-            for k in (10, 100, 1000):
-                cell = dict(version=38, keys=keys, k=k, arm=arm, scope="pooled", part="total")
-                native = lookup(rows, mode="native", **cell)
-                merged = lookup(rows, mode="merged-index", **cell)
-                out.append({"keys": keys, "arm": arm, "k": k,
-                            "p50": reduction(native["p50"], merged["p50"]),
-                            "p99": reduction(native["p99"], merged["p99"])})
+    # `row` counts from the bottom of the grid (pgfplots' y), so dbgen under stock is on top;
+    # `column` is K's position. The rows are in mesh order: column fastest.
+    grid_rows = [("uuid", "budgets"), ("uuid", "stock"), ("dbgen", "budgets"), ("dbgen", "stock")]
+    for row_index, (keys, arm) in enumerate(grid_rows):
+        for column, k in enumerate((10, 100, 1000)):
+            cell = dict(version=38, keys=keys, k=k, arm=arm, scope="pooled", part="total")
+            native = lookup(rows, mode="native", **cell)
+            merged = lookup(rows, mode="merged-index", **cell)
+            out.append({"keys": keys, "arm": arm, "k": k, "column": column, "row": row_index,
+                        "p50": reduction(native["p50"], merged["p50"]),
+                        "p99": reduction(native["p99"], merged["p99"])})
+    return out
+
+
+# The mechanism slide's cell, and its bar segments: (thread, read owner, label). Threads are
+# DBSP's `foreground` (the worker), `background` (the merger) and `other` (the driver thread,
+# which runs the scan session, and the index's upkeep thread).
+MECHANISM_CELL = dict(keys="dbgen", k=100, arm="budgets")
+READ_SEGMENTS = (
+    ("foreground", "partner_trace", "worker_partner"),
+    ("foreground", "query", "worker_state"),
+    ("foreground", "requested_slice", "worker_slice"),
+    ("background", "query", "merger"),
+    ("other", "merged_index", "index"),
+    ("other", "query", "other_state"),
+)
+
+
+def mechanism_rows(reads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per mode: reads per transaction of each segment, for MECHANISM_CELL."""
+    out = []
+    for mode in MODES:
+        chosen = [r for r in reads if r["mode"] == mode
+                  and all(r[key] == value for key, value in MECHANISM_CELL.items())]
+        known = {(thread, owner) for thread, owner, _ in READ_SEGMENTS}
+        unknown = {(r["thread"], r["owner"]) for r in chosen} - known
+        if unknown:
+            raise SystemExit(f"reads with no bar segment: {sorted(unknown)}")
+        row: dict[str, Any] = {"mode": mode}
+        for thread, owner, label in READ_SEGMENTS:
+            row[label] = sum(r["per_transaction"] for r in chosen
+                             if r["thread"] == thread and r["owner"] == owner)
+        out.append(row)
+    return out
+
+
+def measurement_table(heading: str, after: str | None = None) -> list[list[str]]:
+    """The body rows of the first Markdown table under `heading` in MEASUREMENT.md, searched
+    from the section `after` when given; each row a list of stripped cells."""
+    text = (COL_IVM / "MEASUREMENT.md").read_text()
+    if after is not None:
+        text = text[text.index(after):]
+    table = text[text.index(heading):].split("\n\n")[1]
+    return [[cell.strip() for cell in line.strip("|").split("|")]
+            for line in table.splitlines()[2:]]
+
+
+def total_table(rows: list[list[str]]) -> dict[tuple[str, int, str, str, str], tuple[float, ...]]:
+    """A MEASUREMENT.md total table: (keys, K, arm, mode, rf) -> (p50, p95, p99)."""
+    totals = {}
+    for cells in rows:
+        keys, k = cells[0], int(cells[1].replace(",", ""))
+        arm = "budgets" if cells[2].startswith("budgets") else "stock"
+        for column, (scope, mode) in enumerate(
+                [("rf1", "native"), ("rf1", "merged-index"),
+                 ("rf2", "native"), ("rf2", "merged-index")], start=3):
+            totals[keys, k, arm, mode, scope] = tuple(
+                float(x) for x in re.split(r"\s*/\s*", cells[column]))
+    return totals
+
+
+TOTAL_HEADING = ("**The total (`base_ms + ivm_ms`, added per transaction; ms, p50 / p95 / p99), "
+                 "refreshes 2 and later:**")
+ELEVEN_VIEWS = "### Total latency with eleven views"
+WINDOW_4 = "**Total latency at window 4** (ms, p50 / p95 / p99, refreshes 2 and later):"
+
+
+def prefetch_rows() -> list[dict[str, Any]]:
+    """Per-RF total p50 and p99 at windows 0 and 4, uuid keys: MEASUREMENT.md's tables (the
+    window 4 runs are not in the raw tarball, so the slide is per RF, not pooled)."""
+    window0 = total_table(measurement_table(TOTAL_HEADING, after=ELEVEN_VIEWS))
+    window4 = total_table(measurement_table(WINDOW_4))
+    out = []
+    for (keys, k, arm, mode, scope), (p50, _, p99) in sorted(window4.items()):
+        before = window0[keys, k, arm, mode, scope]
+        out.append({"keys": keys, "k": k, "arm": arm, "mode": mode, "rf": scope,
+                    "w0_p50": before[0], "w0_p99": before[2], "w4_p50": p50, "w4_p99": p99})
     return out
 
 
@@ -228,7 +310,10 @@ def main(argv: list[str]) -> int:
     write_csv(args.out / "headline.csv", headline)
     write_csv(args.out / "tail_ratio.csv", ratios)
     write_csv(args.out / "heatmap.csv", heatmap_rows(rows))
-    write_csv(args.out / "reads.csv", read_rows(runs))
+    reads = read_rows(runs)
+    write_csv(args.out / "reads.csv", reads)
+    write_csv(args.out / "mechanism.csv", mechanism_rows(reads))
+    write_csv(args.out / "prefetch.csv", prefetch_rows())
     write_csv(args.out / "views_10_11.csv", views_rows(rows))
     print(f"{len(runs)} runs, {len(rows)} latency rows -> {args.out}")
     return 0

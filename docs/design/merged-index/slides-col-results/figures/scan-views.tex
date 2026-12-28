@@ -1,0 +1,26 @@
+% Part 2: one scan across views. Each built view's query registers its sources on the
+% shared readers when ColViews::collect builds it; ColTransaction::scan then runs one capture
+% and one ScanSession for every query's readers and the shared ones.
+\begin{tikzpicture}[
+    query/.style={diagram stage, minimum width=27mm, font=\small},
+    shared/.style={draw=teal, text=teal, line width=.9pt, rounded corners=2pt,
+      minimum height=6mm, minimum width=10mm, inner sep=2pt, font=\small}]
+  \foreach \q/\label [count=\i] in {
+      chain/{chain: $V_3 V_{10} V_5 V_7 V_8 V_{18}$},
+      q12/{$V_{12}$}, q4/{$V_4$}, q18/{$V_{18}$: $S^+$, $Q^-$},
+      q22/{$V_{22}$: $N^+$, $D^-$}, q13/{$V_{13}$: no reader}, q21/{$V_{21}$: five readers}} {
+    \node[query, text width=40mm] (\q) at (0, -\i*0.78) {\label};
+  }
+  \node[draw=ink, dashed, fit=(chain)(q21), inner sep=2mm, label={[small label]above:built views' queries}] (qs) {};
+
+  \foreach \r/\label [count=\i] in {cp/{$C^{+}$}, om/{$O^{-}$}, op/{$O^{+}$}, lm/{$L^{-}$}} {
+    \node[shared] (\r) at (4.3, -1.3 - \i*0.85) {\label};
+  }
+  \node[draw=teal, dashed, fit=(cp)(lm), inner sep=2mm, label={[small label]above:shared readers}] (sh) {};
+  \draw[link, draw=quiet] (qs.east |- sh.west) -- node[small label, below, font=\scriptsize] {add\_source} (sh.west);
+
+  \node[diagram stage, draw=teal, text=teal, text width=32mm, minimum height=26mm] (scan) at (8.9, -3.4)
+    {one capture of $\mathit{Dlt}$\\[3pt]one ScanSession\\[3pt]one route};
+  \draw[flow] (sh.east) -- (scan.west |- sh.east);
+  \draw[flow] (qs.north east) to[bend left=18] node[small label, above, pos=0.35] {own readers} (scan.north);
+\end{tikzpicture}

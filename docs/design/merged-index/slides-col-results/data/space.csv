@@ -1,0 +1,3 @@
+mode,operator_traces,merged_index,w_s,w_p,w_21,part_trace,supplier_trace,views,base
+native,77.77,0,0,0,0,0,0,24.01,15.40
+merged-index,0,6.78,7.040,1.872,0.039,0.129,0.007,23.99,15.40
