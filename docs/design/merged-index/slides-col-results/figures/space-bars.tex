@@ -3,6 +3,19 @@
 % Amber: the three stored pipeline outputs (V5/V7/V8's by l_suppkey, V8's by l_partkey, V21's).
 % Plum: the Part and Supplier traces above the boundary, DBSP operator state like native's traces.
 \pgfplotstableread[col sep=comma]{data/space.csv}\spacetable
+% The merged index's other state above the pipeline is too thin to see: point to it.
+\pgfplotstablegetelem{1}{base}\of{\spacetable}\let\calloutbase\pgfplotsretval
+\pgfplotstablegetelem{1}{views}\of{\spacetable}\let\calloutviews\pgfplotsretval
+\pgfplotstablegetelem{1}{part_trace}\of{\spacetable}\let\calloutpart\pgfplotsretval
+\pgfplotstablegetelem{1}{supplier_trace}\of{\spacetable}\let\calloutsupplier\pgfplotsretval
+\pgfmathsetmacro{\calloutx}{\calloutbase+\calloutviews}
+\pgfmathsetmacro{\calloutgb}{\calloutpart+\calloutsupplier}
+\pgfplotstablegetelem{1}{merged_index}\of{\spacetable}\let\calloutmi\pgfplotsretval
+\pgfplotstablegetelem{1}{w_s}\of{\spacetable}\let\calloutws\pgfplotsretval
+\pgfplotstablegetelem{1}{w_p}\of{\spacetable}\let\calloutwp\pgfplotsretval
+\pgfplotstablegetelem{1}{w_21}\of{\spacetable}\let\calloutwtwentyone\pgfplotsretval
+% The end of the merged index's bar, where the label starts.
+\pgfmathsetmacro{\calloutend}{\calloutx+\calloutgb+\calloutws+\calloutwp+\calloutwtwentyone+\calloutmi}
 \begin{tikzpicture}
   \begin{axis}[
       xbar stacked, bar width=9mm, width=0.92\linewidth, height=46mm,
@@ -13,7 +26,7 @@
       ticklabel style={font=\small}, axis x line*=bottom, axis y line*=left,
       legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=3,
         draw=none, column sep=4pt},
-      reverse legend=false]
+      reverse legend=false, clip=false]
     % From the axis outward: what both modes keep, then what each mode adds.
     \addplot[fill=quiet!15, draw=none] table[y expr=\coordindex, x=base]{\spacetable};
     \addplot[fill=quiet!35, draw=none] table[y expr=\coordindex, x=views]{\spacetable};
@@ -25,5 +38,9 @@
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex, x=operator_traces]{\spacetable};
     \legend{base tables, materialized views, other state above pipeline, stored pipeline outputs, MI\_C,
       native operator traces}
+    \draw[integrator, line width=0.6pt, -{Stealth[length=1.6mm]}]
+      (axis cs:\calloutend,1) ++(14mm,0) node[anchor=west, font=\scriptsize, text=integrator]
+      {other state above pipeline: \pgfmathprintnumber[fixed, precision=2]{\calloutgb}\,GB}
+      .. controls +(-6mm,7mm) and +(0,7mm) .. (axis cs:\calloutx,1.35);
   \end{axis}
 \end{tikzpicture}
