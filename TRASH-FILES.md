@@ -168,3 +168,7 @@ docs/design/merged-index/slides-scan-session/body.tex - moved to TRASH/docs/desi
 docs/design/merged-index/slides-scan-session/figures/group-scan.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
 docs/design/merged-index/slides-scan-session/figures/hook-order.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
 docs/design/merged-index/slides-scan-session/figures/sort-boundary.tex - deleted (safe: git-tracked) - replaced by the instance-tree figures and the Q10 plan figure
+sql-to-dbsp-compiler/experiments/col-ivm/target/view-check/full/data - moved to TRASH/sql-to-dbsp-compiler/experiments/col-ivm/target/view-check/full/data - stale SF0.01 data without supplier/region; view_check regenerates it
+TRASH/sql-to-dbsp-compiler/experiments/q3-ivm-baseline - purged - untouched for 14 days
+TRASH/worktree-a73af28bf40fea755.patch - purged - untouched for 14 days
+TRASH/worktree-ab7ded9560fe4a5a7.patch - purged - untouched for 14 days
