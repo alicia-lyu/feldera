@@ -1,6 +1,6 @@
 # COL results so far: advisor presentation
 
-This 16:9 Beamer, TikZ and pgfplots deck reports the COL experiment's results with eleven views, for the advisor meeting of 2026-12-28. It has **17 main slides and four appendix slides**, one page each except slide 9, whose six reveals make 26 pages. The plan it follows is `~/.claude/plans/2026-12-28-advisor-deck-col-experiment-results-so-far-eleven-views.md`, whose design choices the user made on 2026-12-28.
+This 16:9 Beamer, TikZ and pgfplots deck reports the COL experiment's results with eleven views, for the advisor meeting of 2026-12-28. It has **15 main slides and six appendix slides**, one page each except slide 9, whose six reveals make 26 pages. The plan it follows is `~/.claude/plans/2026-12-28-advisor-deck-col-experiment-results-so-far-eleven-views.md`, whose design choices the user made on 2026-12-28.
 
 ## Build and deliverables
 
@@ -24,10 +24,10 @@ sh build.sh
 | 3–5 | What the merged-index mode stores: V5's query tree split at the sort boundary, the inventory of structures (trie, at boundary, above), and disk space at version 37 |
 | 6–8 | The shared scan: V3's circuit, one scan across a view's readers (symbolic pseudocode, the tree with its reader rows), one scan across views (the starter version: every view registers its own readers) |
 | 9–10 | Shared readers: the reader-to-view graph, revealed view by view after the chain's consumers, and `O⁺` handed to three views' joins |
-| 11–16 | Latency: total against K (stacked percentile bars), CDFs of dbgen K = 10 under budgets and under stock, reduction heatmaps, device reads by thread and owner, ten against eleven views |
-| 17 | Summary |
+| 11–14 | Latency: total against K (stacked percentile bars), reduction heatmaps, device reads by thread and owner, ten against eleven views |
+| 15 | Summary |
 
-Appendices: A setup, B sources and scope, C what the paper counts against what is kept, D prefetch window 4.
+Appendices: A setup, B sources and scope, C what the paper counts against what is kept, D prefetch window 4, E and F the CDFs of dbgen K = 10 under budgets and under stock.
 
 ## Data
 
@@ -35,7 +35,7 @@ Every plot reads a CSV in `data/`; no plotted number is typed into a figure.
 
 - `data/extract_latency.py RAW_DIR` writes the latency, read and prefetch CSVs. `RAW_DIR` is `r5-out/` from `r5-raw-2026-12-26.tar.gz` (the Linux host's raw manifests: version 38 at prefetch window 0 and version 36). Extract it outside the repository, for example into a scratch directory. The script reuses `col-ivm/summarize.py`'s nearest-rank percentile and `compare_arms.py`'s rule of refreshes 2 and later.
 - **Pooled** means the transactions of RF1 and RF2 together, refreshes 2 to 6 (the user's choice). Pooled percentiles are new figures; `MEASUREMENT.md` gives per-RF ones.
-- `budgets_cdf.csv` and `stock_cdf.csv` are slides 12 and 13's curves (`\cdfplot` in `figures/cdf.tex`): dbgen keys, K = 10, pooled, one nearest-rank value per permille and mode (the last row is the max).
+- `budgets_cdf.csv` and `stock_cdf.csv` are Appendices E and F's curves (`\cdfplot` in `figures/cdf.tex`): dbgen keys, K = 10, pooled, one nearest-rank value per permille and mode (the last row is the max).
 - `prefetch.csv` comes from `MEASUREMENT.md`'s tables, since the window 4 runs are not in the tarball, so that slide (Appendix D) is per RF.
 - `mechanism.csv` leaves out the driver thread's `query` reads (`EXCLUDED_SEGMENTS`): RF2 discovery and validation, which TXN latency does not time. The run counters do not split them by phase ([LINUX-HANDOFF.md](../../../../sql-to-dbsp-compiler/experiments/col-ivm/LINUX-HANDOFF.md#pending-split-the-driver-threads-reads-by-phase)).
 - `space.csv` is entered by hand from `MEASUREMENT.md`'s disk table and the tarball's `logs/analysis/space-v37-mi.md`. The traces above the pipeline are matched to roles by row count.

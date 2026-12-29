@@ -245,30 +245,14 @@
 \end{frame}
 
 % 12
-\begin{frame}{Under budgets, both modes' tails stay short}
-  \vfill\centering\cdfplot{data/budgets_cdf.csv}{110}{25,0.72}{east}\par\vfill
-  \raggedright\small Budgets, dbgen, $K = 10$. p99 within 1.5$\times$ the median in both modes.
-  \termnotes{\ndbgen{} \nK{} \nbudgets}
-  \source{data/budgets\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). The next slide is the same cell under stock, on its own x axis. Under budgets every cell's p99 is within 1.7$\times$ its p50 in both modes.}
-\end{frame}
-
-% 13
-\begin{frame}{Short of memory, native's p99 is 34$\times$ its p50}
-  \vfill\centering\cdfplot{data/stock_cdf.csv}{4500}{250,0.2}{west}\par\vfill
-  \raggedright\small Stock, dbgen, $K = 10$. Native reached \texttt{memory.max} 6.9 million times; no run was killed.
-  \termnotes{\ndbgen{} \nK{} \nstock}
-  \source{data/stock\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). The previous slide is the same cell under budgets. \srcproject{MEASUREMENT.md, Version 38: native ran short of memory at K = 10 under stock; a rerun at a larger limit has not been made.}}
-\end{frame}
-
-% 14
 \begin{frame}{Reduction of the total, every cell}
   \vfill\centering\input{figures/heatmap.tex}\par\vfill
   \raggedright\small Merged index's reduction of native's pooled total: 27--77\% at p50, 29--98\% at p99.
   \termnotes{\nkeys{} \nK{} \nstock{} \nbudgets}
-  \source{data/heatmap.csv: (native $-$ merged) / native, pooled RF1 and RF2, version 38, prefetch window 0. dbgen stock $K = 10$: native ran short of memory (slide 13).}
+  \source{data/heatmap.csv: (native $-$ merged) / native, pooled RF1 and RF2, version 38, prefetch window 0. dbgen stock $K = 10$: native ran short of memory (Appendix F).}
 \end{frame}
 
-% 15
+% 13
 \begin{frame}{Fewer device reads: 646 against 229 per transaction}
   \vfill\centering\input{figures/mechanism.tex}\par\vfill
   \raggedright\small dbgen, $K = 100$, budgets. Compactions in the window: 35 against 9.
@@ -276,7 +260,7 @@
   \source{data/mechanism.csv: run\_counts.device\_reads.by\_read\_owner, refreshes 2--6 pooled. Threads (ReadThread in crates/dbsp/src/storage/attribution.rs): worker (foreground), merger (background), and other, any further thread: here the Q3 driver's. Left out in both modes (extract\_latency.EXCLUDED\_SEGMENTS): its query-owned reads, the driver's own lookups in the base tables (RF2 discovery, BaseState::native\_lines or the index's lines; BaseState::validate), 87 per transaction in native and 104 in the merged index, since TXN latency times neither (discovery\_ms, checks\_input\_preparation\_ms) and the run counters do not split the two (LINUX-HANDOFF.md, Pending). Its merged\_index reads are the scan session and index upkeep's reads of Old (complete\_net\_delta), both on that thread. The merged index's partner-trace reads are the indexes above the boundary (Part 1). Compactions: MEASUREMENT.md, Pressure and memory.}
 \end{frame}
 
-% 16
+% 14
 \begin{frame}{The eleventh view: native pays more}
   \vfill\centering\input{figures/views-10-11.tex}\par\vfill
   \raggedright\small Adding $V_{21}$: native's p50 +26 to +46\%, the merged index's $-$3 to +37\%.
@@ -284,7 +268,7 @@
   \source{data/views\_10\_11.csv: version 36 (ten views) against version 38 (eleven), budgets, pooled; bars to p50, p90 and p99. Different code and images; one repetition each. MEASUREMENT.md records an unexplained shift of the merged index's base under stock between the two.}
 \end{frame}
 
-% 17
+% 15
 \begin{frame}{Summary}
   \vfill
   \begin{itemize}
@@ -345,6 +329,22 @@
   \raggedright\small uuid keys. Native 12--34\% faster, merged index 3--33\%; its lead stays 62--78\%.
   \termnotes{\nuuid{} \nK{} \nstock{} \nbudgets}
   \source{data/prefetch.csv from MEASUREMENT.md, Prefetch window 4, uuid keys (per RF: the window 4 runs are not in the tarball). Read-ahead: a cursor has up to $N$ blocks per run and column outstanding for keys known ahead of time (batched-partner-reads.md). Bars: solid to p50, lighter to p95, lightest to p99 (the tables give no p90); the window is under each bar. \srcproject{q14-ivm-baseline/MI\_P-AGAINST-COL.md: COL's lead does not depend on the window, MI\_P's does; at window 1, native's requests come too late (its cursor overtook 43\% of them).}}
+\end{frame}
+
+% E
+\begin{frame}{Appendix E: under budgets, both modes' tails stay short}
+  \vfill\centering\cdfplot{data/budgets_cdf.csv}{110}{25,0.72}{east}\par\vfill
+  \raggedright\small Budgets, dbgen, $K = 10$. p99 within 1.5$\times$ the median in both modes.
+  \termnotes{\ndbgen{} \nK{} \nbudgets}
+  \source{data/budgets\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). Appendix F is the same cell under stock, on its own x axis. Under budgets every cell's p99 is within 1.7$\times$ its p50 in both modes.}
+\end{frame}
+
+% F
+\begin{frame}{Appendix F: short of memory, native's p99 is 34$\times$ its p50}
+  \vfill\centering\cdfplot{data/stock_cdf.csv}{4500}{250,0.2}{west}\par\vfill
+  \raggedright\small Stock, dbgen, $K = 10$. Native reached \texttt{memory.max} 6.9 million times; no run was killed.
+  \termnotes{\ndbgen{} \nK{} \nstock}
+  \source{data/stock\_cdf.csv from data/extract\_latency.py: the pooled totals of refreshes 2--6 (30,145 transactions per mode), one point per permille, nearest rank; its p50, p90, p99 and max equal data/latency.csv's (test\_extract\_latency.py). Appendix E is the same cell under budgets. \srcproject{MEASUREMENT.md, Version 38: native ran short of memory at K = 10 under stock; a rerun at a larger limit has not been made.}}
 \end{frame}
 
 \end{document}
