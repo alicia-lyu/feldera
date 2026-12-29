@@ -185,16 +185,15 @@
     \begin{column}{0.4\textwidth}\footnotesize
       \begin{tabbing}
         \hspace{1.2em}\=\hspace{1.2em}\=\hspace{1.2em}\=\kill
-        \textbf{for} each reader $r$: $P_r \gets \mathrm{prefixes}(\mathrm{src}_r(\Dlt))$\\
+        \textbf{for} each reader $r$: $\mathit{Req}_r \gets$ requests from $\Dlt$\\
         \textbf{for} $g \in \mathrm{touched}(\Dlt)$:\\
         \>seek $g$ \hfill{\color{quiet}$\triangleright$ prefix filter skips runs}\\
-        \>\textbf{for} $k \in \mathrm{merge}(\mathit{Old}_g, \Dlt_g)$:\\
-        \>\>$K \gets \{\, r : \exists p \in P_r,\ p \sqsubseteq k \,\}$ \hfill{\color{quiet}$\triangleright$ keepers}\\
-        \>\>\textbf{if} $K \neq \emptyset$: $v \gets \mathrm{decode}(k)$ once;\\
-        \>\>\>give $(k, v)$ to each $r \in K$\\
-        $\Delta \gets$ driving deltas from $\Dlt$
+        \>\textbf{for} each key $k$ in $g$:\\
+        \>\>$\mathit{keepers} \gets \{\, r : k \text{ under some } \mathit{req} \in \mathit{Req}_r \,\}$\\
+        \>\>\textbf{if} $\mathit{keepers} \neq \emptyset$: $v \gets \mathrm{decode}(k)$ once;\\
+        \>\>\>give $(k, v)$ to each $r \in \mathit{keepers}$
       \end{tabbing}
-      {\scriptsize\color{quiet}$P_r$: $r$'s request prefixes; $p \sqsubseteq k$: $p$ is a prefix of $k$. In the tree: red tags are driving rows, whose keys become $P_r$; boxed tags are the entries each keeper takes.}
+      {\scriptsize\color{quiet}$\mathit{Req}_r$: $r$'s requests, key prefixes. In the tree: red tags are driving rows, whose keys become the requests; boxed tags are the entries each keeper takes.}
     \end{column}
     \begin{column}{0.6\textwidth}\centering
       {\tikzset{col delta, q3 reader rows}%
