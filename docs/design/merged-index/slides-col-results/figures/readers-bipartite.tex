@@ -39,12 +39,12 @@
   % Each view's own readers, with what they read.
   \node[small label] at (0, -4.05) {own};
   \node[own] (o18) at (0, -4.6) {$S^{+}$};
-  \node[own] (j18) at (0.95, -4.6) {$Q^{-}$};
+  \node[own, anchor=west] (j18) at ([xshift=1.5mm]o18.east) {$Q^{-}$};
   \node[note] at (-0.95, -4.6) {$V_{18}$. $S$: line quantities per order\\(aggregate input); $Q$: the per-order sum};
   \node[own, on=3] (o4) at (0, -5.5) {$N^{+}$ $D^{-}$};
   \node[note, on=3] at (-0.95, -5.5) {$V_4$. $N$: late lines per order;\\$D$: orders with a late line};
   \node[own, on=4] (o21) at (0, -6.45) {$LO^{-}$ $P^{+}$ $N^{+}$ $D^{-}$};
-  \node[own, on=4] (j21) at (1.6, -6.45) {$LO^{+}$};
+  \node[own, on=4, anchor=west] (j21) at ([xshift=1.5mm]o21.east) {$LO^{+}$};
   \node[note, on=4] at (-1.75, -6.45) {$V_{21}$. $LO$: late lines $\join$ orders (status F); $P$: distinct\\ (order, supplier) pairs; $N$, $D$: their aggregate's input, output};
   \node[own, on=5] (o22) at (0, -7.4) {$N^{+}$ $D^{-}$};
   \node[note, on=5] at (-0.95, -7.4) {$V_{22}$. $N$: orders per customer;\\$D$: customers with an order};
