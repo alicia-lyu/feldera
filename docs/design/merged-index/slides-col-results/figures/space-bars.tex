@@ -1,13 +1,12 @@
 % Part 1: disk space at version 37, dbgen keys (MEASUREMENT.md "Disk space with eleven views";
 % the merged-index split above the pipeline from the tarball's space-v37-mi.md). data/space.csv.
-% Amber: the three stored pipeline outputs (V5/V7/V8's by l_suppkey, V8's by l_partkey, V21's).
-% Plum: DBSP operator state, native's traces and, in the merged-index mode, the Part and Supplier
-% traces above the pipeline.
+% Amber: the two stored pipeline outputs at the boundary (V5/V7/V8's by l_suppkey, V21's).
+% Plum: DBSP operator state, native's traces and, in the merged-index mode, the operator indexes
+% above the boundary: V8's Part join's input (by l_partkey; the circuit names it a stored_w
+% region, but it holds a join's output, not the pipeline's) and the Part and Supplier traces.
 %
-% The merged index's Part and Supplier traces are 0.14 GB, under a pixel on this axis. They sit
-% at the bar's tail after a white gap (\spacegap GB), drawn at least \spacesliver GB wide, and
-% the label beside them gives their true size. The gap and the minimum width lengthen that bar
-% by about 1.4 GB (user, 2026-12-28: the skew is minimal and fine).
+% That state sits at the merged index's bar's tail after a white gap (\spacegap GB), drawn at
+% least \spacesliver GB wide, and the label beside it gives its true size.
 \pgfplotstableread[col sep=comma]{data/space.csv}\spacetable
 \pgfmathsetmacro{\spacegap}{0.7}
 \pgfmathsetmacro{\spacesliver}{0.8}
@@ -16,9 +15,9 @@
 \spacecell{part_trace}\tailpart \spacecell{supplier_trace}\tailsupplier
 \spacecell{base}\tailbase \spacecell{views}\tailviews \spacecell{merged_index}\tailmi
 \spacecell{w_s}\tailws \spacecell{w_p}\tailwp \spacecell{w_21}\tailwtwentyone
-\pgfmathsetmacro{\tailgb}{\tailpart+\tailsupplier}
+\pgfmathsetmacro{\tailgb}{\tailwp+\tailpart+\tailsupplier}
 % Where the merged index's drawn bar ends, so the label starts just past it.
-\pgfmathsetmacro{\tailend}{\tailbase+\tailviews+\tailws+\tailwp+\tailwtwentyone+\tailmi
+\pgfmathsetmacro{\tailend}{\tailbase+\tailviews+\tailws+\tailwtwentyone+\tailmi
   +\spacegap+max(\tailgb,\spacesliver)}
 \begin{tikzpicture}
   \begin{axis}[
@@ -35,19 +34,20 @@
     \addplot[fill=quiet!15, draw=none] table[y expr=\coordindex, x=base]{\spacetable};
     \addplot[fill=quiet!35, draw=none] table[y expr=\coordindex, x=views]{\spacetable};
     \addplot[fill=amber, draw=none] table[y expr=\coordindex,
-      x expr=\thisrow{w_s}+\thisrow{w_p}+\thisrow{w_21}]{\spacetable};
+      x expr=\thisrow{w_s}+\thisrow{w_21}]{\spacetable};
     \addplot[fill=teal, draw=none] table[y expr=\coordindex, x=merged_index]{\spacetable};
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex, x=operator_traces]{\spacetable};
-    % The white gap, then the Part and Supplier traces (zero in native, so its bar is unchanged).
+    % The white gap, then the operator indexes above the boundary (zero in native, so its bar is
+    % unchanged).
     \addplot[fill=white, draw=none, forget plot] table[y expr=\coordindex,
-      x expr={\thisrow{part_trace}+\thisrow{supplier_trace} > 0 ? \spacegap : 0}]{\spacetable};
+      x expr={\thisrow{w_p}+\thisrow{part_trace}+\thisrow{supplier_trace} > 0 ? \spacegap : 0}]{\spacetable};
     \addplot[fill=integrator, draw=none] table[y expr=\coordindex,
-      x expr={\thisrow{part_trace}+\thisrow{supplier_trace} > 0 ?
-        max(\thisrow{part_trace}+\thisrow{supplier_trace}, \spacesliver) : 0}]{\spacetable};
+      x expr={\thisrow{w_p}+\thisrow{part_trace}+\thisrow{supplier_trace} > 0 ?
+        max(\thisrow{w_p}+\thisrow{part_trace}+\thisrow{supplier_trace}, \spacesliver) : 0}]{\spacetable};
     \legend{base tables, materialized views, stored pipeline outputs, MI\_C,
-      native operator indexes, other state above pipeline}
+      native operator indexes, operator indexes above boundary}
     \node[anchor=west, font=\scriptsize, text=integrator, align=left] at (axis cs:\tailend,1)
-      {\,$\leftarrow$ other state above pipeline:\\
-       \,\pgfmathprintnumber[fixed, precision=2]{\tailgb}\,GB (drawn wider)};
+      {\,$\leftarrow$ operator indexes above boundary:\\
+       \,\pgfmathprintnumber[fixed, precision=2]{\tailgb}\,GB (Part join's input, Part, Supplier)};
   \end{axis}
 \end{tikzpicture}
