@@ -21,7 +21,7 @@ sh build.sh
 | --- | --- |
 | 1 | Outline and setup |
 | 2 | Every TPC-H query: which merged index serves it (MI\_C, MI\_P or none), its view's tables and its separate indexes, from the thesis's `tab:tpch` and `tab:tpch-ivm` |
-| 3–5 | What the merged-index mode stores: V5's query tree split at the sort boundary beside V5's and Q5's SQL, the inventory of structures (trie, at boundary, above), and disk space at version 37 |
+| 3–5 | What the merged-index mode stores: V5's query tree split at the sort boundary beside V5's and Q5's SQL, what is stored where in three rows (trie, at boundary, above, matching slide 5's colors), and disk space at version 37 |
 | 6–8 | The shared scan: V3's circuit, one scan across a view's readers (symbolic pseudocode, the tree with its reader rows), one scan across views (the starter version: every view registers its own readers) |
 | 9–10 | Shared readers: the reader-to-view graph, revealed view by view after the chain's consumers, and `O⁺` handed to three views' joins |
 | 11–14 | Latency: total against K (stacked percentile bars), reduction heatmaps, device reads by thread and owner, ten against eleven views |
@@ -49,7 +49,7 @@ Every plot reads a CSV in `data/`; no plotted number is typed into a figure.
 - **Visible term notes.** A slide that shows dbgen, uuid, K, MI, stock or budgets defines them under its caption with `\termnotes{...}` and the `\nkeys`, `\ndbgen`, `\nuuid`, `\nK`, `\nMI`, `\nstock` and `\nbudgets` macros in `main.tex`'s preamble (user, 2026-12-28). These notes are on the slide, not in the speaker notes. K counts changed rows (an order and its line items), not orders.
 - **Words, not symbols.** Say "pipeline output", not `W`, and "TXN latency" for the per-transaction total.
 - **"Index", never "trace" or "integral", on a slide** (user, 2026-12-28): "Supplier index", "native operator indexes". A join joins a relation; its index is a note beside it. Speaker notes keep code names.
-- **What counts as a stored pipeline output.** Only the trie pipeline's own outputs, re-indexed by `l_suppkey` and stored **at** the boundary (the one V5, V7 and V8 share, and V21's), are amber. V8's index by `l_partkey` holds its Supplier join's output, the left input of its Part join: the trace a stock join keeps, so the deck calls it the Part join's input index, plum, above the boundary, with the Supplier and Part indexes. The circuit builds it through `shared_pipeline_output` in a `stored_w` region, so the driver's accounting lists it as a stored W; `data/space.csv` keeps it as `w_p`.
+- **What counts as a stored pipeline output.** Only the trie pipeline's own outputs, re-indexed by `l_suppkey` and stored **at** the boundary (the one V5, V7 and V8 share, and V21's), are amber. V8's index by `l_partkey` holds its Supplier join's output, the left input of its Part join: the trace a stock join keeps, so the deck calls it V8's intermediate join (index), plum, above the boundary, with the Supplier and Part indexes. The circuit builds it through `shared_pipeline_output` in a `stored_w` region, so the driver's accounting lists it as a stored W; `data/space.csv` keeps it as `w_p`.
 - A "built" tag (`\built{...}`) marks a piece the user implemented.
 - Terms follow the root `CLAUDE.md`. Report totals first; every figure must come from a measured artifact or a test.
 

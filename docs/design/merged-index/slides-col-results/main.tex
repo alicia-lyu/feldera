@@ -176,18 +176,16 @@
 % 4
 \begin{frame}{What the merged-index mode stores}
   \vfill\centering\small
-  \begin{tabular}{@{}llll@{}}
-    \toprule Structure & Where & Views & GB\\\midrule
-    \textcolor{teal}{MI\_C} & trie & all eleven & 6.78\\
-    stored pipeline output by \texttt{l\_suppkey} & at boundary & $V_5$, $V_7$, $V_8$ & 7.04\\
-    $V_{21}$'s stored pipeline output (by \texttt{l\_suppkey}) & at boundary & $V_{21}$ & 0.04\\
-    Part join's input index (by \texttt{l\_partkey}) & above & $V_8$ & 1.87\\
-    Supplier, Part indexes & above & $V_5$ $V_7$ $V_8$ $V_{21}$; $V_8$ & 0.14\\
-    Nation, Region indexes & above & $V_{10}$ $V_5$ $V_7$ $V_8$ $V_{21}$ & 25, 5 rows\\\bottomrule
+  \begin{tabular}{@{}llr@{}}
+    \toprule Where & What & GB\\\midrule
+    trie & \textcolor{teal}{MI\_C} & 6.78\\
+    at boundary & \textcolor{amber}{stored pipeline outputs} & 7.08\\
+    above & \textcolor{plum}{operator indexes} & 2.01\\
+     & {\footnotesize\color{quiet}Supplier, Part, $V_8$'s intermediate join; Nation, Region} & \\\bottomrule
   \end{tabular}\par\vfill
   \raggedright\normalsize $V_3$, $V_{12}$, $V_4$, $V_{18}$, $V_{22}$, $V_{13}$: nothing beyond MI\_C. The readers supply their state.
   \source{\srcproject{col-ivm/expected\_traces.json, reconstructed state\_above\_region; CIRCUIT.md (V4, V18, V22: the aggregate's state is the readers).}
-    GB: version 37 images, dbgen keys, image\_space.py (r5-raw-2026-12-26, logs/analysis/space-v37-mi.md). Traces matched to roles by row count: the index by l\_partkey has $V_8$'s 18,227,506 rows, $V_{21}$'s output $V_{21}$'s 990,572; Supplier 100,000, Part 2,000,000. Nation's and Region's indexes are DBSP integrals, delay-operator files, not run files. At boundary: the trie pipeline's own output, re-indexed by l\_suppkey and stored before the join with Supplier. The index by l\_partkey holds $V_8$'s Supplier join's output, the left input of its Part join: the trace a stock join keeps of its input, so it is operator state above the boundary, not a pipeline output. The circuit builds it through Stream::shared\_pipeline\_output, so the driver's accounting lists it as a stored\_w region (pipeline-boundary.md, W\_s and W\_p); only Part reads it.}
+    GB: version 37 images, dbgen keys, image\_space.py (r5-raw-2026-12-26, logs/analysis/space-v37-mi.md). Rows: stored pipeline outputs 7.04 (by l\_suppkey, shared by $V_5$, $V_7$, $V_8$) + 0.04 ($V_{21}$'s); operator indexes 1.87 ($V_8$'s intermediate join, by l\_partkey) + 0.14 (Supplier, Part), Nation and Region 25 and 5 rows. Traces matched to roles by row count: the index by l\_partkey has $V_8$'s 18,227,506 rows, $V_{21}$'s output $V_{21}$'s 990,572; Supplier 100,000, Part 2,000,000. Nation's and Region's indexes are DBSP integrals, delay-operator files, not run files. At boundary: the trie pipeline's own output, re-indexed by l\_suppkey and stored before the join with Supplier. The index by l\_partkey holds $V_8$'s Supplier join's output, the left input of its Part join: the trace a stock join keeps of its input, so it is operator state above the boundary, not a pipeline output. The circuit builds it through Stream::shared\_pipeline\_output, so the driver's accounting lists it as a stored\_w region (pipeline-boundary.md, W\_s and W\_p); only Part reads it.}
 \end{frame}
 
 % 5
@@ -342,7 +340,7 @@
     Index entries: a key and a pointer, 0.20 per base row, with MI\_C as the tables' storage &
       MI\_C beside the base tables, payloads of eleven queries' columns: 6.78 GB\\[4pt]
     ``Stores no derived data'' & two stored pipeline outputs, at the boundary: 7.08 GB\\[4pt]
-    No table outside the trie & operator indexes above the boundary: $V_8$'s Part join's input, Supplier and Part, 2.01 GB; Nation and Region, 30 rows\\\bottomrule
+    No table outside the trie & operator indexes above the boundary: $V_8$'s intermediate join, Supplier and Part, 2.01 GB; Nation and Region, 30 rows\\\bottomrule
   \end{tabular}\par\vfill
   \raggedright\normalsize The paper needs a sentence on the stored pipeline outputs.
   \source{\srcpaper{merged-indexes-ivm, sections/maintenance.tex (``M-IVM stores 0.20 index entries per base row beyond the base tables \ldots\ each holds a key and a pointer''); scope\_def.tex (``stores no derived data''); introduction.tex (``space comparable to indexes over base tables'').}
