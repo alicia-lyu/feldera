@@ -78,6 +78,6 @@
   % Legend.
   \node[anchor=west, font=\scriptsize] at (-0.6, -8.3) {\tikz\draw[rjoin] (0,0) -- (5mm,0); join};
   \node[anchor=west, font=\scriptsize] at (1.4, -8.3) {\tikz\draw[ragg] (0,0) -- (5mm,0); aggregate, distinct};
-  \node[anchor=west, font=\scriptsize] at (4.6, -8.3) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta$pipeline output, $\Delta J$};
-  \node[anchor=west, font=\scriptsize] at (-0.6, -8.75) {\tikz\draw[rleft] (0,0) -- (5mm,0); left join ($V_{22}$: antijoin by NULL padding)};
+  \node[anchor=west, font=\scriptsize] at (4.6, -8.3) {\tikz\draw[rleft] (0,0) -- (5mm,0); left outer join};
+  \node[anchor=west, font=\scriptsize] at (7.4, -8.3) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta$pipeline output, $\Delta J$};
 \end{tikzpicture}
