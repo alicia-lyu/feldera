@@ -21,7 +21,7 @@ sh build.sh
 | --- | --- |
 | 1 | Outline and setup |
 | 2 | Every TPC-H query: which merged index serves it (MI\_C, MI\_P or none), its view's tables and its separate indexes, from the thesis's `tab:tpch` and `tab:tpch-ivm` |
-| 3–5 | What the merged-index mode stores: V5's query tree split at the sort boundary, the inventory of structures (trie, at boundary, above), and disk space at version 37 |
+| 3–5 | What the merged-index mode stores: V5's query tree split at the sort boundary beside V5's and Q5's SQL, the inventory of structures (trie, at boundary, above), and disk space at version 37 |
 | 6–8 | The shared scan: V3's circuit, one scan across a view's readers (symbolic pseudocode, the tree with its reader rows), one scan across views (the starter version: every view registers its own readers) |
 | 9–10 | Shared readers: the reader-to-view graph, revealed view by view after the chain's consumers, and `O⁺` handed to three views' joins |
 | 11–14 | Latency: total against K (stacked percentile bars), reduction heatmaps, device reads by thread and owner, ten against eleven views |

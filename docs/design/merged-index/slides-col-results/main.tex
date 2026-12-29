@@ -141,8 +141,35 @@
 % 3
 \begin{frame}{Review: a view splits at the sort boundary}
   \built{trie pipeline, 2026-12-09}
-  \vfill\centering\resizebox{!}{0.72\textheight}{\input{figures/v5-boundary.tex}}\par\vfill
-  \source{\srcproject{pipeline-boundary.md; decisions.md, 2026-12-09: views beyond the trie split at a sort boundary; col-ivm/CIRCUIT.md, V5, reconstructed.}
+  \begin{columns}[c]
+    \begin{column}{0.46\textwidth}\scriptsize\raggedright
+      \textbf{$V_5$}, the maintained view: Q5's joins, no predicate\par\smallskip
+      {\ttfamily\tiny
+       SELECT c\_custkey, o\_orderkey, o\_orderdate,\\
+       \ \ l\_linenumber, l\_extendedprice, l\_discount,\\
+       \ \ n\_name, r\_name\\
+       FROM Customer c JOIN Orders o ON c\_custkey = o\_custkey\\
+       JOIN Lineitem l ON l\_orderkey = o\_orderkey\\
+       JOIN Supplier s ON l\_suppkey = s\_suppkey\\
+       \ \ AND c\_nationkey = s\_nationkey\\
+       JOIN Nation n ON s\_nationkey = n\_nationkey\\
+       JOIN Region r ON n\_regionkey = r\_regionkey\par}
+      \bigskip
+      \textbf{Q5}, the residual query over $V_5$\par\smallskip
+      {\ttfamily\tiny
+       SELECT n\_name,\\
+       \ \ SUM(l\_extendedprice * (1 - l\_discount)) AS revenue\\
+       FROM V5\\
+       WHERE r\_name = :region\\
+       \ \ AND o\_orderdate >= :date\\
+       \ \ AND o\_orderdate < :date + INTERVAL '1' YEAR\\
+       GROUP BY n\_name ORDER BY revenue DESC\par}
+    \end{column}
+    \begin{column}{0.54\textwidth}\centering
+      \resizebox{\linewidth}{!}{\input{figures/v5-boundary.tex}}
+    \end{column}
+  \end{columns}
+  \source{\srcproject{col-ivm/q3.sql, V5; TPC-H Q5 (the specification's query, parameters as :region and :date); pipeline-boundary.md; decisions.md, 2026-12-09: views beyond the trie split at a sort boundary; col-ivm/CIRCUIT.md, V5, reconstructed.}
     \srccode{TRIE\_PIPELINE\_REGION, STORED\_W\_REGION, Stream::shared\_pipeline\_output.} The stored pipeline output is needed because Supplier can change; Nation and Region are assumed unchanging, so they keep only their integrals. Native runs the optimizer's bushy plan, with both inputs of every join traced.}
 \end{frame}
 
