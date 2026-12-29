@@ -3,6 +3,9 @@
 % each view's own, with a note defining each relation that is not C, O or L (col-ivm/CIRCUIT.md:
 % V18, V4, V21, V22 reconstructed). The chain's two joins serve its six consumers (q3.rs
 % LINE_CONSUMERS). Edges: add_source calls of q3, q12, q4, q13, q21, q22 (merged-index-col/src).
+% A view's own readers are split by the operator that reads them (user, 2026-12-29): V18's Q- and
+% V21's LO+ are join partners, in boxes of their own with join-coloured arrows; the rest feed an
+% aggregate or a distinct (V21's LO- is the distinct's input).
 % Reveals (Beamer overlays): 1 the chain and its consumers, then V12, V4, V21, V22, V13; a hidden
 % part keeps its space (`invisible`), so the layout never moves.
 \begin{tikzpicture}[
@@ -35,11 +38,13 @@
 
   % Each view's own readers, with what they read.
   \node[small label] at (0, -4.05) {own};
-  \node[own] (o18) at (0, -4.6) {$S^{+}$ $Q^{-}$};
+  \node[own] (o18) at (0, -4.6) {$S^{+}$};
+  \node[own] (j18) at (0.95, -4.6) {$Q^{-}$};
   \node[note] at (-0.95, -4.6) {$V_{18}$. $S$: line quantities per order\\(aggregate input); $Q$: the per-order sum};
   \node[own, on=3] (o4) at (0, -5.5) {$N^{+}$ $D^{-}$};
   \node[note, on=3] at (-0.95, -5.5) {$V_4$. $N$: late lines per order;\\$D$: orders with a late line};
-  \node[own, on=4] (o21) at (0, -6.45) {$LO^{\pm}$ $P^{+}$ $N^{+}$ $D^{-}$};
+  \node[own, on=4] (o21) at (0, -6.45) {$LO^{-}$ $P^{+}$ $N^{+}$ $D^{-}$};
+  \node[own, on=4] (j21) at (1.6, -6.45) {$LO^{+}$};
   \node[note, on=4] at (-1.75, -6.45) {$V_{21}$. $LO$: late lines $\join$ orders (status F); $P$: distinct\\ (order, supplier) pairs; $N$, $D$: their aggregate's input, output};
   \node[own, on=5] (o22) at (0, -7.4) {$N^{+}$ $D^{-}$};
   \node[note, on=5] at (-0.95, -7.4) {$V_{22}$. $N$: orders per customer;\\$D$: customers with an order};
@@ -49,7 +54,8 @@
     {chain\\$J = O \join C$, pipeline output $= L \join J$};
   \foreach \r in {cp, om, jp, lm} \draw[rjoin] (\r.east) -- (chain.west);
   \foreach \v in {v3, v10, v5, v7, v8, v18} \draw[rfeed] (chain.east) -- (\v.west);
-  \draw[ragg] (o18.east) to[out=0, in=180] (v18.west);
+  \draw[ragg] (o18.north east) to[out=20, in=180] (v18.west);
+  \draw[rjoin] (j18.east) to[out=0, in=185] (v18.west);
 
   % Step 2, V12: O+ and L-.
   \draw[rjoin, on=2] (op.east) to[out=0, in=180] (v12.west);
@@ -60,7 +66,8 @@
   % Step 4, V21: O+, L- and its own.
   \draw[rjoin, on=4] (op.east) to[out=0, in=180] (v21.west);
   \draw[rjoin, on=4] (lm.east) to[out=-15, in=175] (v21.west);
-  \draw[ragg, on=4] (o21.east) to[out=0, in=180] (v21.west);
+  \draw[ragg, on=4] (o21.north east) to[out=20, in=180] (v21.west);
+  \draw[rjoin, on=4] (j21.east) to[out=0, in=185] (v21.west);
   % Step 5, V22: C+ and its own.
   \draw[rleft, on=5] (cp.south east) to[out=-40, in=180] (v22.west);
   \draw[ragg, on=5] (o22.east) to[out=0, in=180] (v22.west);
@@ -70,7 +77,7 @@
 
   % Legend.
   \node[anchor=west, font=\scriptsize] at (-0.6, -8.3) {\tikz\draw[rjoin] (0,0) -- (5mm,0); join};
-  \node[anchor=west, font=\scriptsize] at (1.4, -8.3) {\tikz\draw[rleft] (0,0) -- (5mm,0); left join};
-  \node[anchor=west, font=\scriptsize] at (3.6, -8.3) {\tikz\draw[ragg] (0,0) -- (5mm,0); aggregate, distinct, join};
-  \node[anchor=west, font=\scriptsize] at (8.2, -8.3) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta$pipeline output, $\Delta J$};
+  \node[anchor=west, font=\scriptsize] at (1.4, -8.3) {\tikz\draw[ragg] (0,0) -- (5mm,0); aggregate, distinct};
+  \node[anchor=west, font=\scriptsize] at (4.6, -8.3) {\tikz\draw[rfeed] (0,0) -- (5mm,0); $\Delta$pipeline output, $\Delta J$};
+  \node[anchor=west, font=\scriptsize] at (-0.6, -8.75) {\tikz\draw[rleft] (0,0) -- (5mm,0); left join ($V_{22}$: antijoin by NULL padding)};
 \end{tikzpicture}
