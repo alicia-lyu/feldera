@@ -339,10 +339,10 @@
     \toprule \srcpaper{Paper} & Implementation\\\midrule
     Index entries: a key and a pointer, 0.20 per base row, with MI\_C as the tables' storage &
       MI\_C beside the base tables, payloads of eleven queries' columns: 6.78 GB\\[4pt]
-    ``Stores no derived data'' & two stored pipeline outputs, at the boundary: 7.08 GB\\[4pt]
-    No table outside the trie & operator indexes above the boundary: $V_8$'s intermediate join, Supplier and Part, 2.01 GB; Nation and Region, 30 rows\\\bottomrule
+    ``Stores no derived data'' & derived join results: two stored pipeline outputs at the boundary, 7.08 GB, and $V_8$'s intermediate join above it, 1.87 GB; 8.95 GB in all\\[4pt]
+    No table outside the trie & indexes of Supplier and Part, 0.14 GB, and of Nation and Region, 30 rows\\\bottomrule
   \end{tabular}\par\vfill
-  \raggedright\normalsize The paper needs a sentence on the stored pipeline outputs.
+  \raggedright\normalsize The paper needs a sentence on the derived join results.
   \source{\srcpaper{merged-indexes-ivm, sections/maintenance.tex (``M-IVM stores 0.20 index entries per base row beyond the base tables \ldots\ each holds a key and a pointer''); scope\_def.tex (``stores no derived data''); introduction.tex (``space comparable to indexes over base tables'').}
     \srcproject{decisions.md, 2026-12-03: COL's payloads are the union of its eleven queries' columns; 2026-12-15: the stored W is an explicit named trace.}}
 \end{frame}
