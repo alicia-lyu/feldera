@@ -1,6 +1,6 @@
 # COL results so far: advisor presentation
 
-This 16:9 Beamer, TikZ and pgfplots deck reports the COL experiment's results with eleven views, for the advisor meeting of 2026-12-28. It has **15 main slides and six appendix slides**, one page each except slide 9, whose six reveals make 26 pages. The plan it follows is `~/.claude/plans/2026-12-28-advisor-deck-col-experiment-results-so-far-eleven-views.md`, whose design choices the user made on 2026-12-28.
+This 16:9 Beamer, TikZ and pgfplots deck reports the COL experiment's results with eleven views, for the advisor meeting of 2026-12-28. It has **15 main slides and six appendix slides**, one page each except slide 9, whose six reveals make six pages, and slide 11, whose two make two: 27 pages. The plan it follows is `~/.claude/plans/2026-12-28-advisor-deck-col-experiment-results-so-far-eleven-views.md`, whose design choices the user made on 2026-12-28.
 
 ## Build and deliverables
 
@@ -13,7 +13,7 @@ sh build.sh
 - [Presentation PDF](build/col-results.pdf).
 - [Presentation with source notes](build/col-results-notes.pdf).
 
-`build.sh` fails on any Overfull box and on a page count other than 26. Generated files stay in the ignored `build/`. After a build, render the pages and inspect each one: a clean TeX build does not prove the slides look right.
+`build.sh` fails on any Overfull box and on a page count other than 27. Generated files stay in the ignored `build/`. After a build, render the pages and inspect each one: a clean TeX build does not prove the slides look right.
 
 ## Talk structure
 
@@ -45,7 +45,7 @@ Every plot reads a CSV in `data/`; no plotted number is typed into a figure.
 
 - The user's own edits to the deck are authoritative.
 - Keep slide text minimal: a title, one figure or table, and at most three short lines. Sources and qualifications go in `\source{...}`, which shows only in the notes PDF.
-- Overlays only for slide 9's reveals (user, 2026-12-28), with the figure's `on=<step>` style, which hides a part but keeps its space. A new slide or reveal changes the page count in `build.sh`.
+- Overlays only for slide 9's reveals (user, 2026-12-28), with the figure's `on=<step>` style, which hides a part but keeps its space, and slide 11's (user, 2026-12-29): the K = 10 panel first, then the other two, whose axes `later panel` hides on the first overlay. A new slide or reveal changes the page count in `build.sh`.
 - **Visible term notes.** A slide that shows dbgen, uuid, K, MI, stock or budgets defines them under its caption with `\termnotes{...}` and the `\nkeys`, `\ndbgen`, `\nuuid`, `\nK`, `\nMI`, `\nstock` and `\nbudgets` macros in `main.tex`'s preamble (user, 2026-12-28). These notes are on the slide, not in the speaker notes. K counts changed rows (an order and its line items), not orders.
 - **Words, not symbols.** Say "pipeline output", not `W`, and "TXN latency" for the per-transaction total.
 - **"Index", never "trace" or "integral", on a slide** (user, 2026-12-28): "Supplier index", "native operator indexes". A join joins a relation; its index is a note beside it. Speaker notes keep code names.

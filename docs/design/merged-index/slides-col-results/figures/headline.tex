@@ -1,6 +1,8 @@
 % Part 4: total latency per transaction, budgets, RF1 and RF2 pooled (refreshes 2-6), one panel
 % per K, each with its own linear axis. Stacked percentile bars (plots.tex). data/headline.csv
 % rows: K = 10, 100, 1000.
+% Reveal (user, 2026-12-29): the K = 10 panel first, then K = 100 and K = 1,000 together. A later
+% panel's axis is hidden on the first overlay, so the layout does not move.
 \pgfplotstableread[col sep=comma]{data/headline.csv}\headline
 \newcommand{\headlinepanel}[1]{% #1: the K's row
   \foreach \keys/\x in {dbgen/0, uuid/2.5} {
@@ -9,15 +11,16 @@
     \pctbarrow{\headline}{#1}{\xmi}{\keys_mi_p50}{\keys_mi_p90}{\keys_mi_p99}{teal}
   }
   \grouplabel{0.5}{dbgen}\grouplabel{3}{uuid}}
+\pgfplotsset{later panel/.code={\alt<2->{}{\pgfkeysalso{hide axis, title style={opacity=0}}}}}
 \begin{tikzpicture}
   \begin{groupplot}[group style={group size=3 by 1, horizontal sep=12mm},
       pct panel, width=46mm, height=0.5\textheight, xmin=-0.6, xmax=4.1,
       xtick={0,1,2.5,3.5}, xticklabels={native, MI, native, MI}]
     \nextgroupplot[title={$K = 10$}, ylabel={TXN latency (ms)}]
       \headlinepanel{0}
-    \nextgroupplot[title={$K = 100$}]
-      \headlinepanel{1}
-    \nextgroupplot[title={$K = 1\,000$}]
-      \headlinepanel{2}
+    \nextgroupplot[title={$K = 100$}, later panel]
+      \only<2->{\headlinepanel{1}}
+    \nextgroupplot[title={$K = 1\,000$}, later panel]
+      \only<2->{\headlinepanel{2}}
   \end{groupplot}
 \end{tikzpicture}\par\smallskip\pctkey{p90}
