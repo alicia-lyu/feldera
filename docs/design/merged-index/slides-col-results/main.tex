@@ -257,6 +257,7 @@
 % 10
 \begin{frame}{One reader, three operators: $O^{+}$}
   \vfill\centering\resizebox{\linewidth}{!}{\input{figures/oplus-zoom.tex}}\par\vfill
+  \raggedright\termnotes{$D$: $V_4$'s aggregate output, the orders with at least one late line; $\Delta D$: the orders that gain their first late line or lose their last. $L_\sigma$: lines passing $V_{12}$'s predicate.}
   \source{\srccode{q12.rs, q4.rs (LateLines), q21.rs (LateLines): add\_source on shared.orders\_after; TransactionViews::partner and require\_requested (crates/dbsp/src/trace/merged\_index/transaction.rs); join\_index\_with\_snapshot\_readers.}}
 \end{frame}
 
