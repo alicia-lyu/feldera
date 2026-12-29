@@ -22,7 +22,7 @@ Written to --out (default: this file's directory):
 - `reads.csv`: version 38, device read operations per transaction by thread and read owner,
   pooled, for every cell.
 - `mechanism.csv`: the same reads for MECHANISM_CELL, one row per mode, one column per bar
-  segment.
+  segment; the reads TXN latency does not time (EXCLUDED_SEGMENTS) are left out.
 - `views_10_11.csv`: `budgets`, pooled total p50, p90 and p99 at ten views (version 36) and eleven
   (version 38).
 - `prefetch.csv`: per-RF total p50, p95 and p99 at prefetch windows 0 and 4, uuid keys, from
@@ -204,8 +204,11 @@ READ_SEGMENTS = (
     ("foreground", "requested_slice", "worker_slice"),
     ("background", "query", "merger"),
     ("other", "merged_index", "index"),
-    ("other", "query", "other_state"),
 )
+# Reads left out of the bars, in both modes. The driver thread's `query` reads are the RF2
+# discovery lookup and the change's validation; TXN latency (base_ms + ivm_ms) times neither
+# (discovery_ms, checks_input_preparation_ms), and the run counters do not split the two.
+EXCLUDED_SEGMENTS = frozenset({("other", "query")})
 
 
 def mechanism_rows(reads: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -214,7 +217,7 @@ def mechanism_rows(reads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for mode in MODES:
         chosen = [r for r in reads if r["mode"] == mode
                   and all(r[key] == value for key, value in MECHANISM_CELL.items())]
-        known = {(thread, owner) for thread, owner, _ in READ_SEGMENTS}
+        known = {(thread, owner) for thread, owner, _ in READ_SEGMENTS} | EXCLUDED_SEGMENTS
         unknown = {(r["thread"], r["owner"]) for r in chosen} - known
         if unknown:
             raise SystemExit(f"reads with no bar segment: {sorted(unknown)}")

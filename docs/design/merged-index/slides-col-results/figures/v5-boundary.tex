@@ -1,42 +1,54 @@
-% Part 1: V5's reconstructed plan. Below the amber sort boundary, the trie pipeline reads its
-% partners from MI_C and keeps no trace; above it, stock DBSP keeps its own state (plum).
+% Part 1: V5's reconstructed plan as a query tree, leaves at the bottom. Below the amber sort
+% boundary, the trie pipeline's joins read C, O and L from MI_C and keep no index of their own.
+% At the boundary, the pipeline output is re-indexed by l_suppkey and stored (amber). Above it,
+% stock DBSP joins the relations Supplier, Nation and Region; each keeps an index (noted in plum).
 % CIRCUIT.md "V5, reconstructed"; pipeline-boundary.md.
-\begin{tikzpicture}[
-    op/.style={diagram stage, minimum width=30mm},
-    state/.style={diagram integrator, minimum width=24mm, font=\small},
-    reader/.style={draw=teal, text=teal, line width=.9pt, rounded corners=2pt,
-      minimum height=6mm, inner sep=2pt, font=\small}]
-  % The trie pipeline.
-  \node[op] (j) at (0, 0) {$J = O \join C$};
-  \node[op] (w) at (0, 1.25) {pipeline output $= L \join J$};
-  \draw[circuit flow] (j) -- node[right, font=\small] {$\Delta J$} (w);
-  \node[reader] (rj) at (-3.4, 0) {$C^{+}$, $O^{-}$};
-  \node[reader] (rw) at (-3.4, 1.25) {$J^{+}$, $L^{-}$};
-  \draw[flow, line width=.9pt] (rj) -- (j);
-  \draw[flow, line width=.9pt] (rw) -- (w);
-  \node[diagram stage, draw=teal, text=teal, minimum width=22mm] (mi) at (-3.4, -1.2) {MI\_C};
-  \draw[flow, line width=.9pt] (mi) -- (rj);
-  \node[small label, anchor=west] at (1.9, 0.6) {trie pipeline:\\no trace};
+\begin{tikzpicture}[y=0.72cm,
+    joinop/.style={circle, draw=ink, line width=.8pt, inner sep=1pt, minimum size=7mm,
+      font=\normalsize},
+    leaf/.style={draw=teal, text=teal, line width=.9pt, rounded corners=2pt,
+      minimum height=6mm, minimum width=9mm, inner sep=2pt, font=\small},
+    rel/.style={draw=ink, line width=.8pt, rounded corners=2pt, minimum height=6mm,
+      inner sep=3pt, font=\small},
+    idx/.style={font=\footnotesize, text=integrator, anchor=west},
+    key/.style={font=\footnotesize, text=quiet},
+    edge/.style={line width=.8pt, draw=ink}]
+  % The trie pipeline: two joins over MI_C.
+  \node[leaf] (o) at (-2.3, 0) {$O$};
+  \node[leaf] (c) at (-0.3, 0) {$C$};
+  \node[joinop] (j) at (-1.3, 1.15) {$\join$};
+  \node[key, anchor=east] at (j.west) {$J$: custkey\ };
+  \node[leaf] (l) at (1.0, 1.15) {$L$};
+  \node[joinop] (w) at (-0.15, 2.3) {$\join$};
+  \node[key, anchor=east] at (w.west) {pipeline output: custkey, orderkey\ };
+  \draw[edge] (o) -- (j); \draw[edge] (c) -- (j);
+  \draw[edge] (j) -- (w); \draw[edge] (l) -- (w);
+  \node[small label, text=teal, anchor=north] at (-0.65, -0.45) {read from MI\_C; no index of their own};
 
-  % The sort boundary.
-  \draw[amber, line width=1.4pt, dashed] (-5.0, 2.05) -- (6.6, 2.05);
-  \node[text=amber, font=\small, anchor=south west] at (-5.0, 2.07) {sort boundary};
+  % The sort boundary, with the stored pipeline output on it.
+  \draw[amber, line width=1.4pt, dashed] (-5.2, 3.35) -- (5.4, 3.35);
+  \node[text=amber, font=\small, anchor=south west] at (-5.2, 3.37) {sort boundary};
+  \node[draw=amber, text=amber!70!black, fill=white, line width=1.1pt, rounded corners=2pt,
+      minimum height=6.5mm, inner sep=3pt, font=\small, align=center] (s) at (-0.15, 3.35)
+    {stored pipeline output, by \texttt{l\_suppkey}};
+  \draw[edge] (w) -- (s);
 
-  % Above the boundary: stock DBSP.
-  \node[op] (ws) at (0, 2.95) {$\Delta$ re-indexed by \texttt{l\_suppkey}};
-  \draw[circuit flow] (w) -- (ws);
-  \node[op] (js) at (0, 4.15) {$\join$ Supplier};
-  \node[op] (jn) at (0, 5.25) {$\join$ Nation, Region};
-  \draw[circuit flow] (ws) -- (js);
-  \draw[circuit flow] (js) -- (jn);
-  \node (out) at (0, 6.25) {$\Delta V_5$};
-  \draw[circuit flow] (jn) -- (out);
-
-  \node[state] (sw) at (4.6, 2.95) {stored pipeline output};
-  \node[state] (ss) at (4.6, 4.15) {Supplier trace};
-  \node[state] (sn) at (4.6, 5.25) {integrals (25, 5 rows)};
-  \draw[link, draw=integrator] (ws) -- (sw);
-  \draw[link, draw=integrator] (sw.west) to[bend right=12] (js.south east);
-  \draw[link, draw=integrator] (ss) -- (js);
-  \draw[link, draw=integrator] (sn) -- (jn);
+  % Above the boundary: stock DBSP joins three relations, each kept in an index of its own.
+  \node[joinop] (js) at (-0.15, 4.75) {$\join$};
+  \node[key, anchor=east] at (js.west) {suppkey\ };
+  \node[rel] (is) at (1.7, 4.3) {Supplier};
+  \node[idx] at (is.east) {\ index, 100,000 rows};
+  \node[joinop] (jn) at (-0.15, 5.95) {$\join$};
+  \node[key, anchor=east] at (jn.west) {nationkey\ };
+  \node[rel] (in) at (1.7, 5.5) {Nation};
+  \node[idx] at (in.east) {\ index, 25 rows};
+  \node[joinop] (jr) at (-0.15, 7.15) {$\join$};
+  \node[key, anchor=east] at (jr.west) {regionkey\ };
+  \node[rel] (ir) at (1.7, 6.7) {Region};
+  \node[idx] at (ir.east) {\ index, 5 rows};
+  \node (out) at (-0.15, 8.15) {$\Delta V_5$};
+  \draw[edge] (s) -- (js); \draw[edge] (is) -- (js);
+  \draw[edge] (js) -- (jn); \draw[edge] (in) -- (jn);
+  \draw[edge] (jn) -- (jr); \draw[edge] (ir) -- (jr);
+  \draw[edge] (jr) -- (out);
 \end{tikzpicture}

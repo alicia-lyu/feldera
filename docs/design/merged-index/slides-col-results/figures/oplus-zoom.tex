@@ -1,6 +1,6 @@
 % Part 3: one shared reader, O+, handed to three views' DBSP joins. Each view registers a
-% source (add_source) driven by its own lines; the scan seals one batch holding the union; each
-% join reads it through TransactionViews::partner in place of a trace of Orders.
+% source (add_source) driven by its own lines; the scan fills it with the union of their requests;
+% each join reads it through TransactionViews::partner.
 \begin{tikzpicture}[
     src/.style={diagram stage, text width=30mm, font=\small},
     op/.style={circuit op, minimum width=34mm, font=\small},
@@ -9,12 +9,11 @@
   \node[src] (s12) at (0, 1.6) {$V_{12}$: PassingLines\\\scriptsize lines of $\Delta L$ passing $\sigma$};
   \node[src] (s4) at (0, 0) {$V_4$: LateLines\\\scriptsize late lines of $\Delta L$};
   \node[src] (s21) at (0, -1.6) {$V_{21}$: LateLines\\\scriptsize late lines of $\Delta L$};
-  \node[batch] (b) at (4.6, 0) {$O^{+}$\\[2pt]\scriptsize one sealed batch:\\the union of requests};
+  \node[batch] (b) at (4.6, 0) {$O^{+}$\\[2pt]\scriptsize the union of requests};
   \foreach \s in {s12, s4, s21} \draw[link] (\s.east) -- (b.west);
   \node[small label, above=1mm of b] {one scan};
   \node[op] (j12) at (9.4, 1.6) {$\Delta L_\sigma \join O^{+}$\\\scriptsize $V_{12}$'s join};
   \node[op] (j4) at (9.4, 0) {$\Delta D \join O^{+}$\\\scriptsize $V_4$'s join};
   \node[op] (j21) at (9.4, -1.6) {$\Delta L \join O^{+}$\\\scriptsize $V_{21}$'s $LO$};
   \foreach \j in {j12, j4, j21} \draw[flow, line width=.9pt] (b.east) -- (\j.west);
-  \node[small label, text width=40mm] at (9.4, -2.75) {each in place of a trace of Orders};
 \end{tikzpicture}

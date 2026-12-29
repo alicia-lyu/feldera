@@ -1,5 +1,5 @@
 % Slide 9: the running example's circuit. Each join takes a driving delta and
-% a partner; natively the partner is an integral trace (plum), here a slice the
+% a partner; natively the partner is DBSP's own index of it (plum), here a slice the
 % scan filled (teal). The driving deltas are built from Dlt after the scan.
 \providecommand{\native}[1]{{\scriptsize\color{integrator}#1}}
 \begin{tikzpicture}[
@@ -22,10 +22,10 @@
   \node[font=\scriptsize, text=dltc, anchor=west] at (2.0, 1.5) {built from $\mathit{Dlt}$};
 
   % Partners: four slices from one scan.
-  \node[slice] (cp) at (-1.5, -1.8) {$C^{+}$\\[-2pt]\native{instead of $C$'s trace}};
-  \node[slice] (om) at (1.5, -1.8) {$O^{-}$\\[-2pt]\native{instead of $O$'s trace}};
-  \node[slice] (jp) at (4.9, -1.8) {$J^{+}$\\[-2pt]\native{instead of $J$'s trace}};
-  \node[slice] (lm) at (7.9, -1.8) {$L^{-}$\\[-2pt]\native{instead of $L$'s trace}};
+  \node[slice] (cp) at (-1.5, -1.8) {$C^{+}$\\[-2pt]\native{instead of $C$'s index}};
+  \node[slice] (om) at (1.5, -1.8) {$O^{-}$\\[-2pt]\native{instead of $O$'s index}};
+  \node[slice] (jp) at (4.9, -1.8) {$J^{+}$\\[-2pt]\native{instead of $J$'s index}};
+  \node[slice] (lm) at (7.9, -1.8) {$L^{-}$\\[-2pt]\native{instead of $L$'s index}};
   \foreach \s/\t in {cp/j, om/j, jp/v, lm/v} \draw[flow, line width=.9pt] (\s) -- (\t);
 
   \node[diagram stage, draw=teal, text=teal, minimum width=100mm] (scan) at (3.2, -3.4)

@@ -20,6 +20,16 @@ The commands for running R5 on a Linux machine, in the order they are run. It is
 - two Xeon Silver 4114 (40 logical cores) and 187 GiB RAM;
 - an Intel SSDSC2BB48 SSD (480 GB) and a Seagate ST1200MM0088 hard disk (1.2 TB), both with 512-byte logical sectors.
 
+## Pending: split the driver thread's reads by phase
+
+Requested 2026-12-28, for the next measurement version.
+
+- **What is timed.** RF2's discovery, the lookup of the orders a refresh deletes, is timed as `discovery_ms`. Validating each change (`validate_discovered`, `validate` in `transact_inner`) is inside `checks_input_preparation_ms`. TXN latency, `base_ms + ivm_ms`, includes neither.
+- **What is not split.** `run_counts.device_reads` is sampled once per whole transaction (`RunCountSampler::sample`). So the reads of discovery and of validation both land under the driver thread's `other`/`query` owner, and they cannot be told apart from each other. At version 38, dbgen, K = 100, budgets, that owner has 87 reads per transaction in native and 104 in the merged index.
+- **Wanted.** Sample the run counters before and after discovery and before and after validation, or give each phase a read owner of its own. Then report each phase's reads beside its time.
+- **Scale.** At version 38, dbgen, K = 10, budgets, discovery took 101–111 s per RF2 refresh in native and 53–71 s in the merged index.
+- **Until then**, the COL results deck leaves these reads out of its read breakdown, in both modes (`EXCLUDED_SEGMENTS` in `docs/design/merged-index/slides-col-results/data/extract_latency.py`).
+
 ## Version 37: rebuild the images
 
 Version 37 adds Q21's view `V21` (decided 2026-12-22, [DECISIONS.md](DECISIONS.md#2026-12-22-q21-is-the-eleventh-view)). The native view circuit gained `V21`'s plan and the columns `o_orderstatus` (`Orders`) and `s_name` (`Supplier`), and the index crate's, DBSP's and the trie circuit's sources changed (`O+` carries the order status; `distinct` has a supplied reader), so every image of version 36 or earlier is invalid; build the whole set as `images-v37` (and `images-v37-uuid`). The measurement-version gate in `measure.py` refuses a report of any other version. Nothing of version 37 has been built for, or measured on, a Linux host; the Mac view check ran on 2026-12-22 ([MEASUREMENT.md](MEASUREMENT.md#the-mac-view-check)).

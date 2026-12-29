@@ -104,6 +104,24 @@ class LatencyMatchesMeasurement(unittest.TestCase):
         self.assertEqual(extract_latency.reduction(200.0, 50.0), 75.0)
         self.assertEqual(extract_latency.reduction(100.0, 120.0), -20.0)
 
+    def test_the_mechanism_leaves_out_reads_outside_txn_latency(self) -> None:
+        """The driver thread's discovery and validation reads are no bar segment; any other
+        unknown pair still stops the script."""
+        cell = extract_latency.MECHANISM_CELL
+
+        def read(mode: str, thread: str, owner: str, n: float) -> dict[str, object]:
+            return {"mode": mode, **cell, "thread": thread, "owner": owner, "per_transaction": n}
+
+        reads = [read(mode, *pair, n) for mode in extract_latency.MODES
+                 for pair, n in ((("foreground", "partner_trace"), 10.0),
+                                 (("other", "query"), 87.0))]
+        for row in extract_latency.mechanism_rows(reads):
+            self.assertNotIn("other_state", row)
+            self.assertEqual(row["worker_partner"], 10.0)
+            self.assertEqual(sum(v for k, v in row.items() if k != "mode"), 10.0)
+        with self.assertRaises(SystemExit):
+            extract_latency.mechanism_rows(reads + [read("native", "other", "mystery", 1.0)])
+
     def test_pilot_directories_name_their_cell(self) -> None:
         cell = extract_latency.Cell.from_directory(
             "pilot-A-seek-clustered-k1000-v38-pw0-uuid-t512-c448-m64-budgets")

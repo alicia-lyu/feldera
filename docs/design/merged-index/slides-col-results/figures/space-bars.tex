@@ -45,7 +45,7 @@
       x expr={\thisrow{part_trace}+\thisrow{supplier_trace} > 0 ?
         max(\thisrow{part_trace}+\thisrow{supplier_trace}, \spacesliver) : 0}]{\spacetable};
     \legend{base tables, materialized views, stored pipeline outputs, MI\_C,
-      native operator traces, other state above pipeline}
+      native operator indexes, other state above pipeline}
     \node[anchor=west, font=\scriptsize, text=integrator, align=left] at (axis cs:\tailend,1)
       {\,$\leftarrow$ other state above pipeline:\\
        \,\pgfmathprintnumber[fixed, precision=2]{\tailgb}\,GB (drawn wider)};

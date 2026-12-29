@@ -1,3 +1,3 @@
-mode,worker_partner,worker_state,worker_slice,merger,index,other_state
-native,185.1434,333.5007,0,127.5222,0,87.2638
-merged-index,14.3764,149.0210,0,24.4173,41.2022,104.2418
+mode,worker_partner,worker_state,worker_slice,merger,index
+native,185.1434,333.5007,0,127.5222,0
+merged-index,14.3764,149.0210,0,24.4173,41.2022
