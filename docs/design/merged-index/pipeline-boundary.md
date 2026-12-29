@@ -130,7 +130,7 @@ Both terms are the `JoinTrace` that `dyn_join_generic` uses, over the same trace
 
 **Why not `join_generic_with_snapshot_readers`.** Its readers supply out-of-circuit index state. A closure that read the stored `W` would hide `W`'s dependency from the scheduler, so the circuit could not order the read after `W`'s update, and it would need a per-step memo to avoid recomputing the read. The stored `W` is circuit state, so its join is an ordinary pair of trace joins.
 
-**`W_s` and `W_p`.** V8 joins Supplier first, so that it shares `W_s` with V5 and V7, and applies its σ in that join's filter. It then re-indexes the join's output by `l_partkey` and builds a second stored `W`, `W_p`, which only Part joins. V8 is the one view with two; the guard lists two `stored_w` regions for the full set.
+**`W_s` and `W_p`.** V8 joins Supplier first, so that it shares `W_s` with V5 and V7, and applies its σ in that join's filter. It then re-indexes the join's output by `l_partkey` and builds a second stored `W`, `W_p`, which only Part joins. V8 is the one view with two; the guard lists two `stored_w` regions for the full set. **Pending** ([decided 2026-12-28](decisions.md#2026-12-28-v8s-w_p-moves-to-a-stock-join-at-the-next-image-rebuild)): `W_p` holds a join's output, not the pipeline's, and moves to a stock join with Part at the next image rebuild.
 
 ## Worked example: Q10
 
